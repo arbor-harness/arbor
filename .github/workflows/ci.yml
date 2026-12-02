@@ -1,0 +1,59 @@
+# Quick checks on every commit: does it still build, and do the fast tests pass.
+# Dictation (arbor-voice) is left out: it compiles whisper.cpp, which is slow.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Pinned so a new Rust release cannot fail the lint on its own.
+  RUST_TOOLCHAIN: "1.94"
+
+jobs:
+  interface:
+    name: Interface (typecheck, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  rust:
+    name: Rust (clippy, tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install what the desktop window links against
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
+            libayatana-appindicator3-dev libxdo-dev libssl-dev
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: Swatinem/rust-cache@v2
+      # The desktop crate embeds the built interface; the other job builds the real one.
+      - run: mkdir -p desktop/dist
+      - name: Clippy
+        run: cargo clippy --workspace --exclude arbor-voice --no-default-features --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --exclude arbor-voice --no-default-features
