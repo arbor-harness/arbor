@@ -298,7 +298,7 @@ async fn describing_reports_the_login_and_the_models() {
     assert_eq!(info.status, ProviderStatus::Ready, "{:?}", info.problem);
     assert_eq!(info.account.as_deref(), Some("ChatGPT Plus subscription"));
     assert_eq!(info.version.as_deref(), Some("9.9.9"));
-    // Models the CLI hides from its own picker are not offered here either.
+    // Models the CLI keeps out of its own picker run all the same: they are offered last.
     let models: Vec<(&str, &str, bool, bool)> = info
         .models
         .iter()
@@ -310,6 +310,7 @@ async fn describing_reports_the_login_and_the_models() {
             ("gpt-big", "GPT Big", true, true),
             // An older model, which Codex gives no way to start sub-agents.
             ("gpt-old", "GPT Old", false, false),
+            ("gpt-internal", "Internal", false, false),
         ]
     );
     assert_eq!(info.models[0].note.as_deref(), Some("Most capable."));
@@ -328,7 +329,7 @@ async fn describing_says_when_work_would_not_go_to_a_subscription() {
     assert!(not_logged_in.needs_sign_in, "which signing in would fix");
     assert_eq!(
         not_logged_in.models.len(),
-        2,
+        3,
         "what it offers is still known"
     );
 
