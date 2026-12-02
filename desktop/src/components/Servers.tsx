@@ -3,7 +3,7 @@
 // present there. Arbor keeps what is typed as a key and never shows it again. A server with no
 // key to give is signed in to in the browser instead, from here.
 
-import { LogIn, Pencil, Plug, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { Check, Copy, KeyRound, LogIn, Pencil, Plug, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { openExternal } from '../api';
 import { useStore } from '../store';
@@ -76,6 +76,7 @@ function ServersList() {
             <ServerRow key={server.id} server={server} onEdit={() => setEditing(server)} />
           ))}
         </div>
+        <OwnServerRow />
         <p className="modal-text prompt-note">
           Agents are given a server, or a change to one, the next time they are started or continued. The keys and values you enter are kept on this computer, in a file only you
           can read, and are handed to a provider’s app only when it starts an agent. Arbor does not show them again. A server you sign in to in your browser is signed in to once,
@@ -84,6 +85,102 @@ function ServersList() {
       </Modal>
       {editing && <ServerForm server={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
     </>
+  );
+}
+
+/**
+ * Arbor as a server itself. Its own agents always have its tools; this is the same board
+ * offered to a program that is not one of them, at an address and with a key to copy there.
+ */
+function OwnServerRow() {
+  const own = useStore((s) => s.ownServer);
+  const send = useStore((s) => s.send);
+  const ask = useStore((s) => s.ask);
+  const open = own.enabled && own.url !== null && own.token !== null;
+  // What most programs that take MCP servers want pasted into their settings.
+  const settings = open ? JSON.stringify({ mcpServers: { arbor: { type: 'http', url: own.url, headers: { Authorization: `Bearer ${own.token}` } } } }, null, 2) : '';
+  const renew = () =>
+    ask({
+      title: 'Make a new key?',
+      body: 'The key there is now stops working at once, and every program that was given it has to be given the new one.',
+      action: 'Make a new key',
+      danger: true,
+      run: () => send({ type: 'renew_own_server_key' }),
+    });
+  return (
+    <div className="accounts own-server">
+      <h3 className="own-server-title">Arbor itself, for other programs</h3>
+      <section className={`account server ${own.enabled ? '' : 'is-off'}`}>
+        <header className="account-head">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={own.enabled}
+            aria-label={own.enabled ? 'Stop letting other programs use Arbor’s tools' : 'Let other programs use Arbor’s tools'}
+            title={own.enabled ? 'Programs with the key can use Arbor’s tools. Click to switch it off.' : 'Nothing outside Arbor can use its tools. Click to switch it on.'}
+            className={`switch ${own.enabled ? 'is-on' : ''}`}
+            onClick={() => send({ type: 'set_own_server', enabled: !own.enabled })}
+          />
+          <span className="account-name mono">arbor</span>
+          <span className="server-where">{open ? 'reached from this computer only' : 'not offered to anything outside Arbor'}</span>
+          {open && (
+            <button type="button" className="icon-btn" aria-label="Make a new key" title="Make a new key. The one there is now stops working." onClick={renew}>
+              <KeyRound size={14} />
+            </button>
+          )}
+        </header>
+        {own.problem && (
+          <p className="account-line account-problem">
+            <span>{own.problem}</span>
+          </p>
+        )}
+        {open && (
+          <>
+            <Copied label="Address" value={own.url!} />
+            <Copied label="Key" value={own.token!} hidden />
+            <Copied label="Both, as settings" value={settings} shown="for a program that takes its MCP servers as JSON" />
+          </>
+        )}
+        <p className="account-line server-note">
+          {own.enabled
+            ? 'A program on this computer that has the key can read the board, add and change features, move them, which can start agents, and talk to their sessions. Give it only to a program you would let do that.'
+            : 'Your agents in Arbor already have these tools: they can read the board, add features, tie them to tickets, move them and talk to each other’s sessions. Switch this on to give the same tools to a program outside Arbor, such as Claude Code in a terminal, on this computer only.'}
+        </p>
+      </section>
+    </div>
+  );
+}
+
+/** One thing to copy into another program. A `hidden` one is not spelled out on the screen. */
+function Copied({ label, value, shown, hidden }: { label: string; value: string; shown?: string; hidden?: boolean }) {
+  const [done, setDone] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      // Where a window may not write to the clipboard directly, copying a selection still works.
+      const area = document.createElement('textarea');
+      area.value = value;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+    }
+    setDone(true);
+    window.setTimeout(() => setDone(false), 1500);
+  };
+  return (
+    <p className="account-line own-server-line">
+      <b>{label}</b>
+      <span className="server-where mono" title={hidden ? undefined : value}>
+        {shown ?? (hidden ? `${value.slice(0, 4)}${'•'.repeat(12)}` : value)}
+      </span>
+      <Button small icon={done ? <Check size={13} /> : <Copy size={13} />} onClick={copy}>
+        {done ? 'Copied' : 'Copy'}
+      </Button>
+    </p>
   );
 }
 

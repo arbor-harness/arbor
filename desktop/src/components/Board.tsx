@@ -11,9 +11,9 @@ import {
 } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Clock, ExternalLink, Folder, Play, Plus, Users, X } from 'lucide-react';
+import { Clock, ExternalLink, Folder, Play, Plus, Ticket, Users, X } from 'lucide-react';
 import { useRef, useState } from 'react';
-import { ago, count, folderName, shortModel } from '../format';
+import { ago, count, folderName, shortModel, ticketName } from '../format';
 import { moveVerb, movesTitle, useNow } from '../moves';
 import { projectOf, projectsOf } from '../projects';
 import { shortProvider } from '../team';
@@ -233,6 +233,12 @@ function CardFace({ card, run, lifted }: { card: Card; run: RunView | undefined;
           <Users size={12} />
           {workers.length ? `Architect + ${workers.length}` : 'Architect decides'}
         </span>
+        {card.ticket && (
+          <span className="card-meta" title={`For the ticket ${card.ticket}`}>
+            <Ticket size={12} />
+            {ticketName(card.ticket)}
+          </span>
+        )}
         {card.shipped.length > 0 && (
           <span className="card-meta card-shipped" title={`Shipped:\n${card.shipped.map((link) => link.label).join('\n')}`}>
             <ExternalLink size={12} />

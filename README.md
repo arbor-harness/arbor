@@ -347,6 +347,41 @@ not given them yet, and their terminal says so.
 
 Servers set up in a CLI itself are still used by that CLI's agents, as before.
 
+### Arbor as a tool server itself
+
+Arbor is an MCP server too, and its board is what it serves. Every agent it starts is given
+these tools, with nothing to set up, and uses them without asking:
+
+| Tool | What it does |
+| --- | --- |
+| `list_features`, `get_feature` | Read the board: each feature's column, what its agents are doing, its folder, its ticket, where its work stands, what it shipped. |
+| `add_feature` | Put a feature on the board, in the backlog, or started straight away when asked to. |
+| `update_feature` | Change a feature's title, description or ticket. |
+| `move_feature` | Move a feature between columns, as dragging does: out of the backlog starts its agents, to done stops them. |
+| `message_feature` | Say something to another feature's architect, in its own conversation. |
+| `list_sessions`, `ask_session` | Ask another session a question: see above. |
+| `note_progress`, `note_shipped` | Keep the feature's own note of where its work stands, and links to what it shipped. |
+
+So a feature can be asked, in plain words, to work the board: "split this into three features
+and start the first", or "tell the checkout feature the endpoint moved".
+
+- **Tickets.** A feature can carry the ticket it is for in a tracker such as Linear, by the
+  ticket's web address. It shows on the card and at the top of the feature, and can be typed
+  under *Brief and team*. With Linear set up under *MCP servers*, an agent has both sides: ask
+  one to "bring my open Linear tickets in as features", or to "comment on each feature's
+  ticket with what it shipped". Arbor refuses a second feature for the same ticket, so asking
+  twice does not fill the board with copies.
+- **What an agent may not do.** Move or message its own feature; delete a feature; give a
+  feature it adds wider permissions than its own, since a new feature runs on the same
+  provider with the same permissions as the one that added it. A copy made to answer a
+  question can read the board and change nothing.
+- **Other programs.** Under *MCP servers*, *Arbor itself, for other programs* offers the same
+  board to a program that is not one of Arbor's agents, such as Claude Code in a terminal: an
+  address and a key to copy into it, both of which stay the same from then on. It is off until
+  you switch it on, is reached from this computer only, and the key can be replaced at any
+  time. A program with the key can start agents, so give it only to one you would let do that.
+  It works while Arbor is open.
+
 ### Schedules
 
 *Schedules* in the sidebar puts a question to a session on a timer, such as a status summary
@@ -472,10 +507,11 @@ Workers are always sub-agents of the architect's own CLI. A team cannot yet mix 
 
 ### Arbor's own tools
 
-So that agents can ask other sessions questions, Arbor serves two tools to its own agents on a
-port on this machine. The port accepts connections from this machine only, each agent gets a
-token of its own that stops working when the agent goes, and requests from web pages are
-refused.
+So that agents can work the board and ask other sessions questions, Arbor serves its tools to
+its own agents on a port on this machine. The port accepts connections from this machine only,
+each agent gets a token of its own that stops working when the agent goes, and requests from
+web pages are refused. The tools offered to other programs, when you switch that on, are on a
+second port with a key of their own, under the same rules.
 
 ## How much of this has been tried
 

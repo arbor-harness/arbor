@@ -72,9 +72,11 @@ struct Server<Caller> {
     calls: mpsc::UnboundedSender<ToolCall<Caller>>,
 }
 
-/// Start serving `tools` on a free loopback port. Returns the URL agents should be given and
-/// the task doing the serving. Must be called within a Tokio runtime.
+/// Start serving `tools` on the loopback address, at `port` or with 0 at any free one. Returns
+/// the URL callers should be given and the task doing the serving. Must be called within a
+/// Tokio runtime.
 pub(crate) fn serve<Caller>(
+    port: u16,
     tools: Vec<ToolSpec>,
     callers: Callers<Caller>,
     calls: mpsc::UnboundedSender<ToolCall<Caller>>,
@@ -82,7 +84,7 @@ pub(crate) fn serve<Caller>(
 where
     Caller: Clone + Send + Sync + 'static,
 {
-    let listener = std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+    let listener = std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
     listener.set_nonblocking(true)?;
     let url = format!("http://{}/mcp", listener.local_addr()?);
     let listener = tokio::net::TcpListener::from_std(listener)?;
@@ -240,7 +242,7 @@ pub(crate) mod tests {
             description: "Says it back.",
             input: json!({ "type": "object" }),
         }];
-        serve(tools, callers, calls).unwrap().0
+        serve(0, tools, callers, calls).unwrap().0
     }
 
     const AUTH: (&str, &str) = ("Authorization", "Bearer good-token");

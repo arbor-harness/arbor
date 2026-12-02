@@ -22,7 +22,7 @@ use crate::agent::{
     AgentSpec, PermissionMode, Provider, ProviderInfo, ProviderStatus, ServerReport, SignIn,
     ToolServer, WorkerModels,
 };
-use crate::board::{Account, Board, Card, CardDraft, Column, ProgressNote, TeamDesign};
+use crate::board::{Account, Board, Card, CardDraft, Column, OwnServer, ProgressNote, TeamDesign};
 use crate::changes;
 use crate::shipped::{self, Shipped};
 use crate::history::History;
@@ -230,6 +230,14 @@ pub enum Command {
     SignOutServer {
         id: u64,
     },
+    /// Let programs other than Arbor's own agents use its tools, at an address and with a key
+    /// that stay the same from then on, or stop letting them. What it is arrives as a
+    /// [`Change::OwnServer`].
+    SetOwnServer {
+        enabled: bool,
+    },
+    /// Make a new key for programs outside Arbor. The one before stops working at once.
+    RenewOwnServerKey,
 }
 
 /// One change to what an interface shows. `seq` orders updates and lets an interface that
@@ -291,6 +299,10 @@ pub enum Change {
     Servers {
         servers: Vec<ServerView>,
     },
+    /// How programs outside Arbor reach its tools changed.
+    OwnServer {
+        own_server: OwnServerView,
+    },
     /// The answer to a [`Command::SaveServer`] that gave a number: saved, or why not.
     ServerSaved {
         request: u64,
@@ -351,6 +363,21 @@ pub struct ServerView {
     pub sign_in_url: Option<String>,
     /// Why the last sign-in did not work, or why the one there was is no longer good.
     pub sign_in_problem: Option<String>,
+}
+
+/// Arbor's own tools as a program other than its agents reaches them. Whoever is shown this
+/// can use it, which the person is: it is theirs to copy into such a program.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct OwnServerView {
+    /// Whether anything outside is let in.
+    pub enabled: bool,
+    /// Where it is reached, while it is. `None` when switched off, or when it could not be
+    /// opened.
+    pub url: Option<String>,
+    /// The key a caller presents, as `Authorization: Bearer …`.
+    pub token: Option<String>,
+    /// Why it is switched on and yet cannot be reached.
+    pub problem: Option<String>,
 }
 
 /// What one CLI made of a tool server when asked to try it.
@@ -455,6 +482,8 @@ pub struct Snapshot {
     pub session_prompt: SessionPrompt,
     /// The tool servers the person set up for every agent to use.
     pub servers: Vec<ServerView>,
+    /// How programs outside Arbor reach its tools, if they are let in.
+    pub own_server: OwnServerView,
     /// Problems found while starting up, such as a board file that could not be read.
     pub warnings: Vec<String>,
 }
@@ -544,16 +573,17 @@ impl Hub {
         // The tools agents use to reach other sessions. Without them everything else still works.
         let callers = Callers::default();
         let (tool_calls, tool_inbox) = mpsc::unbounded_channel();
-        let (tool_url, tool_server) = match tools::serve(tool_specs(), callers.clone(), tool_calls)
-        {
-            Ok((url, task)) => (Some(url), Some(task)),
-            Err(error) => {
-                warnings.push(format!(
-                    "Agents will not be able to ask other sessions questions: {error}"
-                ));
-                (None, None)
-            }
-        };
+        let agent_tools = tool_specs(false);
+        let (tool_url, tool_server) =
+            match tools::serve(0, agent_tools, callers.clone(), tool_calls.clone()) {
+                Ok((url, task)) => (Some(url), Some(task)),
+                Err(error) => {
+                    warnings.push(format!(
+                        "Agents will not be able to ask other sessions questions: {error}"
+                    ));
+                    (None, None)
+                }
+            };
 
         let providers = config
             .providers
@@ -644,6 +674,10 @@ impl Hub {
             outbox: Vec::new(),
             tool_url,
             tool_server,
+            tool_calls,
+            outside: None,
+            outside_problem: None,
+            own_server_dirty: false,
             callers,
             asks: HashMap::new(),
             next_ask: 0,
@@ -671,6 +705,9 @@ impl Hub {
         for id in ids {
             state.refresh_due(id);
         }
+        state.open_own_server();
+        // Nothing changed: an interface learns of it from its first snapshot.
+        state.own_server_dirty = false;
         state.check_providers();
         tokio::spawn(state.run(inbox, tool_inbox));
         Self { messages, updates }
@@ -702,9 +739,114 @@ impl Hub {
     }
 }
 
-/// What agents are offered. The descriptions are what an agent reads to decide whether to call.
-fn tool_specs() -> Vec<ToolSpec> {
-    vec![
+/// A feature's id as a model gave it: as text or as a number, either is clear enough.
+fn id_in(value: &Value) -> Option<u64> {
+    match value {
+        Value::String(text) => text.trim().parse().ok(),
+        Value::Number(number) => number.as_u64(),
+        _ => None,
+    }
+}
+
+/// What callers are offered: a feature's own agents, or with `outside` a program other than
+/// those, which has no feature of its own to keep notes on. The descriptions are what a model
+/// reads to decide whether to call.
+fn tool_specs(outside: bool) -> Vec<ToolSpec> {
+    let feature =
+        json!({ "type": "string", "description": "The feature's id, from list_features." });
+    let mut specs = vec![
+        ToolSpec {
+            name: "list_features",
+            description: "List every feature on Arbor's board: its id, title, column (backlog, \
+                          in_progress, review or done), what its agents are doing, the folder \
+                          it is built in, the ticket it is for in an outside tracker if it has \
+                          one, and links to what it shipped. Call it before adding a feature, \
+                          so that nothing is added twice.",
+            input: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        },
+        ToolSpec {
+            name: "get_feature",
+            description: "Read one feature in full: its whole description, where its work \
+                          stands in its architect's own words, and what it shipped.",
+            input: json!({
+                "type": "object",
+                "properties": { "feature": feature },
+                "required": ["feature"],
+                "additionalProperties": false,
+            }),
+        },
+        ToolSpec {
+            name: "add_feature",
+            description: "Add a feature to Arbor's board, to be built by a team of agents of \
+                          its own. The description is all that team is told, so make it \
+                          complete in itself: what to build, and what done looks like. It goes \
+                          in the backlog for the person to start, unless start is true. For a \
+                          feature that comes from a ticket in a tracker such as Linear, give \
+                          the ticket: Arbor then keeps the two tied together and refuses a \
+                          second feature for the same ticket.",
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "A few words naming the feature." },
+                    "description": { "type": "string", "description": "What to build, complete in itself." },
+                    "folder": { "type": "string", "description": "The folder to build it in, as a full path. Left out, it is the folder you are working in." },
+                    "ticket": { "type": "string", "description": "The web address of the ticket it is for, or failing that the ticket's id." },
+                    "start": { "type": "boolean", "description": "Start a team of agents on it straight away. Only when the person asked for the work to begin: it spends their subscription." },
+                },
+                "required": ["title", "description"],
+                "additionalProperties": false,
+            }),
+        },
+        ToolSpec {
+            name: "update_feature",
+            description: "Change a feature's title, description or ticket. What is left out \
+                          stays as it is; an empty ticket takes the ticket off. Agents already \
+                          at work on it are not told: use message_feature for that.",
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "feature": feature,
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "ticket": { "type": "string", "description": "The web address of the ticket it is for, or failing that the ticket's id." },
+                },
+                "required": ["feature"],
+                "additionalProperties": false,
+            }),
+        },
+        ToolSpec {
+            name: "move_feature",
+            description: "Move a feature to another column of the board, as the person would \
+                          by dragging it. Moving one out of the backlog to in_progress starts \
+                          a team of agents on it, which spends the person's subscription; \
+                          moving one to done stops its agents. Not for your own feature.",
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "feature": feature,
+                    "column": { "type": "string", "enum": ["backlog", "in_progress", "review", "done"] },
+                },
+                "required": ["feature", "column"],
+                "additionalProperties": false,
+            }),
+        },
+        ToolSpec {
+            name: "message_feature",
+            description: "Say something to the architect of another feature, in its own \
+                          conversation: a change it must know of, or work to take on. It is \
+                          told the words are yours and not the person's. A session that was \
+                          stopped is reopened to read it. Nothing comes back: to learn \
+                          something from a session, use ask_session, which does not interrupt it.",
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "feature": feature,
+                    "text": { "type": "string", "description": "The message, complete in itself." },
+                },
+                "required": ["feature", "text"],
+                "additionalProperties": false,
+            }),
+        },
         ToolSpec {
             name: "list_sessions",
             description: "List the other features being built in Arbor right now, each by its own \
@@ -770,7 +912,11 @@ fn tool_specs() -> Vec<ToolSpec> {
                 "additionalProperties": false,
             }),
         },
-    ]
+    ];
+    if outside {
+        specs.retain(|spec| !matches!(spec.name, "note_progress" | "note_shipped"));
+    }
+    specs
 }
 
 /// Read the board, or start an empty one and say why. A file that cannot be understood is
@@ -806,9 +952,14 @@ fn random_token() -> Option<String> {
     Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+/// The card of a caller that is no card's agent: a program outside the application, using
+/// the key the person gave it. No card has this id: they are numbered from 1.
+const OUTSIDE: u64 = 0;
+
 /// Who is calling a tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Caller {
+    /// The feature whose agent it is, or [`OUTSIDE`].
     card: u64,
     /// The run it belongs to, so its token can be withdrawn when that run goes.
     generation: u64,
@@ -994,6 +1145,15 @@ struct State {
     /// Where agents reach the application's tools, if the server could be started.
     tool_url: Option<String>,
     tool_server: Option<JoinHandle<()>>,
+    /// Where calls to the tools are handed in, for a second door onto them.
+    tool_calls: mpsc::UnboundedSender<ToolCall<Caller>>,
+    /// Where programs outside the application reach its tools, once that has been opened in
+    /// this run. It stays open until the application closes: switched off, nobody has a key
+    /// to it.
+    outside: Option<(String, JoinHandle<()>)>,
+    /// Why it could not be opened.
+    outside_problem: Option<String>,
+    own_server_dirty: bool,
     /// Who may call the tools, by the token each was given.
     callers: Callers<Caller>,
     asks: HashMap<u64, Ask>,
@@ -1035,6 +1195,9 @@ impl Drop for State {
     fn drop(&mut self) {
         if let Some(server) = &self.tool_server {
             server.abort();
+        }
+        if let Some((_, outside)) = &self.outside {
+            outside.abort();
         }
         if let Some(relay) = &self.relay_task {
             relay.abort();
@@ -1360,6 +1523,111 @@ impl State {
                     self.try_servers(&which);
                 }
             }
+            Command::SetOwnServer { enabled } => {
+                let known = match &mut self.board.own_server {
+                    Some(own) => {
+                        own.enabled = enabled;
+                        true
+                    }
+                    None => false,
+                };
+                if !known && enabled {
+                    let Some(token) = random_token() else {
+                        return self.notify(
+                            NoticeLevel::Error,
+                            "A key for Arbor's own tools could not be made.",
+                        );
+                    };
+                    self.board.own_server = Some(OwnServer {
+                        enabled: true,
+                        // Any free one, which is then kept.
+                        port: 0,
+                        token,
+                    });
+                }
+                self.board_dirty = true;
+                self.open_own_server();
+            }
+            Command::RenewOwnServerKey => {
+                let (Some(own), Some(token)) = (&mut self.board.own_server, random_token()) else {
+                    return;
+                };
+                own.token = token;
+                self.board_dirty = true;
+                self.open_own_server();
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- tools for programs outside
+
+    /// Bring the door for programs outside in line with what the person chose: open and
+    /// answering to their key, or answering to none.
+    fn open_own_server(&mut self) {
+        self.own_server_dirty = true;
+        self.outside_problem = None;
+        let mut callers = self
+            .callers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        callers.retain(|_, caller| caller.card != OUTSIDE);
+        let Some(own) = self.board.own_server.as_mut().filter(|own| own.enabled) else {
+            return;
+        };
+        if self.outside.is_none() {
+            let served = tools::serve(
+                own.port,
+                tool_specs(true),
+                self.callers.clone(),
+                self.tool_calls.clone(),
+            );
+            match served {
+                Ok((url, task)) => {
+                    // The port it was given is the one it keeps, so that what was set up to
+                    // reach it goes on reaching it.
+                    let port = url
+                        .rsplit(':')
+                        .next()
+                        .and_then(|rest| rest.split('/').next())
+                        .and_then(|port| port.parse().ok());
+                    if let Some(port) = port
+                        && own.port != port
+                    {
+                        own.port = port;
+                        self.board_dirty = true;
+                    }
+                    self.outside = Some((url, task));
+                }
+                Err(error) => {
+                    self.outside_problem = Some(format!(
+                        "Port {} on this computer could not be opened: {error}. Something else \
+                         may be using it; close that, then switch this off and on again.",
+                        own.port
+                    ));
+                    return;
+                }
+            }
+        }
+        callers.insert(
+            own.token.clone(),
+            Caller {
+                card: OUTSIDE,
+                generation: 0,
+                may_ask: true,
+            },
+        );
+    }
+
+    fn own_server_view(&self) -> OwnServerView {
+        let Some(own) = self.board.own_server.as_ref().filter(|own| own.enabled) else {
+            return OwnServerView::default();
+        };
+        let url = self.outside.as_ref().map(|(url, _)| url.clone());
+        OwnServerView {
+            enabled: true,
+            token: url.is_some().then(|| own.token.clone()),
+            url,
+            problem: self.outside_problem.clone(),
         }
     }
 
@@ -2506,16 +2774,347 @@ impl State {
     }
 
     fn tool_call(&mut self, call: ToolCall<Caller>) {
+        let (caller, arguments) = (call.caller, &call.arguments);
         let reply = match call.name.as_str() {
-            "list_sessions" => ToolReply::ok(self.list_sessions(call.caller.card)),
-            "note_progress" => self.note_progress(call.caller.card, &call.arguments),
+            "list_sessions" => ToolReply::ok(self.list_sessions(caller.card)),
+            "list_features" => ToolReply::ok(self.list_features(caller.card)),
+            "get_feature" => self.get_feature(caller.card, arguments),
+            "note_progress" | "note_shipped" if caller.card == OUTSIDE => ToolReply::error(
+                "Only the agents of a feature can note where its work stands.".to_owned(),
+            ),
+            "note_progress" => self.note_progress(caller.card, arguments),
             "note_shipped" => {
-                return self.note_shipped(call.caller.card, &call.arguments, call.reply);
+                return self.note_shipped(caller.card, arguments, call.reply);
             }
-            "ask_session" => return self.ask_session(call.caller, &call.arguments, call.reply),
+            "ask_session" => return self.ask_session(caller, arguments, call.reply),
+            "add_feature" | "update_feature" | "move_feature" | "message_feature"
+                if !caller.may_ask =>
+            {
+                ToolReply::error(
+                    "This is a copy made to answer one question, so it cannot change the board."
+                        .to_owned(),
+                )
+            }
+            "add_feature" => self.add_feature(caller.card, arguments),
+            "update_feature" => self.update_feature(arguments),
+            "move_feature" => self.move_feature(caller.card, arguments),
+            "message_feature" => self.message_feature(caller.card, arguments),
             other => ToolReply::error(format!("There is no tool named {other}.")),
         };
         let _ = call.reply.send(reply);
+    }
+
+    // ---------------------------------------------------------------- the board, as tools
+
+    /// What a card's agents are doing, in a few words, and what they say they are on.
+    fn standing(&self, card: &Card) -> (&'static str, Option<String>) {
+        match self.runs.get(&card.id).map(|tracked| &tracked.run) {
+            Some(run) if run.is_live() => {
+                let status = if !run.approvals.is_empty() {
+                    "waiting for the person to approve something"
+                } else if run.status == RunStatus::Working
+                    || run
+                        .tree
+                        .nodes()
+                        .iter()
+                        .any(|node| node.state == NodeState::Working)
+                {
+                    // A worker left running outlasts the architect's turn.
+                    "working"
+                } else {
+                    "waiting for the person"
+                };
+                let doing = run.tree.root().activity.clone().or(run.headline.clone());
+                (status, doing)
+            }
+            _ if card.session.is_some() => ("stopped", None),
+            _ => ("not started", None),
+        }
+    }
+
+    /// The card a tool was pointed at by its `feature` argument, or what to answer instead.
+    fn feature_named(&self, arguments: &Value) -> Result<&Card, ToolReply> {
+        id_in(&arguments["feature"])
+            .and_then(|id| self.board.card(id))
+            .ok_or_else(|| {
+                ToolReply::error(
+                    "There is no feature with that id. Call list_features for the ones there are.",
+                )
+            })
+    }
+
+    /// Why `ticket` cannot be the ticket of the card `but` (or of a new one): another has it.
+    fn ticket_taken(&self, ticket: Option<&str>, but: Option<u64>) -> Option<ToolReply> {
+        let other = self.board.card_for_ticket(ticket?)?;
+        (Some(other.id) != but).then(|| {
+            ToolReply::error(format!(
+                "Feature {} (\"{}\") is already for that ticket. Update it instead of adding \
+                 another.",
+                other.id, other.title
+            ))
+        })
+    }
+
+    fn list_features(&self, caller: u64) -> String {
+        let features: Vec<Value> = self
+            .board
+            .cards
+            .iter()
+            .map(|card| {
+                let (status, doing) = self.standing(card);
+                let brief: String = card.description.chars().take(200).collect();
+                let mut feature = json!({
+                    "feature": card.id.to_string(),
+                    "title": card.title,
+                    "column": card.column,
+                    "status": status,
+                    "folder": card.cwd,
+                    "ticket": card.ticket,
+                    "brief": brief,
+                });
+                if card.id == caller {
+                    feature["yours"] = json!(true);
+                }
+                if let Some(doing) = doing {
+                    feature["doing"] = json!(doing);
+                }
+                if let Some(note) = &card.progress {
+                    feature["left"] = json!(note.left);
+                }
+                if !card.shipped.is_empty() {
+                    let links: Vec<&str> = card.shipped.iter().map(|s| s.url.as_str()).collect();
+                    feature["shipped"] = json!(links);
+                }
+                feature
+            })
+            .collect();
+        if features.is_empty() {
+            return "The board is empty.".to_owned();
+        }
+        serde_json::to_string_pretty(&features).unwrap_or_default()
+    }
+
+    fn get_feature(&self, caller: u64, arguments: &Value) -> ToolReply {
+        let card = match self.feature_named(arguments) {
+            Ok(card) => card,
+            Err(reply) => return reply,
+        };
+        let (status, doing) = self.standing(card);
+        let shipped: Vec<Value> = card
+            .shipped
+            .iter()
+            .map(|shipped| json!({ "url": shipped.url, "what": shipped.label }))
+            .collect();
+        let feature = json!({
+            "feature": card.id.to_string(),
+            "yours": card.id == caller,
+            "title": card.title,
+            "description": card.description,
+            "column": card.column,
+            "status": status,
+            "doing": doing,
+            "folder": card.cwd,
+            "ticket": card.ticket,
+            "provider": card.team.provider,
+            "progress": card.progress.as_ref().map(|note| json!({ "done": note.done, "left": note.left })),
+            "shipped": shipped,
+        });
+        ToolReply::ok(serde_json::to_string_pretty(&feature).unwrap_or_default())
+    }
+
+    /// Put a feature on the board for whoever is calling. It is run the way the caller's own
+    /// feature is, and may do without asking no more than that one may: an agent cannot hand
+    /// itself wider permissions by way of a new feature.
+    fn add_feature(&mut self, caller: u64, arguments: &Value) -> ToolReply {
+        let text = |name: &str| arguments[name].as_str().map(str::trim).unwrap_or_default();
+        let title = text("title");
+        if title.is_empty() {
+            return ToolReply::error("A feature needs a title.");
+        }
+        let ticket = Some(text("ticket")).filter(|ticket| !ticket.is_empty());
+        if let Some(taken) = self.ticket_taken(ticket, None) {
+            return taken;
+        }
+        let from = self.board.card(caller);
+        let cwd = match (text("folder"), from) {
+            ("", Some(from)) => from.cwd.clone(),
+            ("", None) => self.config.default_cwd.clone(),
+            (folder, _) => folder.to_owned(),
+        };
+        if !Path::new(&cwd).is_dir() {
+            return ToolReply::error(format!("The folder {cwd} does not exist."));
+        }
+        let provider = match from {
+            Some(from) => from.team.provider.clone(),
+            None => self
+                .providers
+                .first()
+                .map(|first| first.id.clone())
+                .unwrap_or_default(),
+        };
+        let draft = CardDraft {
+            title: title.to_owned(),
+            description: text("description").to_owned(),
+            cwd,
+            team: TeamDesign {
+                provider,
+                ..TeamDesign::default()
+            },
+            permission_mode: from.map(|from| from.permission_mode).unwrap_or_default(),
+            lean: from.is_some_and(|from| from.lean),
+            ticket: ticket.map(str::to_owned),
+        };
+        let id = self.board.add(draft);
+        self.board_dirty = true;
+        if arguments["start"].as_bool() != Some(true) {
+            return ToolReply::ok(format!(
+                "Added as feature {id}, in the backlog. Nobody is working on it until it is started."
+            ));
+        }
+        match self.launch(id, false) {
+            Ok(()) => ToolReply::ok(format!(
+                "Added as feature {id}, and a team of agents has started on it."
+            )),
+            Err(why) => ToolReply::error(format!(
+                "Added as feature {id}, in the backlog, but it could not be started. {why}"
+            )),
+        }
+    }
+
+    fn update_feature(&mut self, arguments: &Value) -> ToolReply {
+        let card = match self.feature_named(arguments) {
+            Ok(card) => card.clone(),
+            Err(reply) => return reply,
+        };
+        let given = |name: &str| arguments[name].as_str().map(str::trim);
+        let (title, description, ticket) = (given("title"), given("description"), given("ticket"));
+        if title.is_none() && description.is_none() && ticket.is_none() {
+            return ToolReply::error("Say what to change: its title, description or ticket.");
+        }
+        if title == Some("") {
+            return ToolReply::error("A feature needs a title.");
+        }
+        if let Some(taken) = self.ticket_taken(ticket.filter(|t| !t.is_empty()), Some(card.id)) {
+            return taken;
+        }
+        let rebriefed = description.is_some_and(|new| new != card.description.trim());
+        let draft = CardDraft {
+            title: title.unwrap_or(&card.title).to_owned(),
+            description: description.unwrap_or(&card.description).to_owned(),
+            cwd: card.cwd,
+            team: card.team,
+            permission_mode: card.permission_mode,
+            lean: card.lean,
+            // An empty one takes the ticket off.
+            ticket: ticket.map(str::to_owned).or(card.ticket),
+        };
+        self.board.edit(card.id, draft);
+        self.board_dirty = true;
+        ToolReply::ok(if rebriefed && card.session.is_some() {
+            "Changed. Its agents were briefed with the description as it was and have not been \
+             told of the change: tell them with message_feature if it matters to their work."
+        } else {
+            "Changed."
+        })
+    }
+
+    fn move_feature(&mut self, caller: u64, arguments: &Value) -> ToolReply {
+        let (id, title, from) = match self.feature_named(arguments) {
+            Ok(card) => (card.id, card.title.clone(), card.column),
+            Err(reply) => return reply,
+        };
+        let Ok(column) = serde_json::from_value::<Column>(arguments["column"].clone()) else {
+            return ToolReply::error("The column is one of: backlog, in_progress, review, done.");
+        };
+        if id == caller {
+            return ToolReply::error(
+                "That is your own feature. Arbor moves it as you work, and the person moves it \
+                 when they have looked at what you did.",
+            );
+        }
+        if from == column {
+            return ToolReply::ok(format!("\"{title}\" is already there."));
+        }
+        let live = self.runs.get(&id).is_some_and(|t| t.run.is_live());
+        self.board.move_card(id, column, None);
+        self.board_dirty = true;
+        match column {
+            // As on the board itself: out of the backlog is how work begins, and done ends it.
+            Column::InProgress if from == Column::Backlog && !live => {
+                match self.launch(id, false) {
+                    Ok(()) => ToolReply::ok(format!(
+                        "Moved \"{title}\" to in progress, and a team of agents has started on it."
+                    )),
+                    Err(why) => ToolReply::error(format!(
+                        "Moved \"{title}\" to in progress, but it could not be started. {why}"
+                    )),
+                }
+            }
+            Column::Done => {
+                self.stop_card(id);
+                ToolReply::ok(if live {
+                    format!("Moved \"{title}\" to done, and its agents were stopped.")
+                } else {
+                    format!("Moved \"{title}\" to done.")
+                })
+            }
+            _ => ToolReply::ok(format!("Moved \"{title}\".")),
+        }
+    }
+
+    /// Say something to another feature's architect, reopening its session if it was stopped.
+    fn message_feature(&mut self, caller: u64, arguments: &Value) -> ToolReply {
+        let (id, title) = match self.feature_named(arguments) {
+            Ok(card) => (card.id, card.title.clone()),
+            Err(reply) => return reply,
+        };
+        let text = arguments["text"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or_default();
+        if text.is_empty() {
+            return ToolReply::error("Give the message to send.");
+        }
+        if id == caller {
+            return ToolReply::error("That is your own feature.");
+        }
+        let who = match self.board.card(caller) {
+            Some(card) => format!("the architect of another feature, \"{}\"", card.title),
+            None => "a program outside Arbor that the person connected to it".to_owned(),
+        };
+        let live = self.runs.get(&id).is_some_and(|t| t.run.is_live());
+        if !live {
+            let started = self
+                .board
+                .card(id)
+                .is_some_and(|card| card.session.is_some());
+            if !started {
+                return ToolReply::error(format!(
+                    "\"{title}\" has not been started, so nobody is there to read it. Put what \
+                     it should know in its description with update_feature, or start it with \
+                     move_feature."
+                ));
+            }
+            if let Err(why) = self.launch(id, true) {
+                return ToolReply::error(format!("\"{title}\" could not be reopened. {why}"));
+            }
+        }
+        let sent = self.runs.get_mut(&id).is_some_and(|tracked| {
+            tracked.dirty = true;
+            tracked.quiet_since = None;
+            tracked.run.send_from_tools(&who, text)
+        });
+        if !sent {
+            return ToolReply::error(format!("\"{title}\" could not be reached."));
+        }
+        self.back_in_progress(id);
+        ToolReply::ok(if live {
+            "Delivered. Its architect reads it when it next has a moment; any answer is in its \
+             own conversation, which ask_session can be asked about."
+        } else {
+            "Delivered, after reopening its session. Any answer is in its own conversation, \
+             which ask_session can be asked about."
+        })
     }
 
     /// Keep the architect's account of where its feature's work stands.
@@ -2662,26 +3261,12 @@ impl State {
             .iter()
             .filter(|card| card.id != caller && card.session.is_some())
             .map(|card| {
-                let run = self.runs.get(&card.id).map(|tracked| &tracked.run);
-                let (status, doing) = match run {
-                    Some(run) if run.is_live() => {
-                        let status = if !run.approvals.is_empty() {
-                            "waiting for the person to approve something"
-                        } else if run.status == RunStatus::Working
-                            || run.tree.nodes().iter().any(|node| node.state == NodeState::Working)
-                        {
-                            // A worker left running outlasts the architect's turn.
-                            "working"
-                        } else {
-                            "waiting for the person"
-                        };
-                        let doing = run.tree.root().activity.clone().or(run.headline.clone());
-                        (status, doing)
-                    }
-                    _ => (
+                let (status, doing) = match self.standing(card) {
+                    ("stopped", _) => (
                         "stopped, but it can still answer from its saved conversation",
                         None,
                     ),
+                    other => other,
                 };
                 let brief: String = card.description.chars().take(500).collect();
                 json!({
@@ -2723,11 +3308,7 @@ impl State {
             return refuse(reply, "Give the question to ask.".to_owned());
         }
         // Models pass ids as text or as numbers; either is clear enough.
-        let id = match &arguments["session"] {
-            Value::String(text) => text.trim().parse::<u64>().ok(),
-            Value::Number(number) => number.as_u64(),
-            _ => None,
-        };
+        let id = id_in(&arguments["session"]);
         let Some(target) = id.and_then(|id| self.board.card(id)).cloned() else {
             return refuse(
                 reply,
@@ -2771,10 +3352,21 @@ impl State {
                     .to_owned(),
             );
         }
-        let asker = self
-            .board
-            .card(caller.card)
-            .map_or_else(|| "another feature".to_owned(), |card| card.title.clone());
+        // Who is asking, as the asked session's person is shown it and as its copy is told.
+        let (asker, from) = match self.board.card(caller.card) {
+            Some(card) => (
+                card.title.clone(),
+                format!("the architect of another feature, \"{}\"", card.title),
+            ),
+            None if caller.card == OUTSIDE => (
+                "a program outside Arbor".to_owned(),
+                "a program outside Arbor that the person connected to it".to_owned(),
+            ),
+            None => (
+                "another feature".to_owned(),
+                "the architect of another feature".to_owned(),
+            ),
+        };
 
         // The copy is set up exactly as the original was, so the provider can reuse what it has
         // already read of that conversation, but in a mode where it can change nothing.
@@ -2810,7 +3402,7 @@ impl State {
         );
 
         let prompt = format!(
-            "[A question from the architect of another feature, \"{asker}\". You are a copy of \
+            "[A question from {from}. You are a copy of \
              this conversation made only to answer it: the original session is not interrupted \
              and will not see this exchange.]\n\n{question}\n\nAnswer from what you know in this \
              conversation. You may read files to check a fact, but change nothing. Reply with \
@@ -3123,6 +3715,11 @@ impl State {
                 servers: self.server_views(),
             });
         }
+        if std::mem::take(&mut self.own_server_dirty) {
+            changes.push(Change::OwnServer {
+                own_server: self.own_server_view(),
+            });
+        }
         let mut cards: Vec<u64> = self.runs.keys().copied().collect();
         cards.sort_unstable();
         for card in cards {
@@ -3225,6 +3822,7 @@ impl State {
             providers: self.providers.clone(),
             session_prompt: SessionPrompt::of(&self.board),
             servers: self.server_views(),
+            own_server: self.own_server_view(),
             warnings: self.warnings.clone(),
         }
     }
@@ -3877,6 +4475,7 @@ mod tests {
             team: TeamDesign::default(),
             permission_mode: PermissionMode::Default,
             lean: false,
+            ticket: None,
         }
     }
 
@@ -4294,6 +4893,315 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_agent_reads_the_board_and_adds_changes_moves_and_messages_features() {
+        let mut f = fixture();
+        let checkout = f.finished("Checkout page").await;
+        let agent = f.tools_of(0);
+        let ticket = "https://linear.app/acme/issue/ENG-7/take-cards";
+
+        let added = call_tool(
+            &agent,
+            "add_feature",
+            json!({ "title": "Payments API", "description": "Take cards.", "ticket": format!(" {ticket} ") }),
+        )
+        .await
+        .unwrap();
+        assert!(added.contains("backlog"), "{added}");
+        let cards = f.hub.snapshot().await.unwrap().cards;
+        let payments = cards[1].clone();
+        assert_eq!(payments.column, Column::Backlog);
+        assert_eq!(payments.ticket.as_deref(), Some(ticket));
+        // It is built where, and run the way, the feature that added it is.
+        assert_eq!(payments.cwd, checkout.cwd);
+        assert_eq!(payments.team.provider, checkout.team.provider);
+        assert_eq!(payments.permission_mode, checkout.permission_mode);
+        assert_eq!(f.spawned.lock().unwrap().len(), 1, "nothing was started");
+
+        // A ticket has one feature, however often a sync is run.
+        let again = call_tool(
+            &agent,
+            "add_feature",
+            json!({ "title": "Payments", "description": "Again.", "ticket": ticket }),
+        )
+        .await
+        .unwrap_err();
+        assert!(again.contains("already for that ticket"), "{again}");
+        let nowhere = call_tool(
+            &agent,
+            "add_feature",
+            json!({ "title": "Lost", "description": "", "folder": "/no/such/folder" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(nowhere.contains("does not exist"), "{nowhere}");
+        assert_eq!(f.hub.snapshot().await.unwrap().cards.len(), 2);
+
+        let listed = call_tool(&agent, "list_features", json!({})).await.unwrap();
+        let listed: Value = serde_json::from_str(&listed).unwrap();
+        assert_eq!(listed.as_array().unwrap().len(), 2, "{listed}");
+        assert_eq!(listed[0]["yours"], true);
+        assert_eq!(listed[0]["column"], "review");
+        assert_eq!(listed[1]["feature"], payments.id.to_string());
+        assert_eq!(listed[1]["status"], "not started");
+        assert_eq!(listed[1]["ticket"], ticket);
+
+        let feature = json!(payments.id.to_string());
+        call_tool(
+            &agent,
+            "update_feature",
+            json!({ "feature": feature, "title": "Payments API v2" }),
+        )
+        .await
+        .unwrap();
+        let read = call_tool(&agent, "get_feature", json!({ "feature": payments.id }))
+            .await
+            .unwrap();
+        let read: Value = serde_json::from_str(&read).unwrap();
+        assert_eq!(read["title"], "Payments API v2");
+        assert_eq!(
+            read["description"], "Take cards.",
+            "what was left out stays"
+        );
+        assert_eq!(read["ticket"], ticket);
+        assert!(
+            call_tool(&agent, "update_feature", json!({ "feature": feature }))
+                .await
+                .is_err()
+        );
+        assert!(
+            call_tool(&agent, "get_feature", json!({ "feature": "99" }))
+                .await
+                .is_err()
+        );
+
+        // Nobody is there to read a message yet.
+        let early = call_tool(
+            &agent,
+            "message_feature",
+            json!({ "feature": feature, "text": "Use /v2." }),
+        )
+        .await
+        .unwrap_err();
+        assert!(early.contains("not been started"), "{early}");
+
+        // Out of the backlog is how work begins, as on the board itself.
+        let moved = call_tool(
+            &agent,
+            "move_feature",
+            json!({ "feature": feature, "column": "in_progress" }),
+        )
+        .await
+        .unwrap();
+        assert!(moved.contains("started"), "{moved}");
+        assert_eq!(f.spawned.lock().unwrap().len(), 2);
+        let own = call_tool(
+            &agent,
+            "move_feature",
+            json!({ "feature": checkout.id, "column": "done" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(own.contains("your own"), "{own}");
+        assert!(
+            call_tool(
+                &agent,
+                "move_feature",
+                json!({ "feature": feature, "column": "shipped" })
+            )
+            .await
+            .is_err()
+        );
+
+        let told = call_tool(
+            &agent,
+            "message_feature",
+            json!({ "feature": feature, "text": "Use /v2." }),
+        )
+        .await
+        .unwrap();
+        assert!(told.starts_with("Delivered"), "{told}");
+        let said = f.root_entries(payments.id).await;
+        assert!(
+            said.iter().any(|entry| matches!(
+                entry,
+                Entry::User { text, from: Sender::Tools }
+                    if text.contains("Checkout page") && text.ends_with("Use /v2.")
+            )),
+            "{said:?}"
+        );
+
+        // Taking the ticket off frees it for another feature.
+        call_tool(
+            &agent,
+            "update_feature",
+            json!({ "feature": feature, "ticket": "" }),
+        )
+        .await
+        .unwrap();
+        let cards = f.hub.snapshot().await.unwrap().cards;
+        assert_eq!(cards[1].ticket, None);
+
+        let done = call_tool(
+            &agent,
+            "move_feature",
+            json!({ "feature": feature, "column": "done" }),
+        )
+        .await
+        .unwrap();
+        assert!(done.contains("done"), "{done}");
+        let cards = f.hub.snapshot().await.unwrap().cards;
+        assert_eq!(cards[1].column, Column::Done);
+    }
+
+    /// Switch the tools for programs outside on or off, and say how they are then reached.
+    async fn own_server(f: &mut Fixture, command: Command) -> OwnServerView {
+        f.hub.command(command);
+        f.next(|change| match change {
+            Change::OwnServer { own_server } => Some(own_server.clone()),
+            _ => None,
+        })
+        .await
+    }
+
+    /// The application's tools as a program outside is given them.
+    async fn outside_of(f: &mut Fixture, enabled: bool) -> ToolServer {
+        let view = own_server(f, Command::SetOwnServer { enabled }).await;
+        ToolServer::own(
+            "arbor",
+            &view.url.expect("it is open"),
+            &view.token.expect("and has a key"),
+            150,
+        )
+    }
+
+    async fn status_for(server: &ToolServer) -> u16 {
+        let (url, auth) = reach(server);
+        let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        post(url, &[("Authorization", auth)], &list).await.0
+    }
+
+    #[tokio::test]
+    async fn a_program_outside_is_let_in_with_a_key_that_can_be_renewed_and_withdrawn() {
+        let mut f = fixture();
+        let before = f.hub.snapshot().await.unwrap().own_server;
+        assert_eq!(
+            before,
+            OwnServerView::default(),
+            "nothing is let in unasked"
+        );
+
+        let outside = outside_of(&mut f, true).await;
+        let (url, auth) = reach(&outside);
+        assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+        let (status, listed) = post(
+            url,
+            &[("Authorization", auth)],
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert!(
+            names.contains(&"add_feature") && names.contains(&"ask_session"),
+            "{names:?}"
+        );
+        assert!(
+            !names.contains(&"note_progress"),
+            "it has no feature of its own: {names:?}"
+        );
+        let noted = call_tool(
+            &outside,
+            "note_progress",
+            json!({ "done": "x", "left": "y" }),
+        )
+        .await;
+        assert!(noted.is_err());
+
+        // What it adds goes where the person's own new features go.
+        let added = call_tool(
+            &outside,
+            "add_feature",
+            json!({ "title": "From outside", "description": "Asked for in a terminal.", "start": true }),
+        )
+        .await
+        .unwrap();
+        assert!(added.contains("started"), "{added}");
+        let card = f.hub.snapshot().await.unwrap().cards[0].clone();
+        assert_eq!(card.cwd, f.dir.path().display().to_string());
+        assert_eq!(card.team.provider, "claude");
+        assert_eq!(card.permission_mode, PermissionMode::Default);
+        assert_eq!(f.spawned.lock().unwrap().len(), 1);
+
+        // And it can speak to a feature, which is told the words are not the person's.
+        call_tool(
+            &outside,
+            "message_feature",
+            json!({ "feature": card.id, "text": "Also add a test." }),
+        )
+        .await
+        .unwrap();
+        let said = f.root_entries(card.id).await;
+        assert!(
+            said.iter().any(|entry| matches!(
+                entry,
+                Entry::User { text, from: Sender::Tools } if text.contains("outside Arbor")
+            )),
+            "{said:?}"
+        );
+
+        // A new key at the same address, and the old one is good for nothing.
+        let renewed = own_server(&mut f, Command::RenewOwnServerKey).await;
+        assert_eq!(renewed.url.as_deref(), Some(url));
+        let renewed = ToolServer::own("arbor", url, &renewed.token.unwrap(), 150);
+        assert_ne!(reach(&renewed).1, auth);
+        assert_eq!(status_for(&outside).await, 401);
+        assert_eq!(status_for(&renewed).await, 200);
+
+        // Where it is and what opens it are kept with the board, and never among its cards.
+        let saved = std::fs::read_to_string(f.dir.path().join("board.json")).unwrap();
+        let saved: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["own_server"]["enabled"], true);
+        assert!(
+            url.contains(&format!(":{}/", saved["own_server"]["port"])),
+            "{saved}"
+        );
+
+        let off = own_server(&mut f, Command::SetOwnServer { enabled: false }).await;
+        assert_eq!(off, OwnServerView::default());
+        assert_eq!(status_for(&renewed).await, 401);
+        // The agents' own way in is another, and is not touched by any of this.
+        assert_eq!(status_for(&f.tools_of(0)).await, 200);
+
+        // Switched on again it is where it was, with the key it had.
+        let again = outside_of(&mut f, true).await;
+        assert_eq!(reach(&again), reach(&renewed));
+        assert_eq!(status_for(&again).await, 200);
+    }
+
+    #[tokio::test]
+    async fn a_program_outside_reaches_the_application_the_same_way_after_it_is_closed_and_opened()
+    {
+        let mut f = fixture();
+        let outside = outside_of(&mut f, true).await;
+        // The board was saved before the change was told. Close the application for good.
+        f.hub.shutdown().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let f = reopened(f);
+        let view = f.hub.snapshot().await.unwrap().own_server;
+        assert_eq!(view.problem, None);
+        let (url, auth) = reach(&outside);
+        assert_eq!(view.url.as_deref(), Some(url));
+        assert_eq!(format!("Bearer {}", view.token.unwrap()), auth);
+        assert_eq!(status_for(&outside).await, 200);
+    }
+
+    #[tokio::test]
     async fn a_question_that_cannot_be_answered_is_refused_with_the_reason() {
         let mut f = fixture();
         let asker_card = f.finished("Checkout page").await;
@@ -4353,6 +5261,13 @@ mod tests {
         let back = json!({ "session": first.id.to_string(), "question": "And yours?" });
         let why = call_tool(&copy, "ask_session", back).await.unwrap_err();
         assert!(why.contains("cannot ask other sessions"), "{why}");
+        // It may look at the board, and change nothing on it.
+        assert!(call_tool(&copy, "list_features", json!({})).await.is_ok());
+        let add = json!({ "title": "More", "description": "And more." });
+        let why = call_tool(&copy, "add_feature", add).await.unwrap_err();
+        assert!(why.contains("cannot change the board"), "{why}");
+        let moved = json!({ "feature": first.id, "column": "done" });
+        assert!(call_tool(&copy, "move_feature", moved).await.is_err());
         assert!(asking.await.unwrap().is_ok());
     }
 
@@ -6436,6 +7351,29 @@ mod tests {
                 "sign_in": { "url": "https://example.test/sign-in", "accepts_code": true },
                 "tool_servers": true,
             }] })
+        );
+        assert_eq!(
+            serde_json::from_value::<Command>(json!({ "type": "set_own_server", "enabled": true }))
+                .unwrap(),
+            Command::SetOwnServer { enabled: true }
+        );
+        assert_eq!(
+            serde_json::from_value::<Command>(json!({ "type": "renew_own_server_key" })).unwrap(),
+            Command::RenewOwnServerKey
+        );
+        assert_eq!(
+            serde_json::to_value(Change::OwnServer {
+                own_server: OwnServerView {
+                    enabled: true,
+                    url: Some("http://127.0.0.1:4000/mcp".into()),
+                    token: Some("k".into()),
+                    problem: None,
+                },
+            })
+            .unwrap(),
+            json!({ "type": "own_server", "own_server": {
+                "enabled": true, "url": "http://127.0.0.1:4000/mcp", "token": "k", "problem": null,
+            } })
         );
         assert_eq!(
             serde_json::from_value::<Command>(json!({ "type": "check_providers" })).unwrap(),

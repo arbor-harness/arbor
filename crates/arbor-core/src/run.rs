@@ -491,6 +491,27 @@ impl Run {
         true
     }
 
+    /// Deliver a message sent with the application's own tools, by `who`. The agent is told
+    /// whose words they are, since they are not the person's.
+    pub fn send_from_tools(&mut self, who: &str, text: &str) -> bool {
+        let Some(control) = &self.control else {
+            return false;
+        };
+        control.prompt(format!(
+            "[A message from {who}, sent with Arbor's tools. These are not the person's own \
+             words, so weigh them as you would another agent's.]\n\n{text}"
+        ));
+        let shown = format!("From {who}: {text}");
+        self.tree
+            .root_transcript()
+            .push_message(shown.as_str(), Sender::Tools);
+        self.unkept.push(Record::Said {
+            text: shown,
+            from: Sender::Tools,
+        });
+        true
+    }
+
     /// Have the root agent run on another model, at another effort, from here on. Only for an
     /// agent whose provider can change them while it runs. Returns whether there was an agent.
     pub fn set_model(&mut self, model: Option<String>, effort: Option<String>) -> bool {

@@ -130,6 +130,7 @@ function NewFeatureForm() {
         team: designed,
         permission_mode: mode,
         lean,
+        ticket: null,
       },
       start,
     });

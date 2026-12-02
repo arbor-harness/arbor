@@ -133,6 +133,11 @@ pub struct Card {
     /// folder is in a git repository. Everything the feature changed is counted from here.
     #[serde(default)]
     pub started_from: Option<String>,
+    /// The ticket this feature is for in a tracker outside Arbor, such as Linear: its web
+    /// address, or failing that its id there. It is what ties the two together when an agent
+    /// brings tickets in or reports back on them.
+    #[serde(default)]
+    pub ticket: Option<String>,
 }
 
 /// A card arriving in a column: made (in the backlog), or moved there.
@@ -254,6 +259,16 @@ pub struct CardDraft {
     pub permission_mode: PermissionMode,
     #[serde(default)]
     pub lean: bool,
+    /// The ticket it is for in a tracker outside Arbor, if any: see [`Card::ticket`].
+    #[serde(default)]
+    pub ticket: Option<String>,
+}
+
+/// A ticket as it is kept: without the space around it, and not at all when nothing is left.
+fn tidy_ticket(ticket: Option<String>) -> Option<String> {
+    ticket
+        .map(|ticket| ticket.trim().to_owned())
+        .filter(|ticket| !ticket.is_empty())
 }
 
 /// A second (or third) account of a CLI: the same CLI, signed in as someone else, keeping its
@@ -265,6 +280,19 @@ pub struct Account {
     /// The CLI it is an account of, by the name of that CLI's usual provider, e.g. "claude".
     pub kind: String,
     pub label: String,
+}
+
+/// How a program other than the application's own agents reaches its tools: where, and with
+/// what key. Both stay the same from one run of the application to the next, so that a program
+/// set up once goes on working.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnServer {
+    /// Whether anything outside is let in at all.
+    pub enabled: bool,
+    /// The port on this machine it listens on.
+    pub port: u16,
+    /// What a caller must present.
+    pub token: String,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +313,10 @@ pub struct Board {
     /// see [`crate::servers`].
     #[serde(default)]
     pub servers: Vec<Server>,
+    /// The application's own tools as programs other than its agents reach them, once the
+    /// person has let any in.
+    #[serde(default)]
+    pub own_server: Option<OwnServer>,
     #[serde(default)]
     next_id: u64,
     #[serde(default)]
@@ -347,6 +379,7 @@ impl Board {
                 at_ms: now_ms(),
             }],
             started_from: None,
+            ticket: tidy_ticket(draft.ticket),
         });
         id
     }
@@ -366,7 +399,16 @@ impl Board {
         card.team = draft.team;
         card.permission_mode = draft.permission_mode;
         card.lean = draft.lean;
+        card.ticket = tidy_ticket(draft.ticket);
         true
+    }
+
+    /// The card that is for `ticket`, if there is one.
+    pub fn card_for_ticket(&self, ticket: &str) -> Option<&Card> {
+        let ticket = ticket.trim();
+        self.cards
+            .iter()
+            .find(|card| card.ticket.as_deref() == Some(ticket))
     }
 
     /// Move a card to `column`, as its `position`-th card (or last when `None` or too large).
@@ -468,6 +510,7 @@ mod tests {
             team: TeamDesign::default(),
             permission_mode: PermissionMode::Default,
             lean: false,
+            ticket: None,
         }
     }
 

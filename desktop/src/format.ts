@@ -24,6 +24,14 @@ export function folderName(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
+/** What a ticket is called, from its web address: "ENG-12" for a Linear issue's page. */
+export function ticketName(ticket: string): string {
+  const parts = ticket.split(/[?#]/)[0].split('/').filter(Boolean);
+  // Trackers put the ticket's own id in the address, often followed by its title in words.
+  const id = [...parts].reverse().find((part) => /^[A-Za-z][A-Za-z0-9]*-\d+$/.test(part));
+  return id ?? parts[parts.length - 1] ?? ticket;
+}
+
 /** A moment as a clock reads it: "14:05" today, "Tue 14:05" this week, "Nov 3, 14:05" before. */
 export function when(ms: number): string {
   const at = new Date(ms);

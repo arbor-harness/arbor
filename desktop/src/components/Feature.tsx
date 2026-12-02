@@ -1,9 +1,9 @@
 // One feature: its agents as a tree with the selected agent's terminal under it, what it has
 // changed in its folder, or its brief and team design.
 
-import { ArrowDown, ArrowLeft, ArrowUp, CircleCheck, ExternalLink, Folder, FolderOpen, Play, Plus, ScrollText, SendHorizontal, Square, Trash2, UserMinus } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, CircleCheck, ExternalLink, Folder, FolderOpen, Play, Plus, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ago, count, duration, when } from '../format';
+import { ago, count, duration, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
 import { projectOf } from '../projects';
 import { useStore } from '../store';
@@ -117,6 +117,20 @@ export function Feature({ card }: { card: Card }) {
               <Folder size={11} />
               <span className="mono">{card.cwd}</span>
             </Chip>
+            {card.ticket &&
+              (/^https?:\/\//.test(card.ticket) ? (
+                <button type="button" className="chip-link" title={`Open the ticket: ${card.ticket}`} onClick={() => openExternal(card.ticket!)}>
+                  <Chip>
+                    <Ticket size={11} />
+                    <span className="mono">{ticketName(card.ticket)}</span>
+                  </Chip>
+                </button>
+              ) : (
+                <Chip title="The ticket this feature is for">
+                  <Ticket size={11} />
+                  <span className="mono">{card.ticket}</span>
+                </Chip>
+              ))}
             {run?.info?.auth.kind === 'api_key' && (
               <Chip tone="failed" title="Billed per token to an API account, not covered by a subscription">
                 API key: {run.info.auth.source}
@@ -268,6 +282,7 @@ function useDraft(card: Card) {
     team: card.team,
     permission_mode: card.permission_mode,
     lean: card.lean,
+    ticket: card.ticket ?? null,
   }));
   const latest = useRef(draft);
   const timer = useRef<number | undefined>(undefined);
@@ -292,6 +307,15 @@ function useDraft(card: Card) {
     latest.current = { ...latest.current, ...patch(latest.current) };
     setDraft(latest.current);
   };
+  // An agent can change these with Arbor's tools while the page is open. Unless something
+  // typed here is still on its way, what it wrote is what shows.
+  const { title, description } = card;
+  const ticket = card.ticket ?? null;
+  useEffect(() => {
+    if (timer.current !== undefined) return;
+    latest.current = { ...latest.current, title, description, ticket };
+    setDraft(latest.current);
+  }, [title, description, ticket]);
   return { draft, change, flush, adopt };
 }
 
@@ -648,6 +672,9 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                 </Button>
               )}
             </div>
+          </Field>
+          <Field label="Ticket" hint="The ticket this is for in a tracker such as Linear, by its web address. Agents with that tracker’s tools use it to keep the two in step.">
+            <input className="mono" spellCheck={false} placeholder="https://linear.app/…" value={draft.ticket ?? ''} onChange={(e) => change({ ticket: e.target.value.trim() || null })} />
           </Field>
           <Field label="Permissions" hint={run?.live ? 'A change here applies the next time this feature is stopped and continued.' : undefined}>
             <select value={draft.permission_mode} onChange={(e) => change({ permission_mode: e.target.value as CardDraft['permission_mode'] })}>

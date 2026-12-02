@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import { type Backend, connect } from './api';
 import { useDictation } from './dictation';
 import { projectOf, rememberProject, rememberProjects, rememberedProject, rememberedProjects } from './projects';
-import type { Card, Column, Command, Entry, Level, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamSuggestion, Update } from './types';
+import type { Card, Column, Command, Entry, Level, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamSuggestion, Update } from './types';
 
 export type View = { kind: 'board' } | { kind: 'schedules' } | { kind: 'feature'; card: number };
 
@@ -63,6 +63,8 @@ interface State {
   sessionPrompt: SessionPrompt;
   /** The tool servers set up for every agent to use. */
   servers: Server[];
+  /** How programs outside Arbor reach its own tools, if they are let in. */
+  ownServer: OwnServer;
   /** Whether each server a form sent was saved, by the form's own number: null, or why not. */
   serverSaved: Record<number, string | null>;
   /** Teams architects have proposed for the feature being described, by the request's number. */
@@ -135,6 +137,7 @@ export const useStore = create<State>()((set, get) => ({
   providers: [],
   sessionPrompt: { text: '', usual: '', changed: false },
   servers: [],
+  ownServer: { enabled: false, url: null, token: null, problem: null },
   serverSaved: {},
   suggested: {},
   view: { kind: 'board' },
@@ -267,6 +270,7 @@ function fromSnapshot(snapshot: Snapshot): Partial<State> {
     providers: snapshot.providers,
     sessionPrompt: snapshot.session_prompt,
     servers: snapshot.servers,
+    ownServer: snapshot.own_server,
   };
 }
 
@@ -316,6 +320,8 @@ function applyUpdate(state: State, update: Update): Partial<State> {
       return { seq, sessionPrompt: update.prompt };
     case 'servers':
       return { seq, servers: update.servers };
+    case 'own_server':
+      return { seq, ownServer: update.own_server };
     case 'server_saved':
       return { seq, serverSaved: { ...state.serverSaved, [update.request]: update.problem } };
     case 'notice': {

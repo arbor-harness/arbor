@@ -57,6 +57,8 @@ export interface CardDraft {
   permission_mode: PermissionMode;
   /** Have the team spend as few tokens as the work allows. */
   lean: boolean;
+  /** The ticket it is for in a tracker outside Arbor, such as Linear: its web address, or its id there. */
+  ticket?: string | null;
 }
 
 export interface Card extends CardDraft {
@@ -224,7 +226,7 @@ export type Answer = { status: 'pending' } | { status: 'given'; text: string } |
 
 /** One thing in an agent's terminal. */
 export type Entry =
-  | { type: 'user'; text: string; from: 'person' | 'schedule' }
+  | { type: 'user'; text: string; from: 'person' | 'schedule' | 'tools' }
   /** Another session asked this one a question; a copy of this conversation answered it. */
   | { type: 'asked'; by: string; question: string; answer: Answer }
   | { type: 'text'; kind: 'assistant' | 'reasoning'; text: string; streaming: boolean }
@@ -389,7 +391,19 @@ export interface Snapshot {
   providers: ProviderInfo[];
   session_prompt: SessionPrompt;
   servers: Server[];
+  own_server: OwnServer;
   warnings: string[];
+}
+
+/** Arbor's own tools as a program other than its agents reaches them, if any is let in. */
+export interface OwnServer {
+  enabled: boolean;
+  /** Where it is reached. Null when switched off, or when it could not be opened. */
+  url: string | null;
+  /** The key a caller presents. */
+  token: string | null;
+  /** Why it is switched on and yet cannot be reached. */
+  problem: string | null;
 }
 
 export type Update = { seq: number } & (
@@ -403,6 +417,7 @@ export type Update = { seq: number } & (
   | ({ type: 'team_suggested'; request: number } & TeamSuggestion)
   | { type: 'session_prompt'; prompt: SessionPrompt }
   | { type: 'servers'; servers: Server[] }
+  | { type: 'own_server'; own_server: OwnServer }
   /** Whether a server sent to be saved was: null, or why not. `request` is the form's own number. */
   | { type: 'server_saved'; request: number; problem: string | null }
   | { type: 'notice'; level: Level; text: string }
@@ -452,7 +467,11 @@ export type Command =
   | { type: 'sign_in_server'; id: number }
   | { type: 'cancel_server_sign_in'; id: number }
   /** Forget the sign-in to a tool server. */
-  | { type: 'sign_out_server'; id: number };
+  | { type: 'sign_out_server'; id: number }
+  /** Let programs other than Arbor's own agents use its tools, or stop letting them. */
+  | { type: 'set_own_server'; enabled: boolean }
+  /** Make a new key for those programs. The one before stops working. */
+  | { type: 'renew_own_server_key' };
 
 /** A speech model dictation can use. */
 export interface VoiceModel {

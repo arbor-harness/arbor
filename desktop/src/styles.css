@@ -2997,3 +2997,30 @@ select:focus {
   color: var(--text-3);
   font-style: italic;
 }
+
+/* Arbor's own tools, offered to programs outside it: under the servers the person set up. */
+.own-server {
+  margin-top: 18px;
+}
+.own-server-title {
+  margin: 0 0 2px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+.own-server-line > b {
+  flex: none;
+  min-width: 118px;
+}
+.chip-link {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.chip-link:hover .chip {
+  border-color: var(--accent);
+}
