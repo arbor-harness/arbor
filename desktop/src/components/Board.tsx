@@ -33,6 +33,7 @@ export function Board() {
   const moveCard = useStore((s) => s.moveCard);
   const ask = useStore((s) => s.ask);
   const toast = useStore((s) => s.toast);
+  const send = useStore((s) => s.send);
   const setNewFeatureOpen = useStore((s) => s.setNewFeatureOpen);
   const [dragging, setDragging] = useState<Card | null>(null);
   // Re-render now and then so that each card's "5 min ago" keeps up.
@@ -81,6 +82,25 @@ export function Board() {
     moveCard(card.id, column, position);
   };
 
+  // Removing a project takes its features with it, so ask first when it has any. The folder on
+  // disk is left alone.
+  const remove = (folder: string) => {
+    if (shown.length === 0) return removeProject(folder);
+    const live = shown.filter((c) => runs[c.id]?.live).length;
+    const features = shown.length === 1 ? 'its feature' : `its ${shown.length} features`;
+    const stops = live === 0 ? '' : `, and stops the agents still running on ${live === 1 ? 'one of them' : `${live} of them`}`;
+    ask({
+      title: 'Remove this project?',
+      body: `This deletes ${features} and what their agents said${stops}. The folder and its files stay as they are.`,
+      action: 'Remove project',
+      danger: true,
+      run: () => {
+        for (const card of shown) send({ type: 'delete_card', id: card.id });
+        removeProject(folder);
+      },
+    });
+  };
+
   return (
     <div className="page">
       <header className="page-head">
@@ -89,8 +109,8 @@ export function Board() {
           <p className={`page-sub ${project === null ? '' : 'mono'}`}>{project ?? 'Describe a feature, give it a team, and drag it into progress.'}</p>
         </div>
         <span className="page-space" />
-        {project !== null && shown.length === 0 && (
-          <Button icon={<X size={15} />} onClick={() => removeProject(project)}>
+        {project !== null && (
+          <Button icon={<X size={15} />} onClick={() => remove(project)}>
             Remove project
           </Button>
         )}

@@ -59,21 +59,20 @@ export function Sidebar() {
           <span>Board</span>
           <span className="nav-count">{cards.length}</span>
         </button>
-        {/* One board per folder. With a single folder its board is the board above. */}
-        {(projects.length > 1 || project !== null) &&
-          projects.map((p) => (
-            <button
-              type="button"
-              key={p.folder}
-              className={`nav-item is-sub ${view.kind === 'board' && project === p.folder ? 'is-active' : ''}`}
-              title={p.folder}
-              onClick={() => openProject(p.folder)}
-            >
-              <Folder size={14} />
-              <span className="nav-name">{p.name}</span>
-              <span className="nav-count">{p.cards}</span>
-            </button>
-          ))}
+        {/* One board per folder, listed even when there is only one. */}
+        {projects.map((p) => (
+          <button
+            type="button"
+            key={p.folder}
+            className={`nav-item is-sub ${view.kind === 'board' && project === p.folder ? 'is-active' : ''}`}
+            title={p.folder}
+            onClick={() => openProject(p.folder)}
+          >
+            <Folder size={14} />
+            <span className="nav-name">{p.name}</span>
+            <span className="nav-count">{p.cards}</span>
+          </button>
+        ))}
         {pickFolder && (
           <button
             type="button"
