@@ -52,6 +52,33 @@ pub fn brief(stages: &[Stage], team: &[Role], called: impl Fn(&str) -> String) -
     if stages.is_empty() {
         return None;
     }
+    let workers_of = |stage: &Stage| {
+        stage
+            .workers
+            .iter()
+            .map(|worker| called(worker))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // Nothing is laid out but how the work is wrapped up: the order of the rest is still the
+    // architect's to decide.
+    if stages.iter().all(|stage| stage.closing) {
+        let closers: Vec<String> = stages
+            .iter()
+            .filter(|stage| !stage.workers.is_empty())
+            .map(workers_of)
+            .collect();
+        if closers.is_empty() {
+            return None;
+        }
+        return Some(format!(
+            "The person has every feature wrapped up the same way. When the work is finished \
+             and checked, and before you tell the person it is done, hand it to {} to wrap it \
+             up. Do not use it for anything else, and do not tell the person the work is done \
+             until it has run on the work as it finally stands.",
+            closers.join(", ")
+        ));
+    }
     let mut brief = String::from(
         "The person has laid the work out in stages. Go through them in this order. Give a \
          stage's tasks to that stage's workers, side by side where the tasks do not depend on \
@@ -63,14 +90,15 @@ pub fn brief(stages: &[Stage], team: &[Role], called: impl Fn(&str) -> String) -
         let workers = if stage.workers.is_empty() {
             "you do this stage yourself".to_owned()
         } else {
-            stage
-                .workers
-                .iter()
-                .map(|worker| called(worker))
-                .collect::<Vec<_>>()
-                .join(", ")
+            workers_of(stage)
         };
         brief.push_str(&format!("\n{}. {}: {workers}.", at + 1, stage.name.trim()));
+        if stage.closing {
+            brief.push_str(
+                " This is how the person has every feature wrapped up: run it once the stages \
+                 before it are finished and have passed, and not before.",
+            );
+        }
         if let Some(back) = stage.back_to.filter(|back| *back < at) {
             let times = match stage.max_rounds.max(1) {
                 1 => "once".to_owned(),
@@ -97,20 +125,47 @@ pub fn brief(stages: &[Stage], team: &[Role], called: impl Fn(&str) -> String) -
             spare.join(", ")
         ));
     }
-    if let Some(last) = stages.last().filter(|last| !last.workers.is_empty()) {
-        brief.push_str(&format!(
+    match gated(stages).as_slice() {
+        [] => {}
+        [last] => brief.push_str(&format!(
             "\n\nDo not tell the person the work is done until the last stage ({}) has run on \
              the work as it finally stands.",
-            last.name.trim()
-        ));
+            stages[*last].name.trim()
+        )),
+        several => {
+            let names: Vec<&str> = several.iter().map(|at| stages[*at].name.trim()).collect();
+            brief.push_str(&format!(
+                "\n\nDo not tell the person the work is done until each of these stages has run \
+                 on the work as it finally stands, in this order: {}.",
+                names.join(", ")
+            ));
+        }
     }
     Some(brief)
+}
+
+/// The stages that have to see the work as it finally stands before it goes to the person, in
+/// order: the last one, and, where that one only wraps the work up, the last of the person's
+/// own as well. A stage the architect does itself is not among them: there is nobody whose
+/// starting would show it was done.
+fn gated(stages: &[Stage]) -> Vec<usize> {
+    let own = stages.iter().rposition(|stage| !stage.closing);
+    (0..stages.len())
+        .filter(|at| Some(*at) == own || stages[*at].closing)
+        .filter(|at| !stages[*at].workers.is_empty())
+        .collect()
 }
 
 /// Whether a tool with this name changes files, whichever CLI it belongs to. Running a command
 /// may change them too, but mostly does not, and cannot be told apart from here.
 pub fn changes_files(tool: &str) -> bool {
     matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit")
+}
+
+/// Whether a tool with this name runs a command, whichever CLI it belongs to. A command can
+/// change anything, in the folder or outside it, and mostly changes nothing.
+pub fn runs_commands(tool: &str) -> bool {
+    matches!(tool, "Bash" | "Shell" | "Run")
 }
 
 /// Where a team is in its plan, as an interface shows it.
@@ -148,8 +203,11 @@ pub struct Progress {
     current: Option<usize>,
     begun: Vec<u32>,
     went_back: Vec<u32>,
-    /// Work was done in an earlier stage since the last stage last began.
-    unseen: bool,
+    /// The stages that have to see the work as it finally stands: see [`gated`].
+    gated: Vec<usize>,
+    /// For each stage, whether work was done before it since it last began. Only looked at
+    /// for the gated ones.
+    unseen: Vec<bool>,
     /// Something to tell the architect at once, such as that it has gone back too often.
     urgent: Option<String>,
     /// The stages whose limit on going back the architect has already been told it passed.
@@ -157,6 +215,9 @@ pub struct Progress {
     reminded: u32,
     /// The architect has been reminded and has not begun a turn since.
     waiting: bool,
+    /// A stage that wraps the work up has begun in the architect's present turn. A command
+    /// run after that is taken for a look at what came back, not for more work.
+    wrapped_up: bool,
 }
 
 impl Progress {
@@ -170,6 +231,8 @@ impl Progress {
         Self {
             stages: stages.to_vec(),
             stage_of,
+            gated: gated(stages),
+            unseen: vec![false; stages.len()],
             begun: vec![0; stages.len()],
             went_back: vec![0; stages.len()],
             warned: vec![false; stages.len()],
@@ -208,7 +271,6 @@ impl Progress {
         let Some(stage) = self.stage_of(role) else {
             return;
         };
-        let last = self.stages.len() - 1;
         if self.current != Some(stage) {
             self.begun[stage] += 1;
             if let Some(from) = self.current.filter(|from| stage < *from) {
@@ -228,16 +290,44 @@ impl Progress {
             }
             self.current = Some(stage);
         }
-        // The last stage has seen the work once it begins after the others' last change to it.
-        self.unseen = stage != last;
+        // A stage has seen the work once it begins after the last change made before it, and
+        // has it to see again once an earlier stage is at work.
+        for &gated in &self.gated {
+            if gated == stage {
+                self.unseen[gated] = false;
+            } else if stage < gated {
+                self.unseen[gated] = true;
+            }
+        }
+        self.wrapped_up |= self.stages[stage].closing;
     }
 
     /// Files were changed by an agent in `stage`, or by one in no stage: the architect doing
-    /// the work itself, or a helper outside the plan. Unless that was the last stage's own
-    /// doing, the last stage has not seen the work as it now stands.
+    /// the work itself, or a helper outside the plan. Every stage that has to see the finished
+    /// work, and comes after whoever made the change, has not seen it as it now stands.
     pub fn files_changed(&mut self, stage: Option<usize>) {
-        if !self.stages.is_empty() && stage != Some(self.stages.len() - 1) {
-            self.unseen = true;
+        for &gated in &self.gated {
+            if stage.is_none_or(|stage| stage < gated) {
+                self.unseen[gated] = true;
+            }
+        }
+    }
+
+    /// A command was run by an agent in `stage`, or by one in no stage. What it did cannot be
+    /// told from here: appending to a file looks the same as listing one. A stage that wraps
+    /// the work up is cheap to run and has to come after whatever was done, so for it a
+    /// command counts as work. A stage of the person's own that judges the work is held to
+    /// the changes that can be seen, or it would be run again after every look around. Nor
+    /// does a command count once the wrapping up has begun in the same turn: checking what
+    /// came back is what an architect does with a report, and it does that with commands.
+    pub fn command_run(&mut self, stage: Option<usize>) {
+        if self.wrapped_up {
+            return;
+        }
+        for &gated in &self.gated {
+            if self.stages[gated].closing && stage.is_none_or(|stage| stage < gated) {
+                self.unseen[gated] = true;
+            }
         }
     }
 
@@ -249,12 +339,10 @@ impl Progress {
     /// The architect has ended its turn with nothing still running. Whether the work may go to
     /// the person, which it may not while the plan's last stage has not seen it as it stands.
     pub fn handed_over(&mut self) -> Gate {
-        let Some(last) = self.stages.last().filter(|last| !last.workers.is_empty()) else {
+        // The first of them that has not, since the ones after it come after it.
+        let Some(&owed) = self.gated.iter().find(|at| self.unseen[**at]) else {
             return Gate::Open;
         };
-        if !self.unseen {
-            return Gate::Open;
-        }
         if self.waiting {
             return Gate::Waiting;
         }
@@ -263,19 +351,39 @@ impl Progress {
         }
         self.reminded += 1;
         self.waiting = true;
+        let stage = &self.stages[owed];
+        let (name, workers) = (stage.name.trim(), stage.workers.join(", "));
+        let told = if stage.closing {
+            // It may have been owed by no more than a command that looked something up, and
+            // the architect may have stopped only to ask: it knows which, and is trusted to.
+            format!(
+                "The plan's last stage, \"{name}\" ({workers}), has not run since work was last \
+                 done. If the work is finished, hand it over to that stage now, as it stands, \
+                 and only then report. If you have changed nothing since it last ran, or have \
+                 stopped only to ask the person something before going on, say so instead."
+            )
+        } else if owed + 1 == self.stages.len() {
+            format!(
+                "The plan's last stage, \"{name}\" ({workers}), has not run since work was last \
+                 done in an earlier stage. Run it now on the work as it stands, deal with what \
+                 it finds as the plan says, and only then report."
+            )
+        } else {
+            format!(
+                "The plan's stage \"{name}\" ({workers}) has not run since work was last done \
+                 before it. Run it now on the work as it stands, deal with what it finds as the \
+                 plan says, go on through the stages after it, and only then report."
+            )
+        };
         Gate::Ask(format!(
-            "[Sent automatically by Arbor, not typed by the person.] The plan's last stage, \
-             \"{}\" ({}), has not run since work was last done in an earlier stage. Run it now \
-             on the work as it stands, deal with what it finds as the plan says, and only then \
-             report.",
-            last.name.trim(),
-            last.workers.join(", "),
+            "[Sent automatically by Arbor, not typed by the person.] {told}"
         ))
     }
 
     /// The architect began a turn: it has taken up whatever it was last told.
     pub fn turn_started(&mut self) {
         self.waiting = false;
+        self.wrapped_up = false;
     }
 
     /// The person said something: whatever follows is a new request, with its own reminders.
@@ -305,6 +413,7 @@ mod tests {
             workers: workers.iter().map(|w| (*w).to_owned()).collect(),
             back_to: None,
             max_rounds: 3,
+            closing: false,
         }
     }
 
@@ -475,5 +584,98 @@ mod tests {
         let mut progress = Progress::new(&own);
         progress.worker_started(Some("implementer"));
         assert_eq!(progress.handed_over(), Gate::Open);
+    }
+
+    /// The plan with a stage after it for the library agents that wrap the work up.
+    fn plan_with_wrap_up() -> Vec<Stage> {
+        let mut stages = plan();
+        stages.push(Stage {
+            closing: true,
+            ..stage("Wrap up", &["pr-merger"])
+        });
+        stages
+    }
+
+    #[test]
+    fn a_stage_that_wraps_up_does_not_take_the_review_off_the_hook() {
+        let stages = plan_with_wrap_up();
+        let mut team = team();
+        team.push(role("pr-merger"));
+        let brief = brief(&stages, &team, str::to_owned).unwrap();
+        assert!(brief.contains("\n4. Wrap up: pr-merger. This is how the person has every feature wrapped up"), "{brief}");
+        assert!(
+            brief.ends_with("each of these stages has run on the work as it finally stands, in this order: Review, Wrap up."),
+            "{brief}"
+        );
+
+        let mut progress = Progress::new(&stages);
+        progress.worker_started(Some("implementer"));
+        progress.files_changed(Some(1));
+        // Both are owed, the person's own last stage first.
+        let Gate::Ask(told) = progress.handed_over() else {
+            panic!("the work went out unreviewed");
+        };
+        assert!(told.contains("The plan's stage \"Review\" (reviewer) has not run"), "{told}");
+        progress.turn_started();
+        progress.worker_started(Some("reviewer"));
+        let Gate::Ask(told) = progress.handed_over() else {
+            panic!("the work went out without being wrapped up");
+        };
+        assert!(told.contains("The plan's last stage, \"Wrap up\" (pr-merger), has not run"), "{told}");
+        progress.turn_started();
+        progress.person_spoke();
+        progress.worker_started(Some("pr-merger"));
+        assert_eq!(progress.handed_over(), Gate::Open);
+
+        // What the wrapping up changes is not the review's to see again, but a change made
+        // before the review is both stages' to see.
+        progress.files_changed(Some(3));
+        progress.command_run(Some(3));
+        assert_eq!(progress.handed_over(), Gate::Open);
+        // A command run in a later turn may have changed anything: that is for the wrapping
+        // up to come after, and not for the review to be run again over.
+        progress.turn_started();
+        progress.command_run(None);
+        assert!(matches!(progress.handed_over(), Gate::Ask(told) if told.contains("\"Wrap up\"")));
+        progress.turn_started();
+        progress.worker_started(Some("pr-merger"));
+        assert_eq!(progress.handed_over(), Gate::Open);
+        progress.files_changed(None);
+        assert!(matches!(progress.handed_over(), Gate::Ask(told) if told.contains("\"Review\"")));
+    }
+
+    #[test]
+    fn with_nothing_laid_out_but_the_wrapping_up_the_order_stays_the_architects() {
+        let stages = vec![Stage {
+            closing: true,
+            ..stage("Wrap up", &["pr-merger"])
+        }];
+        let team = [role("builder"), role("pr-merger")];
+        let brief = brief(&stages, &team, |name| format!("`{name}`")).unwrap();
+        assert!(brief.starts_with("The person has every feature wrapped up the same way."), "{brief}");
+        assert!(brief.contains("hand it to `pr-merger` to wrap it up"), "{brief}");
+        assert!(!brief.contains("in stages") && !brief.contains("builder"), "{brief}");
+
+        let mut progress = Progress::new(&stages);
+        // Nothing was done, so there is nothing to wrap up.
+        assert_eq!(progress.handed_over(), Gate::Open);
+        // A file changed by a command is work all the same, though it cannot be seen to be.
+        progress.turn_started();
+        progress.command_run(None);
+        assert!(matches!(progress.handed_over(), Gate::Ask(told) if told.contains("\"Wrap up\" (pr-merger)")));
+        progress.turn_started();
+        progress.worker_started(Some("pr-merger"));
+        // A command the architect runs to check the report is not more work to wrap up.
+        progress.command_run(None);
+        assert_eq!(progress.handed_over(), Gate::Open);
+        // In a later turn it is, and a file seen to change always is.
+        progress.turn_started();
+        progress.command_run(None);
+        assert!(matches!(progress.handed_over(), Gate::Ask(_)));
+        progress.turn_started();
+        progress.worker_started(Some("pr-merger"));
+        progress.files_changed(None);
+        progress.person_spoke();
+        assert!(matches!(progress.handed_over(), Gate::Ask(_)));
     }
 }

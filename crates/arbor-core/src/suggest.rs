@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::{ModelChoice, Role, Stage};
+use crate::library::{self, LibraryAgent, Place};
 
 /// More workers than this is a suggestion gone wrong, not a team.
 const MOST_WORKERS: usize = 8;
@@ -23,10 +24,13 @@ pub struct Suggestion {
     /// With none, the architect would rather do the work alone.
     pub workers: Vec<Role>,
     pub stages: Vec<Stage>,
+    /// The agents from the person's library it wants as well, by their ids.
+    pub library: Vec<u64>,
 }
 
-/// What the architect is asked. `models` are the ones it may give its workers.
-pub fn prompt(description: &str, models: &[ModelChoice]) -> String {
+/// What the architect is asked. `models` are the ones it may give its workers. `library` is
+/// what the person has already set up for it to use instead of proposing the like again.
+pub fn prompt(description: &str, models: &[ModelChoice], library: &[LibraryAgent]) -> String {
     let mut offered = String::new();
     for model in models {
         offered.push_str(&format!("- \"{}\": {}.", model.id, model.label));
@@ -53,6 +57,15 @@ pub fn prompt(description: &str, models: &[ModelChoice]) -> String {
              \"effort\" is one of that model's effort levels, or null for its usual one.\n"
         )
     };
+    let library = library::for_a_team(library)
+        .map(|told| format!("{told}\n"))
+        .unwrap_or_default();
+    // Only asked for where there is a library to name agents from.
+    let wanted = if library.is_empty() {
+        ""
+    } else {
+        ",\n  \"library\": [\"the-name-of-a-library-agent\"]"
+    };
     format!(
         "You are going to lead the work on a feature in this folder as its architect: you plan \
          it, hand tasks to workers, check what comes back, and talk to the person. Before any of \
@@ -67,6 +80,7 @@ pub fn prompt(description: &str, models: &[ModelChoice]) -> String {
          team that would suit any feature. Propose as few as the work needs, and none at all if \
          you would do it better alone, as with a small change in one place.\n\n\
          {models}\n\
+         {library}\
          Stages are the order the team works in. The workers of a stage work side by side, and \
          the stages follow one another. A worker belongs to at most one stage. A stage with no \
          workers is one you do yourself. A stage that checks the work can send it back to an \
@@ -83,7 +97,7 @@ pub fn prompt(description: &str, models: &[ModelChoice]) -> String {
            \"stages\": [\n    \
              {{ \"name\": \"Build\", \"workers\": [\"a-worker-name\"], \"back_to\": null, \
          \"max_rounds\": 3 }}\n  \
-           ]\n\
+           ]{wanted}\n\
          }}"
     )
 }
@@ -96,22 +110,49 @@ struct Reply {
     workers: Vec<Value>,
     #[serde(default)]
     stages: Vec<Value>,
+    #[serde(default)]
+    library: Vec<Value>,
 }
 
 /// Make a team out of what the architect replied. Models and effort levels the provider does
 /// not offer are left for the person to choose, and anything else that could not be used as
-/// it stands is dropped. `Err` says why there is no suggestion at all.
-pub fn read(reply: &str, models: &[ModelChoice]) -> Result<Suggestion, String> {
+/// it stands is dropped. `library` is what the architect could name agents from. `Err` says why
+/// there is no suggestion at all.
+pub fn read(
+    reply: &str,
+    models: &[ModelChoice],
+    library: &[LibraryAgent],
+) -> Result<Suggestion, String> {
     let Some(reply) = find_reply(reply) else {
         return Err("The architect did not answer with a team. Ask it again.".to_owned());
     };
     let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_owned();
+
+    // The library agents it named, each once.
+    let in_library = |called: &str| {
+        library
+            .iter()
+            .find(|agent| agent.name.eq_ignore_ascii_case(called))
+    };
+    let mut wanted: Vec<&LibraryAgent> = Vec::new();
+    for agent in reply.library.iter().filter_map(|name| in_library(&text(name))) {
+        if !wanted.iter().any(|other| other.id == agent.id) {
+            wanted.push(agent);
+        }
+    }
 
     let mut workers: Vec<Role> = Vec::new();
     // What the architect called each worker it proposed, against what it is called now.
     let mut names: Vec<(String, String)> = Vec::new();
     for worker in &reply.workers {
         let called = text(&worker["name"]);
+        // One it listed as a worker although the library has it is the library's.
+        if let Some(agent) = in_library(&called) {
+            if !wanted.iter().any(|other| other.id == agent.id) {
+                wanted.push(agent);
+            }
+            continue;
+        }
         let name = usable_name(&called);
         let instructions = text(&worker["instructions"]);
         let mut description = text(&worker["description"]);
@@ -141,6 +182,12 @@ pub fn read(reply: &str, models: &[ModelChoice]) -> Result<Suggestion, String> {
         });
     }
 
+    // A library agent goes in a stage as a worker does, unless it is one that wraps the work
+    // up, which has a stage of its own after these.
+    for agent in wanted.iter().filter(|agent| agent.place == Place::AnyTime) {
+        names.push((agent.name.clone(), agent.name.clone()));
+    }
+
     let mut stages: Vec<Stage> = Vec::new();
     // Where each stage the architect listed ended up, for the ones that go back by number.
     let mut kept: Vec<Option<usize>> = Vec::new();
@@ -148,7 +195,7 @@ pub fn read(reply: &str, models: &[ModelChoice]) -> Result<Suggestion, String> {
     for stage in &reply.stages {
         let name = text(&stage["name"]);
         // Without workers there is nothing to put in an order.
-        if name.is_empty() || workers.is_empty() {
+        if name.is_empty() || names.is_empty() {
             kept.push(None);
             continue;
         }
@@ -157,7 +204,7 @@ pub fn read(reply: &str, models: &[ModelChoice]) -> Result<Suggestion, String> {
             let called = text(worker);
             let known = names
                 .iter()
-                .find(|(was, now)| *was == called || *now == called)
+                .find(|(was, now)| *was == called || now.eq_ignore_ascii_case(&called))
                 .map(|(_, now)| now.clone());
             // A worker belongs to one stage: the first that lists it.
             if let Some(name) = known
@@ -187,6 +234,7 @@ pub fn read(reply: &str, models: &[ModelChoice]) -> Result<Suggestion, String> {
             workers: of_stage,
             back_to,
             max_rounds,
+            closing: false,
         });
     }
 
@@ -194,6 +242,7 @@ pub fn read(reply: &str, models: &[ModelChoice]) -> Result<Suggestion, String> {
         reasoning: text(&reply.reasoning),
         workers,
         stages,
+        library: wanted.iter().map(|agent| agent.id).collect(),
     })
 }
 
@@ -262,7 +311,7 @@ mod tests {
 
     #[test]
     fn the_architect_is_told_the_feature_and_the_models_it_can_hand_out() {
-        let asked = prompt("Add a dark theme.", &models());
+        let asked = prompt("Add a dark theme.", &models(), &[]);
         assert!(asked.contains("<feature>\nAdd a dark theme.\n</feature>"));
         assert!(
             asked.contains("- \"opus\": The opus model. Good at things. Effort levels: low, high.")
@@ -270,14 +319,14 @@ mod tests {
         assert!(asked.contains("- \"haiku\": The haiku model. Good at things.\n"));
         // What it is shown as the shape of its answer is itself an answer that can be read.
         let example = &asked[asked.rfind("{\n  \"reasoning\"").unwrap()..];
-        let team = read(example, &models()).unwrap();
+        let team = read(example, &models(), &[]).unwrap();
         assert_eq!(team.workers[0].name, "letters-digits-and-dashes");
         assert_eq!(team.stages.len(), 1);
     }
 
     #[test]
     fn with_no_models_known_the_choice_is_left_to_the_person() {
-        let asked = prompt("Add a dark theme.", &[]);
+        let asked = prompt("Add a dark theme.", &[], &[]);
         assert!(asked.contains("the person will choose them"));
     }
 
@@ -298,7 +347,7 @@ mod tests {
   ]
 }
 ```"#;
-        let team = read(said, &models()).unwrap();
+        let team = read(said, &models(), &[]).unwrap();
         assert_eq!(team.reasoning, "Two parts that do not touch, then a check.");
         let names: Vec<&str> = team.workers.iter().map(|w| w.name.as_str()).collect();
         assert_eq!(names, ["styles", "toggle", "checker"]);
@@ -334,7 +383,7 @@ mod tests {
     { "name": "Ship", "workers": [], "back_to": 0 }
   ]
 }"#;
-        let team = read(said, &models()).unwrap();
+        let team = read(said, &models(), &[]).unwrap();
         assert_eq!(team.reasoning, "");
         let names: Vec<&str> = team.workers.iter().map(|w| w.name.as_str()).collect();
         assert_eq!(names, ["UI-builder", "tester"]);
@@ -361,14 +410,67 @@ mod tests {
     #[test]
     fn an_architect_may_want_no_team_at_all() {
         let said = r#"{ "reasoning": "One small change: I will do it myself.", "workers": [], "stages": [{ "name": "Do it", "workers": [] }] }"#;
-        let team = read(said, &models()).unwrap();
+        let team = read(said, &models(), &[]).unwrap();
         assert!(team.workers.is_empty() && team.stages.is_empty());
         assert_eq!(team.reasoning, "One small change: I will do it myself.");
     }
 
     #[test]
     fn a_reply_with_no_team_in_it_is_not_a_suggestion() {
-        assert!(read("I would use {} and a reviewer.", &models()).is_err());
-        assert!(read("", &models()).is_err());
+        assert!(read("I would use {} and a reviewer.", &models(), &[]).is_err());
+        assert!(read("", &models(), &[]).is_err());
+    }
+
+    #[test]
+    fn the_architect_can_name_agents_from_the_library() {
+        let agent = |id, name: &str, place| LibraryAgent {
+            id,
+            name: name.into(),
+            description: format!("What {name} is for."),
+            instructions: String::new(),
+            provider: None,
+            model: None,
+            effort: None,
+            place,
+            every_feature: false,
+        };
+        let library = [
+            agent(4, "docs", Place::AnyTime),
+            agent(7, "pr-merger", Place::AtEnd),
+            agent(9, "unwanted", Place::AnyTime),
+        ];
+        let asked = prompt("Add a dark theme.", &models(), &library);
+        assert!(asked.contains("- \"docs\": What docs is for.\n"), "{asked}");
+        assert!(
+            asked.contains("- \"unwanted\": What unwanted is for.\n\nStages are the order"),
+            "{asked}"
+        );
+        assert!(asked.contains("\"library\": [\"the-name-of-a-library-agent\"]"), "{asked}");
+        // With nothing in the library, nothing is said of one.
+        assert!(!prompt("Add a dark theme.", &models(), &[]).contains("library"));
+
+        let said = r#"{ "reasoning": "Build it, then write it up.",
+            "workers": [
+              { "name": "builder", "description": "Builds.", "instructions": "", "model": null, "effort": null },
+              { "name": "Docs", "description": "Mine, not the library's.", "instructions": "", "model": null, "effort": null }
+            ],
+            "stages": [
+              { "name": "Build", "workers": ["builder"], "back_to": null, "max_rounds": 3 },
+              { "name": "Write up", "workers": ["docs", "pr-merger"], "back_to": null, "max_rounds": 3 }
+            ],
+            "library": ["PR-Merger", "nobody", "pr-merger"] }"#;
+        let team = read(said, &models(), &library).unwrap();
+        // The worker it proposed under a library agent's name is the library's agent.
+        let names: Vec<&str> = team.workers.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["builder"]);
+        assert_eq!(team.library, [7, 4]);
+        // The one that wraps up is given no stage here: it has its own, after these.
+        assert_eq!(team.stages[1].workers, ["docs"]);
+
+        // Only library agents, and no workers of its own, can still be put in stages.
+        let said = r#"{ "workers": [], "library": ["docs"],
+            "stages": [ { "name": "Write up", "workers": ["docs"] } ] }"#;
+        let team = read(said, &models(), &library).unwrap();
+        assert_eq!((team.library, team.stages.len()), (vec![4], 1));
     }
 }

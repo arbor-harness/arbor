@@ -11,6 +11,7 @@
 //! - [`board`]: the Kanban board of features and the team designed for each.
 //! - [`changes`]: what changed in a feature's folder, read from git, to be reviewed.
 //! - [`plan`]: the order a team works in, and following a team through it.
+//! - [`library`]: agents designed once and kept with the board, to use in any feature.
 //! - [`raise`]: giving a worker more to think with when its task is beyond it.
 //! - [`document`]: reading a Markdown file an agent wrote, to be shown formatted.
 //! - [`schedule`]: questions put to a session on a timer.
@@ -37,6 +38,7 @@ pub mod event;
 pub mod gemini;
 pub mod history;
 pub mod hub;
+pub mod library;
 mod oauth;
 pub mod outside;
 pub mod plan;

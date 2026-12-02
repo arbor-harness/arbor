@@ -1130,6 +1130,7 @@ mod tests {
             workers: vec!["checker".into()],
             back_to: None,
             max_rounds: 3,
+            closing: false,
         }];
         let brief = architect_brief(std::slice::from_ref(&worker), &stages, None).unwrap();
         assert!(brief.contains("\n1. Check: `checker`."), "{brief}");

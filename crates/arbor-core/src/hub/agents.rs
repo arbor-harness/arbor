@@ -1,0 +1,56 @@
+//! The library of agents as the running application has it: saving and removing them, and
+//! staffing a feature's team from the ones it uses.
+
+use super::{Card, State};
+use crate::library::{self, AgentDraft};
+
+impl State {
+    /// `card` with the team it is started with: its own workers, and the agents it uses from
+    /// the library as they stand there now.
+    pub(super) fn staffed(&self, card: &Card) -> Card {
+        Card {
+            team: library::staffed(&card.team, &self.board.agents),
+            ..card.clone()
+        }
+    }
+
+    /// Put an agent in the library, or with `id` change the one there is. Says why not if it
+    /// cannot be saved as it is.
+    pub(super) fn save_agent(&mut self, id: Option<u64>, draft: AgentDraft) -> Result<(), String> {
+        if let Some(id) = id
+            && self.board.agent(id).is_none()
+        {
+            return Err("That agent is no longer in the library.".to_owned());
+        }
+        let taken: Vec<String> = self
+            .board
+            .agents
+            .iter()
+            .filter(|other| Some(other.id) != id)
+            .map(|other| other.name.to_lowercase())
+            .collect();
+        if let Some(problem) = draft.problem(&taken) {
+            return Err(problem);
+        }
+        let wanted = draft.provider.as_deref().map(str::trim).unwrap_or_default();
+        if !wanted.is_empty() && self.provider(wanted).is_none() {
+            return Err(format!(
+                "It is set to run on \"{wanted}\", which this copy of Arbor does not have."
+            ));
+        }
+        let id = id.unwrap_or_else(|| self.board.new_agent_id());
+        self.board.save_agent(draft.settle(id));
+        // The library is kept with the board, and a stage that named the agent follows a new
+        // name, so the cards may have changed with it.
+        self.board_dirty = true;
+        self.agents_dirty = true;
+        Ok(())
+    }
+
+    pub(super) fn delete_agent(&mut self, id: u64) {
+        if self.board.remove_agent(id) {
+            self.board_dirty = true;
+            self.agents_dirty = true;
+        }
+    }
+}

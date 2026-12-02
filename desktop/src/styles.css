@@ -1896,6 +1896,118 @@ select:focus {
   color: var(--text);
 }
 
+/* ---------------------------------------------------------------- the library of agents */
+
+.library {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 22px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.library-agent {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(190px, auto) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 13px 14px 13px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-raised);
+}
+.library-main {
+  min-width: 0;
+}
+.library-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-weight: 600;
+}
+.library-name .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+}
+.library-description {
+  margin-top: 3px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.library-runs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 300px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.library-runs > span:first-child {
+  color: var(--text-2);
+  font-weight: 500;
+}
+/* The library agents a team can use, each a line to tick. */
+.library-picks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.library-pick {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.library-pick > input {
+  width: auto;
+  margin: 0;
+  align-self: center;
+}
+/* One of a few choices about a library agent, with a line under it saying what it means. */
+.library-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.library-option > input {
+  width: auto;
+  flex: none;
+  margin: 2px 0 0;
+}
+.library-option > span {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.library-pick-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+}
+.library-pick-what > .mono {
+  color: var(--text);
+  margin-right: 8px;
+}
+.library-pick-runs {
+  color: var(--text-3);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
 /* ---------------------------------------------------------------- questions between sessions */
 
 .t-scheduled {

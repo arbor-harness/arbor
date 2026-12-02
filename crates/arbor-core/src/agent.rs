@@ -65,6 +65,11 @@ pub struct Stage {
     /// How many times this stage may send the work back.
     #[serde(default = "Stage::usual_rounds")]
     pub max_rounds: u32,
+    /// A stage that wraps the work up, added after the person's own for the library agents
+    /// that do that: see [`crate::library`]. The last of the person's own stages still has to
+    /// see the finished work, as it would if this one were not there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closing: bool,
 }
 
 impl Stage {

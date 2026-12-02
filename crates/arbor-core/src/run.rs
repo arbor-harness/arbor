@@ -414,13 +414,17 @@ impl Run {
         }
         // Work the plan's last stage will have to look at, whoever did it.
         if let AgentEvent::ToolCall { name, parent, .. } = &event
-            && plan::changes_files(name)
+            && (plan::changes_files(name) || plan::runs_commands(name))
         {
             let by = parent
                 .as_deref()
                 .and_then(|id| self.tree.subagent(id))
                 .and_then(|node| self.stage_of(node));
-            self.plan.files_changed(by);
+            if plan::changes_files(name) {
+                self.plan.files_changed(by);
+            } else {
+                self.plan.command_run(by);
+            }
         }
         self.tree.apply(&event);
         match event {
@@ -610,6 +614,7 @@ mod tests {
             workers: vec!["builder".into()],
             back_to: None,
             max_rounds: 3,
+            closing: false,
         }]
     }
 

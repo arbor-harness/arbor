@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { defaultLine, effortOn, findModel, usualModel } from '../models';
 import { projectOf } from '../projects';
 import { useStore } from '../store';
-import { emptyTeam, firstProvider, inOrder, kindOf, moveTeam, permissionChoices, planLine, rememberFolder, rememberMode, rememberedFolder, rememberedMode, starterTeam } from '../team';
+import { agentRunsOn, emptyTeam, firstProvider, inOrder, kindOf, moveTeam, permissionChoices, planLine, rememberFolder, rememberMode, rememberedFolder, rememberedMode, runByArbor, starterTeam } from '../team';
 import { titleFrom } from '../title';
 import type { PermissionMode, ProviderInfo, TeamDesign } from '../types';
 import { ProviderProblem } from './Accounts';
@@ -61,8 +61,16 @@ function NewFeatureForm() {
   const proposed = answer?.team ? moveTeam(answer.team, provider, kindOf(providers, answer.team.provider) === kind) : null;
 
   const base = team === 'starter' ? starterTeam(provider, kind) : team === 'suggested' && proposed ? proposed : emptyTeam(provider);
+  // The agents from the library this feature uses: the ones every feature is given and the
+  // ones the architect asked for, unless ticked or unticked here by hand.
+  const library = useStore((s) => s.agents);
+  const [ticked, setTicked] = useState<Record<number, boolean>>({});
+  const uses = (id: number) => ticked[id] ?? (library.find((agent) => agent.id === id)?.every_feature || (base.library ?? []).includes(id));
+  const used = library.filter((agent) => uses(agent.id));
+  const closers = used.filter((agent) => agent.place === 'at_end' && !base.stages.some((stage) => stage.workers.includes(agent.name)));
   const designed: TeamDesign = {
     ...base,
+    library: used.map((agent) => agent.id),
     architect_model: chose(mine.architect?.model, base.architect_model),
     architect_effort: chose(mine.architect?.effort, base.architect_effort),
     workers: base.workers.map((worker) => ({
@@ -350,12 +358,39 @@ function NewFeatureForm() {
           ))}
         </div>
         {designed.workers.length > 0 && <span className="field-hint">Order of work: {planLine(designed.stages)}</span>}
+        {closers.length > 0 && (
+          <span className="field-hint">
+            At the end: {closers.map((agent) => agent.name).join(', ')} {closers.length === 1 ? 'wraps' : 'wrap'} the work up, before the feature is handed to you.
+          </span>
+        )}
         <span className="field-hint">
           {models.length > 0
             ? `These are the models ${chosen?.label ?? 'the provider'} offers your account right now. Workers, stages and their instructions can be changed after the feature is created.`
             : 'The models on offer appear here once the provider has been checked.'}
         </span>
       </div>
+
+      {library.length > 0 && (
+        <div className="field">
+          <span className="field-label">From your library</span>
+          <div className="library-picks">
+            {library.map((agent) => (
+              <label key={agent.id} className="library-pick" title={agent.description}>
+                <input type="checkbox" checked={uses(agent.id)} onChange={(e) => setTicked({ ...ticked, [agent.id]: e.target.checked })} />
+                <span className="library-pick-what">
+                  <span className="mono">{agent.name}</span>
+                  {agent.description}
+                </span>
+                <span className="library-pick-runs">
+                  {agent.place === 'at_end' ? 'at the end · ' : ''}
+                  {runByArbor(agent, provider) ? `run by Arbor on ${agentRunsOn(agent, providers)}` : agent.provider === null ? 'a worker of the architect’s' : `a worker of the architect’s · ${[agent.model, agent.effort].filter(Boolean).join(' · ') || 'its usual model'}`}
+                </span>
+              </label>
+            ))}
+          </div>
+          <span className="field-hint">The agents you keep under Agents. The ticked ones join this feature’s team as they stand in the library when it starts.</span>
+        </div>
+      )}
 
       <div className="field">
         <span className="field-label">Permissions</span>

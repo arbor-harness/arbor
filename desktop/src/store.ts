@@ -4,9 +4,9 @@ import { create } from 'zustand';
 import { type Backend, connect } from './api';
 import { useDictation } from './dictation';
 import { projectOf, rememberProject, rememberProjects, rememberedProject, rememberedProjects } from './projects';
-import type { Card, Column, Command, Entry, Level, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamSuggestion, Update } from './types';
+import type { Card, Column, Command, Entry, Level, LibraryAgent, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamSuggestion, Update } from './types';
 
-export type View = { kind: 'board' } | { kind: 'schedules' } | { kind: 'feature'; card: number };
+export type View = { kind: 'board' } | { kind: 'schedules' } | { kind: 'agents' } | { kind: 'feature'; card: number };
 
 export interface Toast {
   id: number;
@@ -67,6 +67,10 @@ interface State {
   ownServer: OwnServer;
   /** Whether each server a form sent was saved, by the form's own number: null, or why not. */
   serverSaved: Record<number, string | null>;
+  /** The agents designed to use in any feature. */
+  agents: LibraryAgent[];
+  /** Whether each library agent a form sent was saved, by the form's own number: null, or why not. */
+  agentSaved: Record<number, string | null>;
   /** Teams architects have proposed for the feature being described, by the request's number. */
   suggested: Record<number, TeamSuggestion>;
 
@@ -139,6 +143,8 @@ export const useStore = create<State>()((set, get) => ({
   servers: [],
   ownServer: { enabled: false, url: null, token: null, problem: null },
   serverSaved: {},
+  agents: [],
+  agentSaved: {},
   suggested: {},
   view: { kind: 'board' },
   project: rememberedProject(),
@@ -271,6 +277,7 @@ function fromSnapshot(snapshot: Snapshot): Partial<State> {
     sessionPrompt: snapshot.session_prompt,
     servers: snapshot.servers,
     ownServer: snapshot.own_server,
+    agents: snapshot.agents,
   };
 }
 
@@ -324,6 +331,10 @@ function applyUpdate(state: State, update: Update): Partial<State> {
       return { seq, ownServer: update.own_server };
     case 'server_saved':
       return { seq, serverSaved: { ...state.serverSaved, [update.request]: update.problem } };
+    case 'agents':
+      return { seq, agents: update.agents };
+    case 'agent_saved':
+      return { seq, agentSaved: { ...state.agentSaved, [update.request]: update.problem } };
     case 'notice': {
       const toast = { id: nextToast++, level: update.level, text: update.text };
       setTimeout(() => useStore.getState().dismissToast(toast.id), update.level === 'error' ? 12000 : 6000);

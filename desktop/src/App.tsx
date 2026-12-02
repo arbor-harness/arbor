@@ -1,5 +1,6 @@
 import { TriangleAlert } from 'lucide-react';
 import { AccountsDialog } from './components/Accounts';
+import { Agents } from './components/Agents';
 import { Board } from './components/Board';
 import { ConfirmDialog, Toasts } from './components/Dialogs';
 import { DocumentViewer } from './components/Document';
@@ -39,7 +40,7 @@ export function App() {
     <div className="app">
       <Sidebar />
       <main className="main">
-        {view.kind === 'feature' && card ? <Feature key={card.id} card={card} /> : view.kind === 'schedules' ? <Schedules /> : <Board />}
+        {view.kind === 'feature' && card ? <Feature key={card.id} card={card} /> : view.kind === 'schedules' ? <Schedules /> : view.kind === 'agents' ? <Agents /> : <Board />}
       </main>
       <NewFeatureDialog />
       <AccountsDialog />

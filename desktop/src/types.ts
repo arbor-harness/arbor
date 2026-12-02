@@ -32,6 +32,33 @@ export interface Stage {
   back_to: number | null;
   /** How many times it may send the work back. */
   max_rounds: number;
+  /** A stage Arbor added after the team's own, for the library agents that wrap the work up. */
+  closing?: boolean;
+}
+
+/** When in a feature's work a library agent is used: whenever it suits, or to wrap the work up. */
+export type Place = 'any_time' | 'at_end';
+
+/** What a library agent is made of, as it is sent to be saved. */
+export interface AgentDraft {
+  /** How an architect refers to it. */
+  name: string;
+  /** When to use it. An architect reads this to decide. */
+  description: string;
+  instructions: string;
+  /** The account that runs it, by provider id. Null: whichever account the feature runs on. */
+  provider: string | null;
+  /** In the words of that provider's CLI. Null leaves it to the CLI, or to the architect. */
+  model: string | null;
+  effort: string | null;
+  place: Place;
+  /** Whether a new feature is given it without anybody asking. */
+  every_feature: boolean;
+}
+
+/** An agent kept in the library, to use in any feature. Mirrors `arbor-core`'s `library`. */
+export interface LibraryAgent extends AgentDraft {
+  id: number;
 }
 
 export interface TeamDesign {
@@ -44,6 +71,8 @@ export interface TeamDesign {
   workers: Role[];
   /** The order the workers are used in. Empty leaves the order to the architect. */
   stages: Stage[];
+  /** The agents from the library this team uses, by id. Read from the library at each start. */
+  library: number[];
 }
 
 /** The architect's answer when asked what team it wants: the team, or why there is none. */
@@ -395,6 +424,8 @@ export interface Snapshot {
   session_prompt: SessionPrompt;
   servers: Server[];
   own_server: OwnServer;
+  /** The agents designed to use in any feature. */
+  agents: LibraryAgent[];
   warnings: string[];
 }
 
@@ -423,6 +454,9 @@ export type Update = { seq: number } & (
   | { type: 'own_server'; own_server: OwnServer }
   /** Whether a server sent to be saved was: null, or why not. `request` is the form's own number. */
   | { type: 'server_saved'; request: number; problem: string | null }
+  | { type: 'agents'; agents: LibraryAgent[] }
+  /** Whether a library agent sent to be saved was: null, or why not. */
+  | { type: 'agent_saved'; request: number; problem: string | null }
   | { type: 'notice'; level: Level; text: string }
 );
 
@@ -474,7 +508,14 @@ export type Command =
   /** Let programs other than Arbor's own agents use its tools, or stop letting them. */
   | { type: 'set_own_server'; enabled: boolean }
   /** Make a new key for those programs. The one before stops working. */
-  | { type: 'renew_own_server_key' };
+  | { type: 'renew_own_server_key' }
+  /**
+   * Put an agent in the library, or with an id change the one there is. With a `request` number
+   * of the asker's own, whether it was saved is answered under that number.
+   */
+  | { type: 'save_agent'; id: number | null; draft: AgentDraft; request: number | null }
+  /** Take an agent out of the library, and out of every team that used it. */
+  | { type: 'delete_agent'; id: number };
 
 /** A speech model dictation can use. */
 export interface VoiceModel {

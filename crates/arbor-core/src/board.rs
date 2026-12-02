@@ -6,6 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{AgentSpec, PermissionMode, Role, Stage};
+use crate::library::{self, LibraryAgent};
 use crate::schedule::{Schedule, ScheduleDraft};
 use crate::servers::Server;
 use crate::shipped::Shipped;
@@ -45,6 +46,10 @@ pub struct TeamDesign {
     /// problems. Empty leaves the order to the architect.
     #[serde(default)]
     pub stages: Vec<Stage>,
+    /// The agents from the library this team uses, by their ids: see [`crate::library`]. What
+    /// each is and runs on is read from the library when the team is started.
+    #[serde(default)]
+    pub library: Vec<u64>,
 }
 
 /// The provider of boards saved before there was a choice.
@@ -61,6 +66,7 @@ impl Default for TeamDesign {
             architect_instructions: None,
             workers: Vec::new(),
             stages: Vec::new(),
+            library: Vec::new(),
         }
     }
 }
@@ -76,8 +82,9 @@ impl TeamDesign {
             .is_some_and(|on| !on.is_empty() && on != self.provider)
     }
 
-    /// Why this team cannot be started as it is, if it cannot.
-    pub fn problem(&self) -> Option<String> {
+    /// Why this team cannot be started as it is, if it cannot. `library` is what there is for
+    /// it to use agents from.
+    pub fn problem(&self, library: &[LibraryAgent]) -> Option<String> {
         let mut names = std::collections::HashSet::new();
         for worker in &self.workers {
             let name = &worker.name;
@@ -99,7 +106,13 @@ impl TeamDesign {
                 ));
             }
         }
-        crate::plan::problem(&self.stages, &self.workers)
+        if let Some(problem) = library::problem(self, library) {
+            return Some(problem);
+        }
+        // A stage may name a library agent as it would a worker.
+        let mut everyone = self.workers.clone();
+        everyone.extend(library::used(self, library).into_iter().map(LibraryAgent::role));
+        crate::plan::problem(&self.stages, &everyone)
     }
 }
 
@@ -327,6 +340,9 @@ pub struct Board {
     /// see [`crate::servers`].
     #[serde(default)]
     pub servers: Vec<Server>,
+    /// The agents the person designed to use in any feature: see [`crate::library`].
+    #[serde(default)]
+    pub agents: Vec<LibraryAgent>,
     /// The application's own tools as programs other than its agents reach them, once the
     /// person has let any in.
     #[serde(default)]
@@ -337,6 +353,8 @@ pub struct Board {
     next_schedule_id: u64,
     #[serde(default)]
     next_server_id: u64,
+    #[serde(default)]
+    next_agent_id: u64,
 }
 
 impl Board {
@@ -501,6 +519,69 @@ impl Board {
         let highest = self.servers.iter().map(|s| s.id).max().unwrap_or(0);
         self.next_server_id = self.next_server_id.max(highest) + 1;
         self.next_server_id
+    }
+
+    pub fn agent(&self, id: u64) -> Option<&LibraryAgent> {
+        self.agents.iter().find(|agent| agent.id == id)
+    }
+
+    /// An id for a library agent that is about to be added. Ids are never used twice, so a
+    /// team that still lists one that was removed cannot come by another in its place.
+    pub fn new_agent_id(&mut self) -> u64 {
+        let highest = self.agents.iter().map(|agent| agent.id).max().unwrap_or(0);
+        self.next_agent_id = self.next_agent_id.max(highest) + 1;
+        self.next_agent_id
+    }
+
+    /// Put `agent` in the library, in place of the one with its id if there is one. The teams
+    /// that use it know it by its id, but their stages by its name: a new name is carried
+    /// over to them.
+    pub fn save_agent(&mut self, agent: LibraryAgent) {
+        let Some(at) = self.agents.iter().position(|other| other.id == agent.id) else {
+            return self.agents.push(agent);
+        };
+        let was = std::mem::replace(&mut self.agents[at], agent.clone());
+        if was.name == agent.name {
+            return;
+        }
+        for card in &mut self.cards {
+            if !card.team.library.contains(&agent.id) {
+                continue;
+            }
+            for name in card.team.stages.iter_mut().flat_map(|stage| &mut stage.workers) {
+                if *name == was.name {
+                    name.clone_from(&agent.name);
+                }
+            }
+        }
+    }
+
+    /// Take an agent out of the library, and out of every team that used it. Returns whether
+    /// there was such an agent.
+    pub fn remove_agent(&mut self, id: u64) -> bool {
+        let Some(at) = self.agents.iter().position(|agent| agent.id == id) else {
+            return false;
+        };
+        let gone = self.agents.remove(at);
+        for card in &mut self.cards {
+            if !card.team.library.contains(&id) {
+                continue;
+            }
+            card.team.library.retain(|used| *used != id);
+            // Unless a worker of the team's own has taken the name since.
+            if !card.team.workers.iter().any(|worker| worker.name == gone.name) {
+                for stage in &mut card.team.stages {
+                    stage.workers.retain(|name| *name != gone.name);
+                }
+            }
+        }
+        true
+    }
+
+    /// The library agents a new feature is given without anybody asking, by id.
+    pub fn agents_for_every_feature(&self) -> Vec<u64> {
+        let given = self.agents.iter().filter(|agent| agent.every_feature);
+        given.map(|agent| agent.id).collect()
     }
 
     pub fn remove_server(&mut self, id: u64) -> bool {
@@ -767,12 +848,12 @@ mod tests {
             workers,
             ..TeamDesign::default()
         };
-        assert_eq!(team(vec![]).problem(), None);
+        assert_eq!(team(vec![]).problem(&[]), None);
         assert_eq!(
-            team(vec![worker("explorer", "Finds things.")]).problem(),
+            team(vec![worker("explorer", "Finds things.")]).problem(&[]),
             None
         );
-        let problem = |workers| team(workers).problem().unwrap();
+        let problem = |workers| team(workers).problem(&[]).unwrap();
         assert!(problem(vec![worker("code reviewer", "x")]).contains("may only use"));
         assert!(problem(vec![worker("", "x")]).contains("may only use"));
         assert!(problem(vec![worker("a", "x"), worker("a", "y")]).contains("Two workers"));

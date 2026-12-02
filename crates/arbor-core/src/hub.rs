@@ -26,6 +26,7 @@ use crate::board::{Account, Board, Card, CardDraft, Column, OwnServer, ProgressN
 use crate::changes;
 use crate::shipped::{self, Shipped};
 use crate::history::History;
+use crate::library::{AgentDraft, LibraryAgent};
 use crate::outside;
 use crate::plan::{Gate, PlanView};
 use crate::event::{
@@ -42,6 +43,8 @@ use crate::suggest::{self, Suggestion};
 use crate::tools::{self, Callers, ToolCall, ToolReply, ToolSpec};
 use crate::transcript::{Answer, Entry};
 use crate::tree::{NodeId, NodeState, ROOT};
+
+mod agents;
 
 /// How often pending changes are sent out. Streaming output arrives far faster than anyone can
 /// read, so changes within a window are sent as one.
@@ -240,6 +243,21 @@ pub enum Command {
     },
     /// Make a new key for programs outside Arbor. The one before stops working at once.
     RenewOwnServerKey,
+    /// Put an agent in the library, to use in any feature, or with `id` change the one there
+    /// is. Features use it as it then stands the next time they are started or continued.
+    /// With `request`, whether it was saved is answered with a [`Change::AgentSaved`]
+    /// carrying it.
+    SaveAgent {
+        #[serde(default)]
+        id: Option<u64>,
+        draft: AgentDraft,
+        #[serde(default)]
+        request: Option<u64>,
+    },
+    /// Take an agent out of the library, and out of every team that used it.
+    DeleteAgent {
+        id: u64,
+    },
 }
 
 /// One change to what an interface shows. `seq` orders updates and lets an interface that
@@ -307,6 +325,15 @@ pub enum Change {
     },
     /// The answer to a [`Command::SaveServer`] that gave a number: saved, or why not.
     ServerSaved {
+        request: u64,
+        problem: Option<String>,
+    },
+    /// The library of agents changed.
+    Agents {
+        agents: Vec<LibraryAgent>,
+    },
+    /// The answer to a [`Command::SaveAgent`] that gave a number: saved, or why not.
+    AgentSaved {
         request: u64,
         problem: Option<String>,
     },
@@ -486,6 +513,8 @@ pub struct Snapshot {
     pub servers: Vec<ServerView>,
     /// How programs outside Arbor reach its tools, if they are let in.
     pub own_server: OwnServerView,
+    /// The agents the person designed to use in any feature.
+    pub agents: Vec<LibraryAgent>,
     /// Problems found while starting up, such as a board file that could not be read.
     pub warnings: Vec<String>,
 }
@@ -696,6 +725,7 @@ impl Hub {
             relay_task,
             server_sign_ins: HashMap::new(),
             server_sign_in_problems: HashMap::new(),
+            agents_dirty: false,
         };
         let ids: Vec<u64> = state.board.servers.iter().map(|s| s.id).collect();
         for id in ids {
@@ -1245,6 +1275,8 @@ struct State {
     server_sign_ins: HashMap<u64, ServerSignIn>,
     /// Why the last sign-in to a tool server did not work, by the server's id.
     server_sign_in_problems: HashMap<u64, String>,
+    /// The library of agents changed since the last flush.
+    agents_dirty: bool,
 }
 
 /// One try of a tool server by the CLIs.
@@ -1633,6 +1665,17 @@ impl State {
                 self.board_dirty = true;
                 self.open_own_server();
             }
+            Command::SaveAgent { id, draft, request } => {
+                let refused = self.save_agent(id, draft).err();
+                match (request, refused) {
+                    (Some(request), problem) => {
+                        self.outbox.push(Change::AgentSaved { request, problem });
+                    }
+                    (None, Some(why)) => self.notify(NoticeLevel::Error, &why),
+                    (None, None) => {}
+                }
+            }
+            Command::DeleteAgent { id } => self.delete_agent(id),
         }
     }
 
@@ -1979,9 +2022,12 @@ impl State {
         if self.runs.get(&id).is_some_and(|t| t.run.is_live()) {
             return Err(format!("\"{}\" already has agents running.", card.title));
         }
-        if let Some(problem) = card.team.problem() {
+        if let Some(problem) = card.team.problem(&self.board.agents) {
             return Err(format!("Cannot start \"{}\": {problem}", card.title));
         }
+        // From here on, with the agents its team uses from the library among its workers, as
+        // the library has them today.
+        let card = self.staffed(&card);
         let Some(provider) = self.provider(&card.team.provider) else {
             return Err(format!(
                 "Cannot start \"{}\": it is set to run on \"{}\", which this copy of Arbor \
@@ -2367,6 +2413,14 @@ impl State {
                 .filter(|text| !text.is_empty())
         };
         let (model, effort) = (chosen(model), chosen(effort));
+        // A library agent says what it runs on in every feature, in the library.
+        let from_library = worker.is_some_and(|name| {
+            self.board.card(id).is_some_and(|card| {
+                crate::library::used(&card.team, &self.board.agents)
+                    .iter()
+                    .any(|agent| agent.name == name)
+            })
+        });
         let Some(card) = self.board.card_mut(id) else {
             return;
         };
@@ -2375,7 +2429,14 @@ impl State {
             Some(name) => match card.team.workers.iter_mut().find(|role| role.name == name) {
                 Some(role) => (&mut role.model, &mut role.effort),
                 None => {
-                    let why = format!("\"{}\" has no worker called {name}.", card.title);
+                    let why = if from_library {
+                        format!(
+                            "\"{name}\" comes from the library, which says what it runs on in \
+                             every feature. Change it there, under Agents."
+                        )
+                    } else {
+                        format!("\"{}\" has no worker called {name}.", card.title)
+                    };
                     return self.notify(NoticeLevel::Error, &why);
                 }
             },
@@ -3135,6 +3196,8 @@ impl State {
             cwd,
             team: TeamDesign {
                 provider,
+                // As a feature made by hand starts out: with the library agents every one gets.
+                library: self.board.agents_for_every_feature(),
                 ..TeamDesign::default()
             },
             permission_mode: from.map(|from| from.permission_mode).unwrap_or_default(),
@@ -3309,9 +3372,11 @@ impl State {
         if task.is_empty() {
             return refuse(reply, "Give the task: a brief that is complete in itself.".to_owned());
         }
-        let Some(card) = self.board.card(caller.card).cloned() else {
+        let Some(card) = self.board.card(caller.card) else {
             return refuse(reply, "Only the architect of a feature has workers.".to_owned());
         };
+        // Its workers on other providers, the ones its team uses from the library among them.
+        let card = self.staffed(card);
         let elsewhere: Vec<&Role> = card
             .team
             .workers
@@ -3764,7 +3829,7 @@ impl State {
 
         // The copy is set up exactly as the original was, so the provider can reuse what it has
         // already read of that conversation, but in a mode where it can change nothing.
-        let mut spec = target.spec();
+        let mut spec = self.staffed(&target).spec();
         spec.resume = Some(session);
         spec.fork = true;
         spec.ephemeral = true;
@@ -3911,7 +3976,9 @@ impl State {
         let (call_off, called_off) = oneshot::channel();
         // Asking again under the same number calls the earlier architect off.
         self.suggestions.insert(request, call_off);
-        let prompt = suggest::prompt(description.trim(), &models);
+        // What the person has already set up, for it to use rather than propose again.
+        let library = self.board.agents.clone();
+        let prompt = suggest::prompt(description.trim(), &models, &library);
         let messages = self.messages.clone();
         tokio::spawn(async move {
             let called_off = async {
@@ -3922,7 +3989,7 @@ impl State {
             let Some(said) = said else { return };
             let outcome = said
                 .map_err(|why| format!("The architect could not suggest a team: {why}."))
-                .and_then(|said| suggest::read(&said, &models));
+                .and_then(|said| suggest::read(&said, &models, &library));
             if let Some(messages) = messages.upgrade() {
                 let _ = messages.send(Message::Suggested {
                     request,
@@ -3945,13 +4012,21 @@ impl State {
         self.suggestions.remove(&request);
         let change = match outcome {
             Ok(suggestion) => {
+                // The library agents it asked for, after the ones every feature is given.
+                let mut library = self.board.agents_for_every_feature();
+                for id in suggestion.library {
+                    if !library.contains(&id) {
+                        library.push(id);
+                    }
+                }
                 let team = TeamDesign {
                     provider,
                     workers: suggestion.workers,
                     stages: suggestion.stages,
+                    library,
                     ..TeamDesign::default()
                 };
-                match team.problem() {
+                match team.problem(&self.board.agents) {
                     None => Change::TeamSuggested {
                         request,
                         team: Some(team),
@@ -4157,6 +4232,11 @@ impl State {
                 }
             }
         }
+        if std::mem::take(&mut self.agents_dirty) {
+            changes.push(Change::Agents {
+                agents: self.board.agents.clone(),
+            });
+        }
         let mut reported = std::mem::take(&mut self.usage_dirty);
         reported.sort();
         reported.dedup();
@@ -4217,6 +4297,7 @@ impl State {
             session_prompt: SessionPrompt::of(&self.board),
             servers: self.server_views(),
             own_server: self.own_server_view(),
+            agents: self.board.agents.clone(),
             warnings: self.warnings.clone(),
         }
     }
@@ -4432,6 +4513,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Mutex;
     use tempfile::TempDir;
+
+    mod agent_library;
 
     /// An agent that takes a moment over every message and then answers it, asks permission
     /// when the message says "approval", and exits when told to. It keeps a note of every
@@ -6727,6 +6810,7 @@ mod tests {
             workers: vec![worker.into()],
             back_to,
             max_rounds: 2,
+            closing: false,
         };
         f.hub.command(Command::CreateCard {
             draft: CardDraft {
@@ -7029,7 +7113,7 @@ mod tests {
         // A model its provider does not offer is left for the person to choose.
         assert_eq!(team.workers[1].model, None);
         assert_eq!(team.stages[1].back_to, Some(0));
-        assert_eq!(team.problem(), None);
+        assert_eq!(team.problem(&[]), None);
 
         // It was asked as the architect the feature would have, on the provider it would run
         // on, where it could change nothing; and no feature came of the asking.

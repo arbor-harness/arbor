@@ -1,13 +1,13 @@
 // One feature: its agents as a tree with the selected agent's terminal under it, what it has
 // changed in its folder, or its brief and team design.
 
-import { ArrowDown, ArrowLeft, ArrowUp, CircleCheck, ExternalLink, Folder, FolderOpen, Play, Plus, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Bot, CircleCheck, ExternalLink, Folder, FolderOpen, Play, Plus, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ago, count, duration, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
 import { projectOf } from '../projects';
 import { useStore } from '../store';
-import { addStage, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, removeStage, renameInStages, shortProvider, stageOf, teamProblem, times } from '../team';
+import { CLOSING_STAGE, USUAL_ROUNDS, addStage, agentRunsOn, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, removeStage, renameInStages, runByArbor, shortProvider, stageOf, teamProblem, times, usedAgents, withAgent, wrapsUp } from '../team';
 import { COLUMNS, type ApprovalView, type Card, type CardDraft, type NodeView, type Role, type RunView, type TeamDesign } from '../types';
 import { openExternal } from '../api';
 import { ProviderProblem } from './Accounts';
@@ -23,8 +23,11 @@ import { Button, Chip, Field, NodeMark, Spinner, ToneDot, busyAgents, runTone, t
 
 type Tab = 'activity' | 'changes' | 'notes' | 'design';
 
-/** The part of a team being edited: the architect, a worker by position, or a stage by position. */
-type Part = 'architect' | number | { stage: number };
+/**
+ * The part of a team being edited: the architect, a worker by position, a stage by position,
+ * or an agent it uses from the library, by that agent's id.
+ */
+type Part = 'architect' | number | { stage: number } | { agent: number };
 
 export function Feature({ card }: { card: Card }) {
   const run = useStore((s) => s.runs[card.id]);
@@ -53,7 +56,7 @@ export function Feature({ card }: { card: Card }) {
 
   // Pressed while the brief is still being talked into, it starts once the last words are in.
   const [start, starting] = useAfterSpeech(() => {
-    const problem = teamProblem(draft.team);
+    const problem = teamProblem(draft.team, useStore.getState().agents);
     if (problem) return toast('error', problem);
     flush();
     send({ type: 'start_card', id: card.id });
@@ -343,7 +346,11 @@ function Activity({ card, run, onSwitch }: { card: Card; run: RunView; onSwitch(
   // A team that works in stages is drawn in them, with where it is now and how often it has
   // been round. The stages are the ones it was started with, as far as the card still has them.
   const plan = run.plan;
-  const stages = plan ? card.team.stages.slice(0, plan.begun.length) : [];
+  const library = useStore((s) => s.agents);
+  // After the team's own stages comes the one of the library agents that wrap the work up.
+  const closers = usedAgents(card.team, library).filter((agent) => wrapsUp(card.team, agent));
+  const planned = closers.length > 0 ? [...card.team.stages, { name: CLOSING_STAGE, workers: closers.map((agent) => agent.name), back_to: null, max_rounds: USUAL_ROUNDS, closing: true }] : card.team.stages;
+  const stages = plan ? planned.slice(0, plan.begun.length) : [];
   const lanes: TreeLane[] = stages.map((stage, at) => {
     const went = plan?.went_back[at] ?? 0;
     return {
@@ -354,7 +361,8 @@ function Activity({ card, run, onSwitch }: { card: Card; run: RunView; onSwitch(
       empty: 'The architect does this stage itself',
       backTo: stage.back_to !== null ? `stage:${stage.back_to}` : undefined,
       backNote: went > 0 ? `sent back ${times(went)} of ${stage.max_rounds}` : `back if problems · up to ${times(stage.max_rounds)}`,
-      active: plan?.current === at && run.status === 'working',
+      // An agent Arbor runs can still be at it after the architect's turn has ended.
+      active: plan?.current === at && (run.status === 'working' || busyAgents(run) > 0),
     };
   });
   const loose = run.nodes.filter((n) => n.id !== 0 && (n.stage === null || n.stage >= stages.length)).map((n) => String(n.id));
@@ -563,11 +571,20 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
   const backend = useStore((s) => s.backend);
   const run = useStore((s) => s.runs[card.id]);
   const providers = useStore((s) => s.providers);
+  const library = useStore((s) => s.agents);
+  const open = useStore((s) => s.open);
   const { team } = draft;
   const workers = team.workers;
+  // The agents this team uses from the library, and the ones of them that wrap the work up.
+  const used = usedAgents(team, library);
+  const closers = used.filter((agent) => wrapsUp(team, agent));
   const editing = typeof selected === 'number' ? workers[selected] : undefined;
-  const stageAt = typeof selected === 'object' ? selected.stage : -1;
+  const stageAt = typeof selected === 'object' && 'stage' in selected ? selected.stage : -1;
   const staging = team.stages[stageAt];
+  const borrowed = typeof selected === 'object' && 'agent' in selected ? used.find((agent) => agent.id === selected.agent) : undefined;
+  /** How a library agent runs in this feature, in a few words. */
+  const runsHere = (agent: (typeof used)[number]) =>
+    runByArbor(agent, team.provider) ? agentRunsOn(agent, providers) : runsOn(agent.provider === null ? null : agent.model, agent.provider === null ? null : agent.effort, 'same as architect');
   const provider = providers.find((p) => p.id === team.provider);
   const models = provider?.models ?? [];
   const usual = usualModel(models);
@@ -583,12 +600,12 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
     {
       id: 'architect',
       parent: null,
-      children: [...workers.map((_, i) => `w${i}`), 'add'],
+      children: [...workers.map((_, i) => `w${i}`), ...used.map((agent) => `l${agent.id}`), 'add'],
       title: 'architect',
       role: null,
       model: runsOn(team.architect_model, team.architect_effort, defaultLine(usual).toLowerCase()),
       state: 'idle',
-      status: workers.length ? 'Plans the work and delegates it' : 'Decides what help it needs',
+      status: workers.length + used.length ? 'Plans the work and delegates it' : 'Decides what help it needs',
     },
     ...workers.map((worker, i) => ({
       id: `w${i}`,
@@ -604,13 +621,27 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
       state: 'planned' as const,
       status: worker.description || 'Needs a description',
     })),
+    ...used.map((agent) => ({
+      id: `l${agent.id}`,
+      parent: 'architect',
+      children: [],
+      title: agent.name,
+      role: null,
+      model: runsHere(agent),
+      state: 'planned' as const,
+      status: agent.description,
+    })),
     { id: 'add', parent: 'architect', children: [], title: 'Add a worker', role: null, model: null, state: 'add', status: '' },
   ];
 
-  // With stages, each worker is drawn in its stage, and those in none are kept together.
-  const inStage = (stage: number | null) => workers.flatMap((worker, i) => (stageOf(team, worker.name) === stage ? [`w${i}`] : []));
+  // With stages, each worker is drawn in its stage, and those in none are kept together. The
+  // library agents that wrap the work up have a stage of their own, after the team's last.
+  const inStage = (stage: number | null) => [
+    ...workers.flatMap((worker, i) => (stageOf(team, worker.name) === stage ? [`w${i}`] : [])),
+    ...used.flatMap((agent) => (!closers.includes(agent) && stageOf(team, agent.name) === stage ? [`l${agent.id}`] : [])),
+  ];
   const lanes: TreeLane[] =
-    team.stages.length === 0
+    team.stages.length === 0 && closers.length === 0
       ? []
       : [
           ...team.stages.map((stage, at) => ({
@@ -621,6 +652,9 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
             backTo: stage.back_to !== null ? `stage:${stage.back_to}` : undefined,
             backNote: `back if problems · up to ${times(stage.max_rounds)}`,
           })),
+          ...(closers.length > 0
+            ? [{ id: 'closing', title: `${team.stages.length + 1} · ${CLOSING_STAGE}`, note: 'from your library', members: closers.map((agent) => `l${agent.id}`) }]
+            : []),
           { id: 'loose', title: 'Any time', note: 'not in a stage', members: [...inStage(null), 'add'], loose: true },
         ];
 
@@ -632,7 +666,9 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
       select(workers.length);
     } else if (id.startsWith('stage:')) {
       select({ stage: Number(id.slice(6)) });
-    } else if (id !== 'loose') {
+    } else if (/^l\d+$/.test(id)) {
+      select({ agent: Number(id.slice(1)) });
+    } else if (id !== 'loose' && id !== 'closing') {
       select(id === 'architect' ? 'architect' : Number(id.slice(1)));
     }
   };
@@ -642,7 +678,7 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
     // Its stage knows it by name, so the name there changes with it.
     setTeam(patch.name !== undefined && patch.name !== editing.name ? renameInStages(next, editing.name, patch.name) : next);
   };
-  const problem = teamProblem(team);
+  const problem = teamProblem(team, library);
 
   return (
     <div className="feature-body">
@@ -651,7 +687,7 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
           items={items}
           root="architect"
           lanes={lanes}
-          selected={editing ? `w${selected}` : staging ? `stage:${stageAt}` : 'architect'}
+          selected={editing ? `w${selected}` : borrowed ? `l${borrowed.id}` : staging ? `stage:${stageAt}` : 'architect'}
           onSelect={onSelect}
         />
       </section>
@@ -778,6 +814,63 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                 <SpeechArea rows={5} value={editing.instructions} onValue={(instructions) => editWorker({ instructions })} />
               </Field>
             </>
+          ) : borrowed ? (
+            <>
+              <div className="design-col-head">
+                <h2>From your library</h2>
+                <Button
+                  small
+                  variant="ghost"
+                  icon={<UserMinus size={13} />}
+                  onClick={() => {
+                    setTeam(withAgent(team, borrowed, false));
+                    select('architect');
+                  }}
+                >
+                  Take off this team
+                </Button>
+              </div>
+              <p className="design-note">
+                <span className="mono">{borrowed.name}</span> is kept in your library and joins this team as it stands there each time the feature is started. What it is told and what it runs on are changed in the library, for every feature at once.
+              </p>
+              <Field label="When to use it">
+                <p className="design-note">{borrowed.description}</p>
+              </Field>
+              <Field
+                label="Runs on"
+                hint={
+                  runByArbor(borrowed, team.provider)
+                    ? 'This feature runs on another provider, so Arbor runs it as an agent of its own there and the architect hands it tasks through Arbor. It shows in the tree like any worker, and uses that account’s limits, not the team’s.'
+                    : 'One of the architect’s own workers in this feature.'
+                }
+              >
+                <p className="design-note">{runsHere(borrowed)}</p>
+              </Field>
+              <Field label="Stage" hint={wrapsUp(team, borrowed) ? `It wraps the work up: its stage, ${CLOSING_STAGE}, comes after the team’s last, and the feature is not handed to you before it has run.` : undefined}>
+                <select
+                  value={stageOf(team, borrowed.name) ?? ''}
+                  disabled={team.stages.length === 0}
+                  onChange={(e) => setTeam(placeWorker(team, borrowed.name, e.target.value === '' ? null : Number(e.target.value)))}
+                >
+                  <option value="">{borrowed.place === 'at_end' ? `At the end (${CLOSING_STAGE})` : 'Any time (not in a stage)'}</option>
+                  {team.stages.map((stage, at) => (
+                    <option key={at} value={at}>
+                      {at + 1} · {stage.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              {borrowed.instructions && (
+                <Field label="Its instructions">
+                  <textarea readOnly rows={5} value={borrowed.instructions} />
+                </Field>
+              )}
+              <span>
+                <Button small icon={<Bot size={13} />} onClick={() => open({ kind: 'agents' })}>
+                  Change it in the library
+                </Button>
+              </span>
+            </>
           ) : staging ? (
             <>
               <div className="design-col-head">
@@ -803,7 +896,7 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
               </Field>
               <div className="field">
                 <span className="field-label">Workers in this stage</span>
-                {workers.length === 0 && <span className="field-hint">The team has no workers yet. Add one from the tree above.</span>}
+                {workers.length + used.length === 0 && <span className="field-hint">The team has no workers yet. Add one from the tree above.</span>}
                 <div className="checks">
                   {workers.map((worker) => {
                     const where = stageOf(team, worker.name);
@@ -812,6 +905,19 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                         <input type="checkbox" checked={where === stageAt} onChange={(e) => setTeam(placeWorker(team, worker.name, e.target.checked ? stageAt : null))} />
                         <span className="mono">{worker.name || 'unnamed'}</span>
                         {where !== null && where !== stageAt && <span className="check-note">now in {team.stages[where].name}</span>}
+                      </label>
+                    );
+                  })}
+                  {used.map((agent) => {
+                    const where = stageOf(team, agent.name);
+                    return (
+                      <label key={agent.id} className="check">
+                        <input type="checkbox" checked={where === stageAt} onChange={(e) => setTeam(placeWorker(team, agent.name, e.target.checked ? stageAt : null))} />
+                        <span className="mono">{agent.name}</span>
+                        <span className="check-note">
+                          from your library
+                          {where !== null && where !== stageAt ? ` · now in ${team.stages[where].name}` : where === null && agent.place === 'at_end' ? ' · at the end unless ticked' : ''}
+                        </span>
                       </label>
                     );
                   })}
@@ -915,7 +1021,25 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
               </Field>
             </>
           )}
-          {!editing && !staging && (
+          {!editing && !staging && !borrowed && library.length > 0 && (
+            <div className="field">
+              <span className="field-label">From your library</span>
+              <div className="library-picks">
+                {library.map((agent) => (
+                  <label key={agent.id} className="library-pick" title={agent.description}>
+                    <input type="checkbox" checked={used.includes(agent)} onChange={(e) => setTeam(withAgent(team, agent, e.target.checked))} />
+                    <span className="library-pick-what">
+                      <span className="mono">{agent.name}</span>
+                      {agent.description}
+                    </span>
+                    <span className="library-pick-runs">{agent.place === 'at_end' ? 'at the end' : ''}</span>
+                  </label>
+                ))}
+              </div>
+              <span className="field-hint">Agents you keep under Agents, to use in any feature. The ticked ones are in this team; click one in the tree for how it runs here.</span>
+            </div>
+          )}
+          {!editing && !staging && !borrowed && (
             <div className="field stages">
               <span className="field-label">Stages</span>
               {team.stages.map((stage, at) => (

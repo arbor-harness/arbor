@@ -1,8 +1,56 @@
-import type { PermissionMode, ProviderInfo, Role, Stage, TeamDesign } from './types';
+import type { LibraryAgent, PermissionMode, ProviderInfo, Role, Stage, TeamDesign } from './types';
 
 /** A team of one: the architect decides for itself what help to bring in. */
 export function emptyTeam(provider: string): TeamDesign {
-  return { provider, architect_model: null, architect_effort: null, architect_instructions: null, workers: [], stages: [] };
+  return { provider, architect_model: null, architect_effort: null, architect_instructions: null, workers: [], stages: [], library: [] };
+}
+
+/** What the stage of the library agents that wrap a feature up is called. */
+export const CLOSING_STAGE = 'Wrap up';
+
+/** The library agents a team uses, in the order it lists them. One no longer in the library is passed over. */
+export function usedAgents(team: TeamDesign, library: LibraryAgent[]): LibraryAgent[] {
+  const used: LibraryAgent[] = [];
+  for (const id of team.library ?? []) {
+    const agent = library.find((a) => a.id === id);
+    if (agent && !used.includes(agent)) used.push(agent);
+  }
+  return used;
+}
+
+/** The library agents a new feature is given without anybody asking, by id. */
+export function forEveryFeature(library: LibraryAgent[]): number[] {
+  return library.filter((agent) => agent.every_feature).map((agent) => agent.id);
+}
+
+/** The team with a library agent in it, or out of it, and out of any stage that named it. */
+export function withAgent(team: TeamDesign, agent: LibraryAgent, used: boolean): TeamDesign {
+  const others = (team.library ?? []).filter((id) => id !== agent.id);
+  if (used) return { ...team, library: [...others, agent.id] };
+  return { ...placeWorker(team, agent.name, null), library: others };
+}
+
+/**
+ * Whether a library agent wraps the work up in this team: it is one that does, and has not
+ * been given a stage by hand. Those get a stage of their own after the team's last.
+ */
+export function wrapsUp(team: TeamDesign, agent: LibraryAgent): boolean {
+  return agent.place === 'at_end' && stageOf(team, agent.name) === null;
+}
+
+/**
+ * Whether Arbor runs a library agent itself in a feature on `provider`: it is set to another
+ * provider than that one. Set to the same, or to none, it is one of the architect's own workers.
+ */
+export function runByArbor(agent: LibraryAgent, provider: string): boolean {
+  return agent.provider !== null && agent.provider !== provider;
+}
+
+/** What a library agent runs on, in a few words: "Codex · gpt-small · low", "the feature's own". */
+export function agentRunsOn(agent: LibraryAgent, providers: ProviderInfo[]): string {
+  if (agent.provider === null) return 'whatever the feature runs on';
+  const label = providers.find((p) => p.id === agent.provider)?.label ?? `${agent.provider} (not available)`;
+  return [label, agent.model, agent.effort].filter(Boolean).join(' · ');
 }
 
 /**
@@ -169,14 +217,18 @@ export function moveTeam(team: TeamDesign, provider: string, sameKind = false): 
   };
 }
 
-/** Why a team cannot be used as it is, or `null` if it can. */
-export function teamProblem(team: TeamDesign): string | null {
+/** Why a team cannot be used as it is, or `null` if it can. `library` is what it uses agents from. */
+export function teamProblem(team: TeamDesign, library: LibraryAgent[] = []): string | null {
   const seen = new Set<string>();
   for (const role of team.workers) {
     if (!/^[A-Za-z0-9_-]+$/.test(role.name)) return `"${role.name || 'unnamed'}": a worker's name may only use letters, digits, - and _.`;
     if (seen.has(role.name)) return `Two workers are named "${role.name}".`;
     if (!role.description.trim()) return `"${role.name}" needs a description: the architect decides by it when to delegate.`;
     seen.add(role.name);
+  }
+  for (const agent of usedAgents(team, library)) {
+    if (seen.has(agent.name)) return `The team has a worker named "${agent.name}" and also uses the library agent of that name. Rename the worker, or take one of the two out.`;
+    seen.add(agent.name);
   }
   for (const [at, stage] of team.stages.entries()) {
     if (!stage.name.trim()) return `Stage ${at + 1} needs a name.`;

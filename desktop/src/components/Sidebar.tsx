@@ -1,4 +1,4 @@
-import { CalendarClock, Folder, Mic, Plug, Plus, ScrollText, SquareKanban } from 'lucide-react';
+import { Bot, CalendarClock, Folder, Mic, Plug, Plus, ScrollText, SquareKanban } from 'lucide-react';
 import { chosenModel, dictationProblem, useDictation } from '../dictation';
 import { projectsOf } from '../projects';
 import { useStore } from '../store';
@@ -32,6 +32,7 @@ export function Sidebar() {
   const providers = useStore((s) => s.providers);
   const account = useStore((s) => s.account);
   const scheduled = useStore((s) => s.schedules.filter((schedule) => schedule.enabled).length);
+  const library = useStore((s) => s.agents.length);
   // A session that turned out to be billed per token, by provider. Worth knowing at a glance.
   const billed = new Set(cards.filter((card) => runs[card.id]?.info?.auth.kind === 'api_key').map((card) => card.team.provider));
 
@@ -91,6 +92,16 @@ export function Sidebar() {
           <CalendarClock size={16} />
           <span>Schedules</span>
           {scheduled > 0 && <span className="nav-count">{scheduled}</span>}
+        </button>
+        <button
+          type="button"
+          className={`nav-item ${view.kind === 'agents' ? 'is-active' : ''}`}
+          title="Agents you design once and use in any feature"
+          onClick={() => open({ kind: 'agents' })}
+        >
+          <Bot size={16} />
+          <span>Agents</span>
+          {library > 0 && <span className="nav-count">{library}</span>}
         </button>
       </nav>
 
