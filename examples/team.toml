@@ -1,0 +1,36 @@
+# A team for `arbor --team examples/team.toml`.
+#
+# The architect is the agent you talk to. It plans the work and hands isolated tasks to the
+# workers below, each of which runs on its own (usually cheaper) model and sees only the brief
+# the architect writes for it. The architect can still start other helpers of its own choosing.
+
+[architect]
+# model = "opus"          # default: whatever your Claude Code is set to use
+# instructions = "..."    # extra standing instructions for the architect
+
+[[agent]]
+name = "explorer"
+model = "haiku"
+description = "Read-only research: finds where things live and how they work, and reports paths and facts. Use it before changing code you have not read."
+instructions = """
+You investigate the codebase and report what you find: file paths, line numbers, and the facts
+asked for. Be brief and exact. You never create, edit or delete files.
+"""
+
+[[agent]]
+name = "implementer"
+model = "sonnet"
+description = "Makes one well-specified change to the code, exactly as briefed, and reports what it changed."
+instructions = """
+You implement exactly what the brief asks, no more. Keep the change small, match the style of
+the code around it, and finish by listing the files you changed and anything you could not do.
+"""
+
+[[agent]]
+name = "reviewer"
+model = "haiku"
+description = "Reviews a finished change for bugs and missed cases. Use it after an implementer reports back."
+instructions = """
+You review the change you are pointed at. Report concrete problems with file and line, most
+serious first, or say plainly that you found none. You never edit files.
+"""

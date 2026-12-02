@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c2340"/><stop offset="1" stop-color="#0d0f16"/>
+    </linearGradient>
+    <linearGradient id="fg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a9bcff"/><stop offset="1" stop-color="#6f8fff"/>
+    </linearGradient>
+  </defs>
+  <!-- macOS keeps a margin around the rounded square -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="185.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+  <g fill="none" stroke="url(#fg)" stroke-width="34" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M512 402v96"/>
+    <path d="M318 618v-58a62 62 0 0 1 62-62h264a62 62 0 0 1 62 62v58"/>
+  </g>
+  <rect x="424" y="270" width="176" height="132" rx="40" fill="url(#fg)"/>
+  <rect x="230" y="618" width="176" height="132" rx="40" fill="#7c9cff" opacity="0.72"/>
+  <rect x="618" y="618" width="176" height="132" rx="40" fill="#7c9cff" opacity="0.72"/>
+</svg>

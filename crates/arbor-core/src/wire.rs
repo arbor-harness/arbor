@@ -1,0 +1,83 @@
+//! Small things every adapter needs when turning a CLI's JSON into events: lenient field
+//! access, and cutting text down to what a transcript should hold.
+
+use serde_json::Value;
+
+use crate::event::{AgentEvent, NoticeLevel};
+
+/// Tool output beyond this is cut: transcripts keep every result in memory.
+pub(crate) const MAX_OUTPUT_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_SUMMARY_CHARS: usize = 200;
+
+/// What a tool is called on screen. Tools from a tool server arrive as `mcp__server__tool`;
+/// the application's own read better as plain words.
+pub(crate) fn display_name(tool: &str) -> String {
+    match tool.strip_prefix("mcp__arbor__") {
+        Some(own) => {
+            let words = own.replace('_', " ");
+            let mut letters = words.chars();
+            match letters.next() {
+                Some(first) => first.to_uppercase().chain(letters).collect(),
+                None => tool.to_owned(),
+            }
+        }
+        None => tool.to_owned(),
+    }
+}
+
+/// The first `max` lines of `text`, each with `prefix`, noting how many were left out.
+pub(crate) fn prefixed(text: &str, prefix: &str, max: usize) -> String {
+    let total = text.lines().count();
+    let mut lines: Vec<String> = text
+        .lines()
+        .take(max)
+        .map(|line| format!("{prefix}{line}"))
+        .collect();
+    if total > max {
+        lines.push(format!("… {} more lines", total - max));
+    }
+    lines.join("\n")
+}
+
+/// `path` as seen from `cwd`, when it is inside it.
+pub(crate) fn relative<'a>(path: &'a str, cwd: Option<&str>) -> &'a str {
+    cwd.and_then(|cwd| path.strip_prefix(cwd))
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(path)
+}
+
+pub(crate) fn clip(mut text: String) -> String {
+    if text.len() > MAX_OUTPUT_BYTES {
+        let mut end = MAX_OUTPUT_BYTES;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let dropped = text.len() - end;
+        text.truncate(end);
+        text.push_str(&format!("\n… ({dropped} more bytes)"));
+    }
+    text
+}
+
+pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+pub(crate) fn notice(level: NoticeLevel, text: &str) -> AgentEvent {
+    AgentEvent::Notice {
+        level,
+        text: text.to_owned(),
+    }
+}
+
+pub(crate) fn str_of(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+
+/// A non-empty string field, owned.
+pub(crate) fn owned(v: &Value) -> Option<String> {
+    v.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+}

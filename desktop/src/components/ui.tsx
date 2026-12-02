@@ -1,0 +1,96 @@
+// Small pieces used all over.
+
+import { Check, CircleDashed, Square, X } from 'lucide-react';
+import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import type { NodeState, RunView } from '../types';
+
+export function Spinner({ size = 14 }: { size?: number }) {
+  return <span className="spinner" style={{ width: size, height: size }} aria-label="Working" />;
+}
+
+interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: 'primary' | 'default' | 'ghost' | 'danger';
+  icon?: ReactNode;
+  small?: boolean;
+}
+
+export function Button({ variant = 'default', icon, small, children, className = '', ...rest }: ButtonProps) {
+  return (
+    <button type="button" className={`btn btn-${variant} ${small ? 'btn-small' : ''} ${className}`} {...rest}>
+      {icon}
+      {children && <span>{children}</span>}
+    </button>
+  );
+}
+
+export function Chip({ children, tone, title }: { children: ReactNode; tone?: string; title?: string }) {
+  return (
+    <span className={`chip ${tone ? `chip-${tone}` : ''}`} title={title}>
+      {children}
+    </span>
+  );
+}
+
+/** What a session as a whole is doing, as one of a few states worth telling apart at a glance. */
+export type Tone = 'approval' | 'working' | 'waiting' | 'failed' | 'ended' | 'none';
+
+export function runTone(run: RunView | undefined): Tone {
+  if (!run) return 'none';
+  if (run.approvals.length > 0) return 'approval';
+  if (run.status === 'working') return 'working';
+  if (run.status === 'ended') return 'ended';
+  if (run.last_turn?.outcome.status === 'failed') return 'failed';
+  return run.last_turn ? 'waiting' : 'none';
+}
+
+export function toneLabel(tone: Tone): string {
+  switch (tone) {
+    case 'approval':
+      return 'Needs your approval';
+    case 'working':
+      return 'Working';
+    case 'waiting':
+      return 'Waiting for you';
+    case 'failed':
+      return 'Failed';
+    case 'ended':
+      return 'Stopped';
+    case 'none':
+      return 'Not started';
+  }
+}
+
+export function ToneDot({ tone }: { tone: Tone }) {
+  if (tone === 'working') return <Spinner size={12} />;
+  if (tone === 'approval') return <span className="dot dot-approval">!</span>;
+  return <span className={`dot dot-${tone}`} />;
+}
+
+/** The mark in front of one agent: spinning while it works, a tick when it is done. */
+export function NodeMark({ state, awaiting }: { state: NodeState | 'add'; awaiting?: boolean }) {
+  if (awaiting) return <span className="dot dot-approval">!</span>;
+  switch (state) {
+    case 'working':
+      return <Spinner size={13} />;
+    case 'done':
+      return <Check size={14} className="tone-green" strokeWidth={2.6} />;
+    case 'failed':
+      return <X size={14} className="tone-red" strokeWidth={2.6} />;
+    case 'stopped':
+      return <Square size={11} className="tone-dim" fill="currentColor" />;
+    case 'idle':
+      return <span className="dot dot-waiting" />;
+    default:
+      return <CircleDashed size={14} className="tone-dim" />;
+  }
+}
+
+export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return (
+    <label className="field">
+      <span className="field-label">{label}</span>
+      {children}
+      {hint && <span className="field-hint">{hint}</span>}
+    </label>
+  );
+}

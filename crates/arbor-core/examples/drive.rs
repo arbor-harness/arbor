@@ -1,0 +1,167 @@
+//! Run one agent from the command line and print every event it reports, one JSON object per
+//! line. For looking at what an adapter makes of a CLI, and for capturing protocol fixtures.
+//!
+//! ```sh
+//! cargo run -p arbor-core --example drive -- codex --cwd . --wire-log /tmp/wire "List the files"
+//! ```
+//!
+//! Options: `--cwd DIR`, `--model NAME`, `--mode default|accept-edits|plan|bypass`,
+//! `--allow` or `--deny` (how to answer approvals; without either the first one ends the run),
+//! `--role name=model=description=instructions` (repeatable), `--instructions TEXT`,
+//! `--resume ID`, `--fork`, `--ephemeral`, `--wire-log DIR`, `--bin PATH`,
+//! `--codex-config key=value` (repeatable), `--allow-api-key`, `--interrupt-after SECONDS`,
+//! `--then TEXT` (a second message, sent when the first turn ends), `--linger SECONDS` (keep
+//! the agent for a while after its last turn, to see what its sub-agents go on to do).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use arbor_core::claude::ClaudeCode;
+use arbor_core::codex::Codex;
+use arbor_core::event::AgentEvent;
+use arbor_core::{AgentSpec, PermissionMode, Provider, Role};
+
+#[tokio::main]
+async fn main() {
+    let mut args = std::env::args().skip(1);
+    let provider_name = args.next().unwrap_or_else(|| usage("which provider?"));
+    let mut spec = AgentSpec::new(".");
+    let mut prompts: Vec<String> = Vec::new();
+    let mut answer: Option<bool> = None;
+    let mut wire_log = None;
+    let mut binary = None;
+    let mut codex_config = Vec::new();
+    let mut subscription_only = true;
+    let mut interrupt_after = None;
+    let mut linger = None;
+
+    while let Some(arg) = args.next() {
+        let mut value = || {
+            args.next()
+                .unwrap_or_else(|| usage(&format!("{arg} needs a value")))
+        };
+        match arg.as_str() {
+            "--cwd" => spec.cwd = PathBuf::from(value()),
+            "--model" => spec.model = Some(value()),
+            "--mode" => {
+                spec.permission_mode = match value().as_str() {
+                    "default" => PermissionMode::Default,
+                    "accept-edits" => PermissionMode::AcceptEdits,
+                    "plan" => PermissionMode::Plan,
+                    "bypass" => PermissionMode::Bypass,
+                    other => usage(&format!("unknown mode {other}")),
+                }
+            }
+            "--allow" => answer = Some(true),
+            "--deny" => answer = Some(false),
+            "--role" => {
+                let text = value();
+                let mut parts = text.splitn(4, '=');
+                let mut part = || parts.next().unwrap_or_default().to_owned();
+                let (name, model, description, instructions) = (part(), part(), part(), part());
+                spec.team.push(Role {
+                    name,
+                    model: (!model.is_empty()).then_some(model),
+                    description,
+                    instructions,
+                });
+            }
+            "--instructions" => spec.instructions = Some(value()),
+            "--resume" => spec.resume = Some(value()),
+            "--fork" => spec.fork = true,
+            "--ephemeral" => spec.ephemeral = true,
+            "--wire-log" => wire_log = Some(PathBuf::from(value())),
+            "--bin" => binary = Some(PathBuf::from(value())),
+            "--codex-config" => codex_config.push(value()),
+            "--allow-api-key" => subscription_only = false,
+            "--interrupt-after" => {
+                interrupt_after = Some(value().parse::<f64>().unwrap_or_else(|_| usage("seconds")));
+            }
+            "--then" => prompts.push(value()),
+            "--linger" => {
+                linger = Some(value().parse::<f64>().unwrap_or_else(|_| usage("seconds")));
+            }
+            text if !text.starts_with("--") => prompts.insert(0, text.to_owned()),
+            other => usage(&format!("unknown option {other}")),
+        }
+    }
+    spec.cwd = spec
+        .cwd
+        .canonicalize()
+        .unwrap_or_else(|_| usage("no such --cwd"));
+    if let Some(dir) = &wire_log {
+        std::fs::create_dir_all(dir).expect("creating the wire log directory");
+    }
+
+    let provider: Arc<dyn Provider> = match provider_name.as_str() {
+        "claude" => Arc::new(ClaudeCode {
+            binary: binary.unwrap_or_else(|| "claude".into()),
+            subscription_only,
+            wire_log_dir: wire_log,
+            ..ClaudeCode::default()
+        }),
+        "codex" => Arc::new(Codex {
+            binary: binary.unwrap_or_else(|| "codex".into()),
+            subscription_only,
+            wire_log_dir: wire_log,
+            config: codex_config,
+            ..Codex::default()
+        }),
+        other => usage(&format!("unknown provider {other}")),
+    };
+
+    if prompts.is_empty() {
+        // Nothing to say: report what the provider offers instead.
+        let info = provider.describe().await;
+        println!("{}", serde_json::to_string_pretty(&info).unwrap());
+        return;
+    }
+
+    let mut agent = match provider.spawn(&spec) {
+        Ok(agent) => agent,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    };
+    let control = agent.controller();
+    let mut prompts = prompts.into_iter();
+    control.prompt(prompts.next().expect("checked above"));
+    if let Some(seconds) = interrupt_after {
+        let control = control.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs_f64(seconds)).await;
+            control.interrupt();
+        });
+    }
+
+    while let Some(event) = agent.next_event().await {
+        println!("{}", serde_json::to_string(&event).unwrap());
+        match event {
+            AgentEvent::PermissionRequest(request) => match answer {
+                Some(allow) => control.permission(request.id, allow),
+                None => control.shutdown(),
+            },
+            AgentEvent::TurnFinished(_) => match (prompts.next(), linger.take()) {
+                (Some(next), _) => control.prompt(next),
+                (None, Some(seconds)) => {
+                    let control = control.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs_f64(seconds)).await;
+                        control.shutdown();
+                    });
+                }
+                (None, None) => control.shutdown(),
+            },
+            _ => {}
+        }
+    }
+}
+
+fn usage(problem: &str) -> ! {
+    eprintln!(
+        "{problem}\nusage: drive <claude|codex> [options] \"message\"   (see the top of examples/drive.rs)"
+    );
+    std::process::exit(2);
+}

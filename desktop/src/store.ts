@@ -1,0 +1,203 @@
+// Everything the interface shows, kept in step with the Rust side by applying its updates.
+
+import { create } from 'zustand';
+import { type Backend, connect } from './api';
+import type { Card, Column, Command, Entry, Level, ProviderInfo, RateLimit, RunView, Schedule, Snapshot, Update } from './types';
+
+export type View = { kind: 'board' } | { kind: 'schedules' } | { kind: 'feature'; card: number };
+
+export interface Toast {
+  id: number;
+  level: Level;
+  text: string;
+}
+
+export interface Confirm {
+  title: string;
+  body: string;
+  action: string;
+  danger?: boolean;
+  run: () => void;
+}
+
+interface State {
+  /** `null` while starting up; a message if the Rust side could not be reached. */
+  problem: string | null;
+  ready: boolean;
+  backend: Backend | null;
+  seq: number;
+  cards: Card[];
+  runs: Record<number, RunView>;
+  /** Per card, each agent's terminal, indexed by node id. */
+  transcripts: Record<number, Entry[][]>;
+  schedules: Schedule[];
+  /** Subscription usage, by provider id. */
+  usage: Record<string, RateLimit>;
+  defaultCwd: string;
+  /** The CLIs that can run agents. The first is offered by default. */
+  providers: ProviderInfo[];
+
+  view: View;
+  /** Per card, the agent whose terminal is showing. */
+  selectedNode: Record<number, number>;
+  newFeatureOpen: boolean;
+  /** A feature was just created to be started: open it as soon as it exists. */
+  openNewCard: boolean;
+  confirm: Confirm | null;
+  toasts: Toast[];
+
+  boot(): Promise<void>;
+  send(command: Command): void;
+  open(view: View): void;
+  selectNode(card: number, node: number): void;
+  setNewFeatureOpen(open: boolean): void;
+  ask(confirm: Confirm | null): void;
+  toast(level: Level, text: string): void;
+  dismissToast(id: number): void;
+  /** Move a card on screen at once; the Rust side's answer follows and agrees. */
+  moveCard(id: number, column: Column, position: number | null): void;
+}
+
+let nextToast = 1;
+
+export const useStore = create<State>()((set, get) => ({
+  problem: null,
+  ready: false,
+  backend: null,
+  seq: 0,
+  cards: [],
+  runs: {},
+  transcripts: {},
+  schedules: [],
+  usage: {},
+  defaultCwd: '',
+  providers: [],
+  view: { kind: 'board' },
+  selectedNode: {},
+  newFeatureOpen: false,
+  openNewCard: false,
+  confirm: null,
+  toasts: [],
+
+  async boot() {
+    try {
+      const backend = await connect();
+      // Listen before asking for the snapshot, so nothing between the two is lost. Updates the
+      // snapshot already includes are recognised by their sequence number and skipped.
+      const early: Update[] = [];
+      let loaded = false;
+      const load = async () => {
+        const snapshot = await backend.snapshot();
+        set(fromSnapshot(snapshot));
+        for (const warning of snapshot.warnings) get().toast('warn', warning);
+      };
+      backend.subscribe(
+        (update) => (loaded ? set((state) => applyUpdate(state, update)) : early.push(update)),
+        () => void load(),
+      );
+      await load();
+      loaded = true;
+      for (const update of early) set((state) => applyUpdate(state, update));
+      set({ backend, ready: true });
+    } catch (error) {
+      set({ problem: error instanceof Error ? error.message : String(error) });
+    }
+  },
+
+  send(command) {
+    // Starting something new means wanting to watch it, and to answer what it asks.
+    if (command.type === 'create_card' && command.start) set({ openNewCard: true });
+    get()
+      .backend?.command(command)
+      .catch((error: unknown) => get().toast('error', error instanceof Error ? error.message : String(error)));
+  },
+
+  open: (view) => set({ view }),
+  selectNode: (card, node) => set((state) => ({ selectedNode: { ...state.selectedNode, [card]: node } })),
+  setNewFeatureOpen: (open) => set({ newFeatureOpen: open }),
+  ask: (confirm) => set({ confirm }),
+
+  toast(level, text) {
+    const id = nextToast++;
+    set((state) => ({ toasts: [...state.toasts, { id, level, text }] }));
+    setTimeout(() => get().dismissToast(id), level === 'error' ? 12000 : 6000);
+  },
+  dismissToast: (id) => set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) })),
+
+  moveCard(id, column, position) {
+    set((state) => ({ cards: moved(state.cards, id, column, position) }));
+    get().send({ type: 'move_card', id, column, position });
+  },
+}));
+
+function fromSnapshot(snapshot: Snapshot): Partial<State> {
+  const runs: Record<number, RunView> = {};
+  const transcripts: Record<number, Entry[][]> = {};
+  for (const { card, run, transcripts: said } of snapshot.runs) {
+    runs[card] = run;
+    transcripts[card] = said;
+  }
+  return {
+    seq: snapshot.seq,
+    cards: snapshot.cards,
+    runs,
+    transcripts,
+    schedules: snapshot.schedules,
+    usage: Object.fromEntries(snapshot.usage.map(({ provider, rate_limit }) => [provider, rate_limit])),
+    defaultCwd: snapshot.default_cwd,
+    providers: snapshot.providers,
+  };
+}
+
+function applyUpdate(state: State, update: Update): Partial<State> {
+  if (update.seq <= state.seq) return {};
+  const seq = update.seq;
+  switch (update.type) {
+    case 'board': {
+      // A card that no longer exists cannot stay open.
+      const open = state.view.kind === 'feature' ? state.view.card : null;
+      const gone = open !== null && !update.cards.some((card) => card.id === open);
+      const created = state.openNewCard ? update.cards.find((card) => !state.cards.some((old) => old.id === card.id)) : undefined;
+      const view: View | undefined = created ? { kind: 'feature', card: created.id } : gone ? { kind: 'board' } : undefined;
+      return { seq, cards: update.cards, ...(view ? { view } : {}), ...(created ? { openNewCard: false } : {}) };
+    }
+    case 'run':
+      return { seq, runs: { ...state.runs, [update.card]: update.run } };
+    case 'run_removed': {
+      const { [update.card]: _run, ...runs } = state.runs;
+      const { [update.card]: _said, ...transcripts } = state.transcripts;
+      const { [update.card]: _node, ...selectedNode } = state.selectedNode;
+      return { seq, runs, transcripts, selectedNode };
+    }
+    case 'transcript': {
+      const agents = [...(state.transcripts[update.card] ?? [])];
+      for (let node = agents.length; node <= update.node; node++) agents[node] = [];
+      const entries = [...agents[update.node]];
+      for (const { index, entry } of update.items) entries[index] = entry;
+      agents[update.node] = entries;
+      return { seq, transcripts: { ...state.transcripts, [update.card]: agents } };
+    }
+    case 'schedules':
+      return { seq, schedules: update.schedules };
+    case 'usage':
+      return { seq, usage: { ...state.usage, [update.provider]: update.rate_limit } };
+    case 'providers':
+      return { seq, providers: update.providers };
+    case 'notice': {
+      const toast = { id: nextToast++, level: update.level, text: update.text };
+      setTimeout(() => useStore.getState().dismissToast(toast.id), update.level === 'error' ? 12000 : 6000);
+      return { seq, toasts: [...state.toasts, toast] };
+    }
+  }
+}
+
+/** The same move the Rust side makes: into `column`, as its `position`-th card or last. */
+function moved(cards: Card[], id: number, column: Column, position: number | null): Card[] {
+  const card = cards.find((c) => c.id === id);
+  if (!card) return cards;
+  const rest = cards.filter((c) => c.id !== id);
+  const inColumn = rest.filter((c) => c.column === column);
+  const before = position === null ? undefined : inColumn[position];
+  const at = before ? rest.indexOf(before) : rest.length;
+  return [...rest.slice(0, at), { ...card, column }, ...rest.slice(at)];
+}

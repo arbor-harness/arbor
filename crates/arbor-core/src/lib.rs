@@ -1,0 +1,38 @@
+//! Arbor without an interface.
+//!
+//! - [`event`]: what an agent can report, whichever CLI is behind it.
+//! - [`agent`]: how an agent is started and controlled.
+//! - [`claude`]: the adapter that drives the Claude Code CLI.
+//! - [`codex`]: the adapter that drives the Codex CLI.
+//! - [`transcript`]: the conversation with one agent, built from those events.
+//! - [`tree`]: the agents working on one job, each with its own transcript.
+//! - [`run`]: one session: its tree, whether it is working, what it is blocked on.
+//! - [`board`]: the Kanban board of features and the team designed for each.
+//! - [`schedule`]: questions put to a session on a timer.
+//! - [`hub`]: all of the above as one running application that interfaces send commands to
+//!   and receive updates from.
+//!
+//! Nothing here knows how it is displayed. The desktop window, the browser mode and the
+//! terminal interface are all clients of the same code.
+
+pub mod agent;
+pub mod board;
+pub mod claude;
+pub mod codex;
+pub mod event;
+pub mod hub;
+mod process;
+pub mod run;
+pub mod schedule;
+mod tools;
+pub mod transcript;
+pub mod tree;
+mod wire;
+
+pub use agent::{
+    AgentCommand, AgentController, AgentHandle, AgentSpec, ModelChoice, PermissionMode, Provider,
+    ProviderInfo, ProviderStatus, Role, SpawnError,
+};
+pub use event::AgentEvent;
+pub use transcript::Transcript;
+pub use tree::AgentTree;

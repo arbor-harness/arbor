@@ -1,0 +1,140 @@
+import { CalendarClock, SquareKanban } from 'lucide-react';
+import { useStore } from '../store';
+import type { RateLimit } from '../types';
+import { ToneDot, runTone } from './ui';
+
+const WINDOWS: Record<string, string> = { five_hour: '5-hour limit', seven_day: '7-day limit' };
+
+export function Sidebar() {
+  const cards = useStore((s) => s.cards);
+  const runs = useStore((s) => s.runs);
+  const view = useStore((s) => s.view);
+  const open = useStore((s) => s.open);
+  const usage = useStore((s) => s.usage);
+  const providers = useStore((s) => s.providers);
+  const send = useStore((s) => s.send);
+  const scheduled = useStore((s) => s.schedules.filter((schedule) => schedule.enabled).length);
+  // A session that turned out to be billed per token, by provider. Worth knowing at a glance.
+  const billed = new Set(cards.filter((card) => runs[card.id]?.info?.auth.kind === 'api_key').map((card) => card.team.provider));
+
+  // What has agents attached, most urgent first.
+  const order = { approval: 0, failed: 1, waiting: 2, working: 3, ended: 4, none: 5 };
+  const sessions = cards
+    .filter((card) => runs[card.id])
+    .sort((a, b) => order[runTone(runs[a.id])] - order[runTone(runs[b.id])]);
+
+  return (
+    <aside className="sidebar">
+      <div className="brand">
+        <Logo />
+        <span>Arbor</span>
+      </div>
+
+      <nav className="nav">
+        <button type="button" className={`nav-item ${view.kind === 'board' ? 'is-active' : ''}`} onClick={() => open({ kind: 'board' })}>
+          <SquareKanban size={16} />
+          <span>Board</span>
+          <span className="nav-count">{cards.length}</span>
+        </button>
+        <button type="button" className={`nav-item ${view.kind === 'schedules' ? 'is-active' : ''}`} onClick={() => open({ kind: 'schedules' })}>
+          <CalendarClock size={16} />
+          <span>Schedules</span>
+          {scheduled > 0 && <span className="nav-count">{scheduled}</span>}
+        </button>
+      </nav>
+
+      <div className="side-label">Sessions</div>
+      <div className="sessions">
+        {sessions.length === 0 && <p className="side-empty">Features you start show up here with their agents.</p>}
+        {sessions.map((card) => {
+          const run = runs[card.id];
+          const tone = runTone(run);
+          const working = run.nodes.filter((node) => node.state === 'working').length;
+          const detail =
+            tone === 'approval'
+              ? `Approve ${run.approvals[0].tool}?`
+              : tone === 'working'
+                ? (run.nodes[0]?.activity ?? (working > 1 ? `${working} agents working` : 'Working'))
+                : (run.headline ?? (tone === 'ended' ? 'Stopped' : 'Waiting for you'));
+          const active = view.kind === 'feature' && view.card === card.id;
+          return (
+            <button
+              type="button"
+              key={card.id}
+              className={`session ${active ? 'is-active' : ''}`}
+              onClick={() => open({ kind: 'feature', card: card.id })}
+            >
+              <span className="session-mark">
+                <ToneDot tone={tone} />
+              </span>
+              <span className="session-text">
+                <span className="session-title">{card.title}</span>
+                <span className={`session-detail ${tone === 'approval' ? 'tone-purple' : ''}`}>{detail}</span>
+              </span>
+              {run.nodes.length > 1 && <span className="session-agents">{run.nodes.length}</span>}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="side-foot">
+        {providers.map((provider) => (
+          <div key={provider.id} className="provider-block">
+            <button
+              type="button"
+              className={`provider ${provider.status === 'unavailable' ? 'is-off' : ''}`}
+              title={`${provider.problem ?? provider.account ?? provider.label}${provider.version ? `\nVersion ${provider.version}` : ''}\nClick to check again.`}
+              onClick={() => send({ type: 'check_providers' })}
+            >
+              <span className={`dot ${provider.status === 'ready' ? 'dot-waiting' : 'dot-none'}`} />
+              <span>{provider.label}</span>
+              {billed.has(provider.id) ? (
+                <span className="provider-auth tone-red" title="A session is being billed per token to an API account">
+                  API key
+                </span>
+              ) : (
+                <span className="provider-auth">
+                  {provider.status === 'checking' ? 'checking…' : provider.status === 'unavailable' ? 'not set up' : (provider.account ?? 'ready')}
+                </span>
+              )}
+            </button>
+            {usage[provider.id] && <Usage usage={usage[provider.id]} />}
+          </div>
+        ))}
+      </div>
+    </aside>
+  );
+}
+
+function Usage({ usage }: { usage: RateLimit }) {
+  const windows = usage.windows.filter((w) => WINDOWS[w.name] && w.utilization !== null);
+  if (windows.length === 0) return null;
+  return (
+    <div className="usage">
+      {windows.map((w) => {
+        const used = Math.round((w.utilization ?? 0) * 100);
+        const tone = used >= 90 ? 'red' : used >= 70 ? 'yellow' : 'accent';
+        return (
+          <div key={w.name} className="usage-row" title={`${used}% of your ${WINDOWS[w.name]} is used`}>
+            <span className="usage-label">{WINDOWS[w.name]}</span>
+            <span className="usage-bar">
+              <span className={`usage-fill fill-${tone}`} style={{ width: `${Math.min(used, 100)}%` }} />
+            </span>
+            <span className="usage-value">{used}%</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function Logo() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="9" y="2.5" width="6" height="5" rx="1.6" fill="var(--accent)" />
+      <rect x="2.5" y="16.5" width="6" height="5" rx="1.6" fill="var(--accent)" opacity="0.7" />
+      <rect x="15.5" y="16.5" width="6" height="5" rx="1.6" fill="var(--accent)" opacity="0.7" />
+      <path d="M12 7.5v4.2M5.5 16.5v-2.4a2.4 2.4 0 0 1 2.4-2.4h8.2a2.4 2.4 0 0 1 2.4 2.4v2.4" stroke="var(--accent)" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}

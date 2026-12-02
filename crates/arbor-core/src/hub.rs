@@ -1,0 +1,2617 @@
+//! The application without an interface: the board, the running sessions, and the stream of
+//! updates an interface needs to draw them.
+//!
+//! One task owns all the state. Interfaces send it [`Command`]s and receive [`Update`]s, so a
+//! native window, a browser tab and a test all drive exactly the same thing. Agents reach it
+//! too, through a small set of tools for finding out what other sessions know.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use chrono::Local;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, MissedTickBehavior};
+
+use crate::agent::{AgentSpec, PermissionMode, Provider, ProviderInfo, ProviderStatus, ToolServer};
+use crate::board::{Board, Card, CardDraft, Column};
+use crate::event::{
+    AgentEvent, NoticeLevel, RateLimit, SessionInfo, TextKind, TurnOutcome, TurnSummary,
+};
+use crate::run::{Run, RunStatus};
+use crate::schedule::{self, Schedule, ScheduleDraft, ScheduleRun};
+use crate::tools::{self, Callers, ToolCall, ToolReply, ToolSpec};
+use crate::transcript::{Answer, Entry};
+use crate::tree::{NodeId, NodeState, ROOT};
+
+/// How often pending changes are sent out. Streaming output arrives far faster than anyone can
+/// read, so changes within a window are sent as one.
+const FLUSH_EVERY: Duration = Duration::from_millis(40);
+/// How often the clock is checked for schedules that have come due.
+const SCHEDULE_CHECK: Duration = Duration::from_secs(1);
+/// How long shutting down waits for agents to exit before leaving them to be killed.
+const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(6);
+/// How long a session's copy gets to answer a question from another session.
+const ASK_DEADLINE: Duration = Duration::from_secs(150);
+/// Questions between sessions being answered at once. Each one reads a whole conversation.
+const MAX_ASKS: usize = 4;
+/// What the agent a person talks to is called in its tree.
+const ROOT_TITLE: &str = "architect";
+/// The name agents know the application's own tools by.
+const TOOL_SERVER: &str = "arbor";
+
+/// Something an interface asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Command {
+    CreateCard {
+        draft: CardDraft,
+        /// Start work on it straight away.
+        #[serde(default)]
+        start: bool,
+    },
+    EditCard {
+        id: u64,
+        draft: CardDraft,
+    },
+    MoveCard {
+        id: u64,
+        column: Column,
+        #[serde(default)]
+        position: Option<usize>,
+    },
+    DeleteCard {
+        id: u64,
+    },
+    /// Start the card's agents on its description, in a new conversation.
+    StartCard {
+        id: u64,
+    },
+    /// Bring the card's agents back with the conversation they had before.
+    ContinueCard {
+        id: u64,
+    },
+    /// Stop the card's agents. What they said stays readable.
+    StopCard {
+        id: u64,
+    },
+    SendMessage {
+        id: u64,
+        text: String,
+    },
+    Interrupt {
+        id: u64,
+    },
+    AnswerApproval {
+        id: u64,
+        request: String,
+        allow: bool,
+    },
+    CreateSchedule {
+        draft: ScheduleDraft,
+    },
+    SetScheduleEnabled {
+        id: u64,
+        enabled: bool,
+    },
+    DeleteSchedule {
+        id: u64,
+    },
+    /// Ask a schedule's question now, whatever its timing says.
+    RunSchedule {
+        id: u64,
+    },
+    /// Look again at which providers are installed and logged in, as after `codex login`.
+    CheckProviders,
+}
+
+/// One change to what an interface shows. `seq` orders updates and lets an interface that
+/// fetched a [`Snapshot`] skip the ones the snapshot already includes.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Update {
+    pub seq: u64,
+    #[serde(flatten)]
+    pub change: Change,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Change {
+    Board {
+        cards: Vec<Card>,
+    },
+    /// Everything about a card's session except what its agents said.
+    Run {
+        card: u64,
+        // Boxed: far larger than the other kinds of change.
+        run: Box<RunView>,
+    },
+    RunRemoved {
+        card: u64,
+    },
+    /// New or changed entries in one agent's transcript.
+    Transcript {
+        card: u64,
+        node: NodeId,
+        items: Vec<ItemView>,
+    },
+    Schedules {
+        schedules: Vec<ScheduleView>,
+    },
+    /// How much of a provider's subscription limits is used.
+    Usage {
+        provider: String,
+        rate_limit: RateLimit,
+    },
+    /// What is known about the providers changed: one finished being looked into.
+    Providers {
+        providers: Vec<ProviderInfo>,
+    },
+    /// Something to tell the person that belongs to no card.
+    Notice {
+        level: NoticeLevel,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ItemView {
+    pub index: usize,
+    pub entry: Entry,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RunView {
+    pub status: RunStatus,
+    /// Whether there is an agent process to talk to.
+    pub live: bool,
+    /// When the current turn began, in milliseconds since the Unix epoch.
+    pub working_since_ms: Option<u64>,
+    pub info: Option<SessionInfo>,
+    pub headline: Option<String>,
+    pub last_turn: Option<TurnSummary>,
+    pub approvals: Vec<ApprovalView>,
+    /// The agents, indexed by node id. The first is the architect.
+    pub nodes: Vec<NodeView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ApprovalView {
+    pub id: String,
+    pub tool: String,
+    pub summary: String,
+    pub detail: String,
+    /// The agent that is asking.
+    pub node: NodeId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NodeView {
+    pub id: NodeId,
+    pub parent: Option<NodeId>,
+    pub children: Vec<NodeId>,
+    pub title: String,
+    pub role: Option<String>,
+    pub model: Option<String>,
+    pub state: NodeState,
+    pub activity: Option<String>,
+    pub description: Option<String>,
+    pub tokens: Option<u64>,
+    pub tool_uses: Option<u64>,
+    pub awaiting_approval: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ScheduleView {
+    #[serde(flatten)]
+    pub schedule: Schedule,
+    /// Its timing in words.
+    pub description: String,
+    /// When it next comes due, in milliseconds since the Unix epoch. `None` while switched off.
+    pub next_run_ms: Option<u64>,
+}
+
+/// Everything an interface needs to draw from nothing.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Snapshot {
+    /// Updates up to and including this one are already reflected here.
+    pub seq: u64,
+    pub cards: Vec<Card>,
+    pub runs: Vec<RunSnapshot>,
+    pub schedules: Vec<ScheduleView>,
+    /// Subscription usage, for each provider that has reported any.
+    pub usage: Vec<UsageView>,
+    /// The directory offered for new features.
+    pub default_cwd: String,
+    /// The CLIs that can run a feature's agents. The first is offered by default.
+    pub providers: Vec<ProviderInfo>,
+    /// Problems found while starting up, such as a board file that could not be read.
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UsageView {
+    pub provider: String,
+    pub rate_limit: RateLimit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RunSnapshot {
+    pub card: u64,
+    pub run: RunView,
+    /// Every agent's transcript, indexed by node id.
+    pub transcripts: Vec<Vec<Entry>>,
+}
+
+pub struct HubConfig {
+    /// The CLIs that can run agents. Each feature says which one it uses, by name.
+    pub providers: Vec<Arc<dyn Provider>>,
+    /// The file the board is kept in.
+    pub store: PathBuf,
+    pub default_cwd: String,
+}
+
+/// A handle to the running application. Cheap to clone.
+#[derive(Debug, Clone)]
+pub struct Hub {
+    messages: mpsc::UnboundedSender<Message>,
+    updates: broadcast::Sender<Update>,
+}
+
+impl Hub {
+    /// Load the board and start the task that owns it. Must be called within a Tokio runtime.
+    pub fn start(config: HubConfig) -> Self {
+        let (messages, inbox) = mpsc::unbounded_channel();
+        let (updates, _) = broadcast::channel(1024);
+        let mut warnings = Vec::new();
+        let board = load_board(&config.store, &mut warnings);
+
+        // The tools agents use to reach other sessions. Without them everything else still works.
+        let callers = Callers::default();
+        let (tool_calls, tool_inbox) = mpsc::unbounded_channel();
+        let (tool_url, tool_server) = match tools::serve(tool_specs(), callers.clone(), tool_calls)
+        {
+            Ok((url, task)) => (Some(url), Some(task)),
+            Err(error) => {
+                warnings.push(format!(
+                    "Agents will not be able to ask other sessions questions: {error}"
+                ));
+                (None, None)
+            }
+        };
+
+        let providers = config
+            .providers
+            .iter()
+            .map(|provider| ProviderInfo::checking(provider.as_ref()))
+            .collect();
+        let mut state = State {
+            config,
+            board,
+            runs: HashMap::new(),
+            providers,
+            providers_dirty: false,
+            usage: Vec::new(),
+            warnings,
+            seq: 0,
+            generation: 0,
+            updates: updates.clone(),
+            messages: messages.downgrade(),
+            board_dirty: false,
+            usage_dirty: Vec::new(),
+            schedules_dirty: false,
+            outbox: Vec::new(),
+            tool_url,
+            tool_server,
+            callers,
+            asks: HashMap::new(),
+            next_ask: 0,
+            due: HashMap::new(),
+        };
+        // Runs that came due while the app was closed are not made up for: the timing starts
+        // again from now.
+        let ids: Vec<u64> = state.board.schedules.iter().map(|s| s.id).collect();
+        for id in ids {
+            state.refresh_due(id);
+        }
+        state.check_providers();
+        tokio::spawn(state.run(inbox, tool_inbox));
+        Self { messages, updates }
+    }
+
+    pub fn command(&self, command: Command) {
+        let _ = self.messages.send(Message::Command(command));
+    }
+
+    /// The whole state. `None` only once the application has shut down.
+    pub async fn snapshot(&self) -> Option<Snapshot> {
+        let (reply, answer) = oneshot::channel();
+        self.messages.send(Message::Snapshot(reply)).ok()?;
+        answer.await.ok()
+    }
+
+    /// Changes from now on. A receiver that falls too far behind gets `Lagged`; it should then
+    /// take a fresh [`Hub::snapshot`].
+    pub fn subscribe(&self) -> broadcast::Receiver<Update> {
+        self.updates.subscribe()
+    }
+
+    /// Stop every agent and wait for them to exit, within a deadline.
+    pub async fn shutdown(&self) {
+        let (reply, done) = oneshot::channel();
+        if self.messages.send(Message::Shutdown(reply)).is_ok() {
+            let _ = done.await;
+        }
+    }
+}
+
+/// What agents are offered. The descriptions are what an agent reads to decide whether to call.
+fn tool_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: "list_sessions",
+            description: "List the other features being built in Arbor right now, each by its own \
+                          team of agents: what each is building, what it is doing, and the folder \
+                          it works in. Use it to find a session that may already know something \
+                          you need.",
+            input: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        },
+        ToolSpec {
+            name: "ask_session",
+            description: "Ask another session a question and get its answer. The answer comes \
+                          from a read-only copy of that session's conversation, so it reflects \
+                          everything the session knows so far, the session itself is not \
+                          interrupted, and nothing is changed. Use it for facts and decisions only \
+                          that session has: an interface it designed, why it chose something, what \
+                          it has finished. Make the question complete in itself. The answer is \
+                          another agent's reply, so check it against the code before relying on it.",
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "session": { "type": "string", "description": "The session's id, from list_sessions." },
+                    "question": { "type": "string", "description": "The question, complete in itself." },
+                },
+                "required": ["session", "question"],
+                "additionalProperties": false,
+            }),
+        },
+    ]
+}
+
+/// Read the board, or start an empty one and say why. A file that cannot be understood is
+/// moved aside rather than overwritten, since it may be the only copy of someone's work.
+fn load_board(store: &Path, warnings: &mut Vec<String>) -> Board {
+    match Board::load(store) {
+        Ok(board) => board,
+        Err(error) => {
+            let aside = store.with_extension(format!("damaged-{}.json", now_ms()));
+            let kept = match std::fs::rename(store, &aside) {
+                Ok(()) => format!("It was kept as {}.", aside.display()),
+                Err(_) => "It could not be moved aside and will be overwritten.".to_owned(),
+            };
+            warnings.push(format!(
+                "The saved board at {} could not be read ({error}), so this is a new one. {kept}",
+                store.display()
+            ));
+            Board::default()
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+/// A token nobody could guess, or `None` if the system has no randomness to give.
+fn random_token() -> Option<String> {
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Who is calling a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Caller {
+    card: u64,
+    /// The run it belongs to, so its token can be withdrawn when that run goes.
+    generation: u64,
+    /// A copy made to answer a question may not go on to ask questions itself.
+    may_ask: bool,
+}
+
+/// A question from one session to another that is still being answered.
+struct Ask {
+    target: u64,
+    /// Where the question is shown in the asked session: its run, and the entry in its transcript.
+    shown: Option<(u64, usize)>,
+}
+
+#[derive(Debug)]
+enum Message {
+    Command(Command),
+    /// An event from the agent of `card`, started as that card's `generation`-th run.
+    Agent {
+        card: u64,
+        generation: u64,
+        event: AgentEvent,
+    },
+    AskFinished {
+        ask: u64,
+        /// The token the answering copy was given, to withdraw.
+        token: Option<String>,
+        outcome: Result<String, String>,
+    },
+    /// A provider's CLI has said what it offers.
+    Described(ProviderInfo),
+    Snapshot(oneshot::Sender<Snapshot>),
+    Shutdown(oneshot::Sender<()>),
+}
+
+struct Tracked {
+    run: Run,
+    /// The provider running it, which the card may since have been pointed away from.
+    provider: String,
+    /// Tells this run's events apart from those of an earlier run of the same card.
+    generation: u64,
+    working_since_ms: Option<u64>,
+    /// Something changed since the last flush.
+    dirty: bool,
+    sent: Option<RunView>,
+    /// Per node, the newest transcript revision already sent.
+    sent_revisions: Vec<u64>,
+}
+
+struct State {
+    config: HubConfig,
+    board: Board,
+    runs: HashMap<u64, Tracked>,
+    /// What each provider's CLI offers, in the order they were configured.
+    providers: Vec<ProviderInfo>,
+    providers_dirty: bool,
+    usage: Vec<UsageView>,
+    warnings: Vec<String>,
+    seq: u64,
+    generation: u64,
+    updates: broadcast::Sender<Update>,
+    /// For the tasks that report back. Weak, so the hub stops when its handles go.
+    messages: mpsc::WeakUnboundedSender<Message>,
+    board_dirty: bool,
+    /// Providers whose usage changed since the last flush.
+    usage_dirty: Vec<String>,
+    schedules_dirty: bool,
+    /// Changes that are already final and only wait for the next flush.
+    outbox: Vec<Change>,
+    /// Where agents reach the application's tools, if the server could be started.
+    tool_url: Option<String>,
+    tool_server: Option<JoinHandle<()>>,
+    /// Who may call the tools, by the token each was given.
+    callers: Callers<Caller>,
+    asks: HashMap<u64, Ask>,
+    next_ask: u64,
+    /// When each switched-on schedule next comes due, in milliseconds since the Unix epoch.
+    due: HashMap<u64, u64>,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        if let Some(server) = &self.tool_server {
+            server.abort();
+        }
+    }
+}
+
+impl State {
+    async fn run(
+        mut self,
+        mut inbox: mpsc::UnboundedReceiver<Message>,
+        mut tool_calls: mpsc::UnboundedReceiver<ToolCall<Caller>>,
+    ) {
+        let mut ticks = tokio::time::interval(FLUSH_EVERY);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut schedule_checks = tokio::time::interval(SCHEDULE_CHECK);
+        schedule_checks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                message = inbox.recv() => match message {
+                    Some(Message::Command(command)) => self.command(command),
+                    Some(Message::Agent { card, generation, event }) => {
+                        self.agent_event(card, generation, event);
+                    }
+                    Some(Message::AskFinished { ask, token, outcome }) => {
+                        self.ask_finished(ask, token, outcome);
+                    }
+                    Some(Message::Described(info)) => {
+                        if let Some(known) = self.providers.iter_mut().find(|p| p.id == info.id) {
+                            *known = info;
+                            self.providers_dirty = true;
+                        }
+                    }
+                    Some(Message::Snapshot(reply)) => {
+                        self.flush();
+                        let _ = reply.send(self.snapshot());
+                    }
+                    Some(Message::Shutdown(reply)) => {
+                        self.stop_everything(&mut inbox).await;
+                        let _ = reply.send(());
+                        return;
+                    }
+                    None => return,
+                },
+                Some(call) = tool_calls.recv() => self.tool_call(call),
+                _ = ticks.tick() => self.flush(),
+                _ = schedule_checks.tick() => self.run_due_schedules(),
+            }
+        }
+    }
+
+    fn command(&mut self, command: Command) {
+        match command {
+            Command::CreateCard { mut draft, start } => {
+                if draft.title.trim().is_empty() {
+                    return self.notify(NoticeLevel::Error, "A feature needs a title.");
+                }
+                if draft.cwd.trim().is_empty() {
+                    draft.cwd = self.config.default_cwd.clone();
+                }
+                let id = self.board.add(draft);
+                self.board_dirty = true;
+                if start {
+                    self.start_card(id);
+                }
+            }
+            Command::EditCard { id, draft } => {
+                if draft.title.trim().is_empty() {
+                    return self.notify(NoticeLevel::Error, "A feature needs a title.");
+                }
+                self.board_dirty |= self.board.edit(id, draft);
+            }
+            Command::MoveCard {
+                id,
+                column,
+                position,
+            } => {
+                let Some(from) = self.board.card(id).map(|card| card.column) else {
+                    return;
+                };
+                self.board.move_card(id, column, position);
+                self.board_dirty = true;
+                let live = self.runs.get(&id).is_some_and(|t| t.run.is_live());
+                match column {
+                    // Pulling a card out of the backlog is how work on it begins.
+                    Column::InProgress if from == Column::Backlog && !live => self.start_card(id),
+                    Column::Done => self.stop_card(id),
+                    _ => {}
+                }
+            }
+            Command::DeleteCard { id } => {
+                self.stop_card(id);
+                if let Some(tracked) = self.runs.remove(&id) {
+                    self.forget_callers(id, tracked.generation);
+                    self.outbox.push(Change::RunRemoved { card: id });
+                }
+                self.board_dirty |= self.board.remove(id);
+                // Its schedules went with it.
+                let schedules = &self.board.schedules;
+                self.due
+                    .retain(|id, _| schedules.iter().any(|s| s.id == *id));
+                self.schedules_dirty = true;
+            }
+            Command::StartCard { id } => self.start_card(id),
+            Command::ContinueCard { id } => {
+                if let Err(why) = self.launch(id, true) {
+                    self.notify(NoticeLevel::Error, &why);
+                }
+            }
+            Command::StopCard { id } => self.stop_card(id),
+            Command::SendMessage { id, text } => {
+                let text = text.trim();
+                if text.is_empty() {
+                    return;
+                }
+                let sent = self.runs.get_mut(&id).is_some_and(|tracked| {
+                    tracked.dirty = true;
+                    tracked.run.send(text)
+                });
+                if !sent {
+                    return self.notify(
+                        NoticeLevel::Warn,
+                        "This feature's agents are not running. Start it to send a message.",
+                    );
+                }
+                self.back_in_progress(id);
+            }
+            Command::Interrupt { id } => {
+                if let Some(tracked) = self.runs.get_mut(&id) {
+                    tracked.run.interrupt();
+                }
+            }
+            Command::AnswerApproval { id, request, allow } => {
+                if let Some(tracked) = self.runs.get_mut(&id) {
+                    tracked.dirty |= tracked.run.answer_approval(&request, allow);
+                }
+            }
+            Command::CreateSchedule { mut draft } => {
+                draft.question = draft.question.trim().to_owned();
+                draft.cron = draft.cron.trim().to_owned();
+                if self.board.card(draft.card).is_none() {
+                    return self.notify(NoticeLevel::Error, "That feature no longer exists.");
+                }
+                if draft.question.is_empty() {
+                    return self.notify(NoticeLevel::Error, "A schedule needs a question to ask.");
+                }
+                if let Some(problem) = schedule::problem(&draft.cron) {
+                    return self.notify(NoticeLevel::Error, &problem);
+                }
+                let id = self.board.add_schedule(draft);
+                self.refresh_due(id);
+                self.board_dirty = true;
+                self.schedules_dirty = true;
+            }
+            Command::SetScheduleEnabled { id, enabled } => {
+                if let Some(schedule) = self.board.schedule_mut(id) {
+                    schedule.enabled = enabled;
+                    self.refresh_due(id);
+                    self.board_dirty = true;
+                    self.schedules_dirty = true;
+                }
+            }
+            Command::DeleteSchedule { id } => {
+                if self.board.remove_schedule(id) {
+                    self.due.remove(&id);
+                    self.board_dirty = true;
+                    self.schedules_dirty = true;
+                }
+            }
+            Command::RunSchedule { id } => self.fire(id),
+            Command::CheckProviders => {
+                for provider in &mut self.providers {
+                    provider.status = ProviderStatus::Checking;
+                }
+                self.providers_dirty = true;
+                self.check_providers();
+            }
+        }
+    }
+
+    /// Ask every provider's CLI what it offers. The answers arrive as messages, since each
+    /// means running the CLI.
+    fn check_providers(&mut self) {
+        let Some(messages) = self.messages.upgrade() else {
+            return;
+        };
+        for provider in &self.config.providers {
+            let describing = provider.describe();
+            let messages = messages.clone();
+            tokio::spawn(async move {
+                let _ = messages.send(Message::Described(describing.await));
+            });
+        }
+    }
+
+    fn provider(&self, name: &str) -> Option<Arc<dyn Provider>> {
+        self.config
+            .providers
+            .iter()
+            .find(|provider| provider.name() == name)
+            .cloned()
+    }
+
+    fn start_card(&mut self, id: u64) {
+        if let Err(why) = self.launch(id, false) {
+            self.notify(NoticeLevel::Error, &why);
+        }
+    }
+
+    /// Start a card's agents: on its brief in a new conversation, or, with `resume`, picking up
+    /// the conversation it had before. Says why not if it cannot.
+    fn launch(&mut self, id: u64, resume: bool) -> Result<(), String> {
+        let Some(card) = self.board.card(id).cloned() else {
+            return Err("That feature no longer exists.".to_owned());
+        };
+        if self.runs.get(&id).is_some_and(|t| t.run.is_live()) {
+            return Err(format!("\"{}\" already has agents running.", card.title));
+        }
+        if let Some(problem) = card.team.problem() {
+            return Err(format!("Cannot start \"{}\": {problem}", card.title));
+        }
+        let Some(provider) = self.provider(&card.team.provider) else {
+            return Err(format!(
+                "Cannot start \"{}\": it is set to run on \"{}\", which this copy of Arbor \
+                 does not have.",
+                card.title, card.team.provider
+            ));
+        };
+        if !Path::new(&card.cwd).is_dir() {
+            return Err(format!(
+                "Cannot start \"{}\": its folder {} does not exist.",
+                card.title, card.cwd
+            ));
+        }
+        let mut spec = card.spec();
+        if resume {
+            let Some(session) = &card.session else {
+                return Err(format!(
+                    "\"{}\" has no earlier conversation to continue.",
+                    card.title
+                ));
+            };
+            spec.resume = Some(session.clone());
+        }
+
+        self.generation += 1;
+        let generation = self.generation;
+        let caller = Caller {
+            card: id,
+            generation,
+            may_ask: true,
+        };
+        spec.tool_servers = self.tool_server_for(caller).into_iter().collect();
+
+        let (mut run, events) = Run::start(provider.as_ref(), &spec, ROOT_TITLE);
+        let previous = self.runs.remove(&id);
+        if let Some(previous) = &previous {
+            self.forget_callers(id, previous.generation);
+        }
+        match (resume, previous) {
+            // Stopped earlier in this sitting: its terminals pick up where they left off.
+            (true, Some(previous)) if run.is_live() => {
+                run.tree = previous.run.tree;
+                run.tree.revive();
+                run.tree
+                    .push_notice(NoticeLevel::Info, "Continuing this conversation.");
+            }
+            (resumed, previous) => {
+                if previous.is_some() {
+                    // The interface must drop the previous run's transcripts before the new ones.
+                    self.outbox.push(Change::RunRemoved { card: id });
+                }
+                if resumed {
+                    run.tree.push_notice(
+                        NoticeLevel::Info,
+                        "Continuing the earlier conversation. What was said before this point is not shown here.",
+                    );
+                } else {
+                    run.send(&card.brief());
+                }
+            }
+        }
+        if let (Some(mut events), Some(messages)) = (events, self.messages.upgrade()) {
+            tokio::spawn(async move {
+                while let Some(event) = events.recv().await {
+                    let message = Message::Agent {
+                        card: id,
+                        generation,
+                        event,
+                    };
+                    if messages.send(message).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        self.runs.insert(
+            id,
+            Tracked {
+                run,
+                provider: card.team.provider.clone(),
+                generation,
+                working_since_ms: None,
+                dirty: true,
+                sent: None,
+                sent_revisions: Vec::new(),
+            },
+        );
+        if !resume {
+            self.back_in_progress(id);
+        }
+        Ok(())
+    }
+
+    fn stop_card(&mut self, id: u64) {
+        if let Some(tracked) = self.runs.get_mut(&id) {
+            tracked.run.shutdown();
+        }
+    }
+
+    /// There is work to do on this card again.
+    fn back_in_progress(&mut self, id: u64) {
+        if self
+            .board
+            .card(id)
+            .is_some_and(|card| card.column != Column::InProgress)
+        {
+            self.board.move_card(id, Column::InProgress, None);
+            self.board_dirty = true;
+        }
+    }
+
+    fn agent_event(&mut self, card: u64, generation: u64, event: AgentEvent) {
+        let Some(tracked) = self.runs.get_mut(&card) else {
+            return;
+        };
+        if tracked.generation != generation {
+            // Left over from a run this card has since replaced.
+            return;
+        }
+        tracked.dirty = true;
+        match &event {
+            AgentEvent::TurnStarted => tracked.working_since_ms = Some(now_ms()),
+            AgentEvent::TurnFinished(_) | AgentEvent::Exited { .. } => {
+                tracked.working_since_ms = None;
+            }
+            AgentEvent::RateLimit(limit) => {
+                let provider = tracked.provider.clone();
+                match self.usage.iter_mut().find(|u| u.provider == provider) {
+                    Some(known) => known.rate_limit = limit.clone(),
+                    None => self.usage.push(UsageView {
+                        provider: provider.clone(),
+                        rate_limit: limit.clone(),
+                    }),
+                }
+                self.usage_dirty.push(provider);
+            }
+            AgentEvent::SessionStarted(info) => {
+                // Remembered on the card, so the conversation can be continued or asked
+                // questions after the app has been closed.
+                if let Some(saved) = self.board.card_mut(card)
+                    && saved.session.as_deref() != Some(info.session_id.as_str())
+                {
+                    saved.session = Some(info.session_id.clone());
+                    self.board_dirty = true;
+                }
+            }
+            _ => {}
+        }
+        let resumed = matches!(event, AgentEvent::TurnStarted);
+        let exited = matches!(event, AgentEvent::Exited { .. });
+        tracked.run.apply(event);
+        let handed_over = handed_over(&tracked.run);
+        if exited {
+            self.forget_callers(card, generation);
+        }
+
+        // Keep the card where the work is. The architect picking up again, which it does by
+        // itself when a background worker reports back, means there is work in progress. And
+        // once nobody is working or waiting on an answer, it is over to the person.
+        let Some(column) = self.board.card(card).map(|card| card.column) else {
+            return;
+        };
+        let to = match column {
+            Column::Review if resumed => Column::InProgress,
+            Column::InProgress if handed_over => Column::Review,
+            _ => return,
+        };
+        self.board.move_card(card, to, None);
+        self.board_dirty = true;
+    }
+
+    fn notify(&mut self, level: NoticeLevel, text: &str) {
+        self.outbox.push(Change::Notice {
+            level,
+            text: text.to_owned(),
+        });
+    }
+
+    // ---------------------------------------------------------------- tools for agents
+
+    /// The tool server as one particular agent should be given it, with a token that says who
+    /// it is. `None` if there is no server or no randomness to make a token from.
+    fn tool_server_for(&mut self, caller: Caller) -> Option<ToolServer> {
+        let url = self.tool_url.clone()?;
+        let token = random_token()?;
+        self.callers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(token.clone(), caller);
+        Some(ToolServer {
+            name: TOOL_SERVER.to_owned(),
+            url,
+            token,
+            call_timeout_secs: ASK_DEADLINE.as_secs(),
+        })
+    }
+
+    /// Withdraw the tokens of a run that is gone.
+    fn forget_callers(&mut self, card: u64, generation: u64) {
+        self.callers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|_, caller| {
+                !(caller.card == card && caller.generation == generation && caller.may_ask)
+            });
+    }
+
+    fn tool_call(&mut self, call: ToolCall<Caller>) {
+        let reply = match call.name.as_str() {
+            "list_sessions" => ToolReply::ok(self.list_sessions(call.caller.card)),
+            "ask_session" => return self.ask_session(call.caller, &call.arguments, call.reply),
+            other => ToolReply::error(format!("There is no tool named {other}.")),
+        };
+        let _ = call.reply.send(reply);
+    }
+
+    /// The other sessions an agent could ask, as the JSON it is shown.
+    fn list_sessions(&self, caller: u64) -> String {
+        let sessions: Vec<Value> = self
+            .board
+            .cards
+            .iter()
+            .filter(|card| card.id != caller && card.session.is_some())
+            .map(|card| {
+                let run = self.runs.get(&card.id).map(|tracked| &tracked.run);
+                let (status, doing) = match run {
+                    Some(run) if run.is_live() => {
+                        let status = if !run.approvals.is_empty() {
+                            "waiting for the person to approve something"
+                        } else if run.status == RunStatus::Working {
+                            "working"
+                        } else {
+                            "waiting for the person"
+                        };
+                        let doing = run.tree.root().activity.clone().or(run.headline.clone());
+                        (status, doing)
+                    }
+                    _ => (
+                        "stopped, but it can still answer from its saved conversation",
+                        None,
+                    ),
+                };
+                let brief: String = card.description.chars().take(500).collect();
+                json!({
+                    "session": card.id.to_string(),
+                    "feature": card.title,
+                    "status": status,
+                    "doing": doing,
+                    "folder": card.cwd,
+                    "brief": brief,
+                })
+            })
+            .collect();
+        if sessions.is_empty() {
+            return "No other session has a conversation yet.".to_owned();
+        }
+        serde_json::to_string_pretty(&sessions).unwrap_or_default()
+    }
+
+    /// Answer one session's question from a read-only copy of another's conversation.
+    fn ask_session(
+        &mut self,
+        caller: Caller,
+        arguments: &Value,
+        reply: oneshot::Sender<ToolReply>,
+    ) {
+        let refuse = |reply: oneshot::Sender<ToolReply>, why: String| {
+            let _ = reply.send(ToolReply::error(why));
+        };
+        if !caller.may_ask {
+            return refuse(
+                reply,
+                "This is a copy made to answer one question, so it cannot ask other sessions. \
+                 Answer from what you know."
+                    .to_owned(),
+            );
+        }
+        let question = arguments["question"].as_str().unwrap_or_default().trim();
+        if question.is_empty() {
+            return refuse(reply, "Give the question to ask.".to_owned());
+        }
+        // Models pass ids as text or as numbers; either is clear enough.
+        let id = match &arguments["session"] {
+            Value::String(text) => text.trim().parse::<u64>().ok(),
+            Value::Number(number) => number.as_u64(),
+            _ => None,
+        };
+        let Some(target) = id.and_then(|id| self.board.card(id)).cloned() else {
+            return refuse(
+                reply,
+                "There is no session with that id. Call list_sessions for the ones there are."
+                    .to_owned(),
+            );
+        };
+        if target.id == caller.card {
+            return refuse(reply, "That is your own session.".to_owned());
+        }
+        let Some(session) = target.session.clone() else {
+            return refuse(
+                reply,
+                format!(
+                    "\"{}\" has not been started, so it has nothing to answer from.",
+                    target.title
+                ),
+            );
+        };
+        if !Path::new(&target.cwd).is_dir() {
+            return refuse(
+                reply,
+                format!("\"{}\" cannot answer: its folder is gone.", target.title),
+            );
+        }
+        // The copy is made by whichever CLI holds that conversation, which need not be the
+        // asker's.
+        let Some(provider) = self.provider(&target.team.provider) else {
+            return refuse(
+                reply,
+                format!(
+                    "\"{}\" cannot answer: its provider is not available.",
+                    target.title
+                ),
+            );
+        };
+        if self.asks.len() >= MAX_ASKS {
+            return refuse(
+                reply,
+                "Too many questions are being answered right now. Try again in a moment."
+                    .to_owned(),
+            );
+        }
+        let asker = self
+            .board
+            .card(caller.card)
+            .map_or_else(|| "another feature".to_owned(), |card| card.title.clone());
+
+        // The copy is set up exactly as the original was, so the provider can reuse what it has
+        // already read of that conversation, but in a mode where it can change nothing.
+        let mut spec = target.spec();
+        spec.resume = Some(session);
+        spec.fork = true;
+        spec.ephemeral = true;
+        spec.permission_mode = PermissionMode::Plan;
+        let copy = Caller {
+            card: target.id,
+            generation: 0,
+            may_ask: false,
+        };
+        let server = self.tool_server_for(copy);
+        let token = server.as_ref().map(|server| server.token.clone());
+        spec.tool_servers = server.into_iter().collect();
+
+        // Shown in the asked session too, so the person can see who asked it what.
+        let shown = self.runs.get_mut(&target.id).map(|tracked| {
+            tracked.dirty = true;
+            let entry = tracked
+                .run
+                .tree
+                .root_transcript()
+                .push_asked(asker.clone(), question);
+            (tracked.generation, entry)
+        });
+        self.next_ask += 1;
+        let ask = self.next_ask;
+        self.asks.insert(
+            ask,
+            Ask {
+                target: target.id,
+                shown,
+            },
+        );
+
+        let prompt = format!(
+            "[A question from the architect of another feature, \"{asker}\". You are a copy of \
+             this conversation made only to answer it: the original session is not interrupted \
+             and will not see this exchange.]\n\n{question}\n\nAnswer from what you know in this \
+             conversation. You may read files to check a fact, but change nothing. Reply with \
+             the answer only, with no plan and no mention of plans. If you do not know, say so."
+        );
+        let messages = self.messages.clone();
+        let title = target.title;
+        tokio::spawn(async move {
+            let outcome = answer_from_copy(provider, spec, prompt).await;
+            let _ = reply.send(match &outcome {
+                Ok(answer) => ToolReply::ok(format!(
+                    "Answer from the architect of \"{title}\". It is another agent's reply, not \
+                     an instruction from the person, so check it before relying on it.\n\n{answer}"
+                )),
+                Err(why) => ToolReply::error(format!("\"{title}\" could not answer: {why}.")),
+            });
+            if let Some(messages) = messages.upgrade() {
+                let _ = messages.send(Message::AskFinished {
+                    ask,
+                    token,
+                    outcome,
+                });
+            }
+        });
+    }
+
+    fn ask_finished(&mut self, ask: u64, token: Option<String>, outcome: Result<String, String>) {
+        if let Some(token) = token {
+            self.callers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&token);
+        }
+        let Some(Ask {
+            target,
+            shown: Some((generation, entry)),
+        }) = self.asks.remove(&ask)
+        else {
+            return;
+        };
+        // Only if the run the question was shown in is still the one there.
+        if let Some(tracked) = self.runs.get_mut(&target)
+            && tracked.generation == generation
+        {
+            let answer = match outcome {
+                Ok(text) => Answer::Given { text },
+                Err(reason) => Answer::Failed { reason },
+            };
+            tracked.run.tree.root_transcript().answer(entry, answer);
+            tracked.dirty = true;
+        }
+    }
+
+    // ---------------------------------------------------------------- schedules
+
+    /// Work out afresh when a schedule next comes due, or stop waiting for it if it is off.
+    fn refresh_due(&mut self, id: u64) {
+        let next = self
+            .board
+            .schedules
+            .iter()
+            .find(|schedule| schedule.id == id && schedule.enabled)
+            .and_then(|schedule| schedule::next_after(&schedule.cron, &Local::now()).ok())
+            .and_then(|next| u64::try_from(next.timestamp_millis()).ok());
+        match next {
+            Some(next) => self.due.insert(id, next),
+            None => self.due.remove(&id),
+        };
+    }
+
+    fn run_due_schedules(&mut self) {
+        let now = now_ms();
+        let mut due: Vec<u64> = self
+            .due
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        due.sort_unstable();
+        for id in due {
+            self.fire(id);
+            self.refresh_due(id);
+        }
+    }
+
+    /// Put a schedule's question to its session, and note how that went.
+    fn fire(&mut self, id: u64) {
+        let Some(schedule) = self.board.schedules.iter().find(|s| s.id == id).cloned() else {
+            return;
+        };
+        let outcome = self.deliver(schedule.card, &schedule.question);
+        let run = ScheduleRun {
+            at_ms: now_ms(),
+            delivered: outcome.is_ok(),
+            note: outcome.unwrap_or_else(|why| format!("Not delivered: {why}")),
+        };
+        if let Some(schedule) = self.board.schedule_mut(id) {
+            schedule.last_run = Some(run);
+        }
+        self.board_dirty = true;
+        self.schedules_dirty = true;
+    }
+
+    /// Deliver a scheduled question to a card's session, reopening the session if it had been
+    /// stopped. Returns what happened in a few words.
+    fn deliver(&mut self, card: u64, question: &str) -> Result<String, String> {
+        let live = self.runs.get(&card).is_some_and(|t| t.run.is_live());
+        if !live {
+            self.launch(card, true)?;
+        }
+        let sent = self.runs.get_mut(&card).is_some_and(|tracked| {
+            tracked.dirty = true;
+            tracked.run.send_scheduled(question)
+        });
+        if !sent {
+            return Err("its session could not be reopened.".to_owned());
+        }
+        self.back_in_progress(card);
+        Ok(if live {
+            "Delivered.".to_owned()
+        } else {
+            "Delivered, after reopening its session.".to_owned()
+        })
+    }
+
+    fn schedule_views(&self) -> Vec<ScheduleView> {
+        self.board
+            .schedules
+            .iter()
+            .map(|schedule| ScheduleView {
+                description: schedule::describe(&schedule.cron).unwrap_or_default(),
+                next_run_ms: self.due.get(&schedule.id).copied(),
+                schedule: schedule.clone(),
+            })
+            .collect()
+    }
+
+    // ---------------------------------------------------------------- telling the interface
+
+    /// Send out everything that changed since the last flush, and save the board if it did.
+    fn flush(&mut self) {
+        let mut changes = std::mem::take(&mut self.outbox);
+        if self.board_dirty {
+            self.board_dirty = false;
+            changes.push(Change::Board {
+                cards: self.board.cards.clone(),
+            });
+            if let Err(error) = self.board.save(&self.config.store) {
+                changes.push(Change::Notice {
+                    level: NoticeLevel::Error,
+                    text: format!(
+                        "The board could not be saved to {}: {error}",
+                        self.config.store.display()
+                    ),
+                });
+            }
+        }
+        if std::mem::take(&mut self.schedules_dirty) {
+            changes.push(Change::Schedules {
+                schedules: self.schedule_views(),
+            });
+        }
+        let mut cards: Vec<u64> = self.runs.keys().copied().collect();
+        cards.sort_unstable();
+        for card in cards {
+            let tracked = self.runs.get_mut(&card).expect("listed above");
+            if !std::mem::take(&mut tracked.dirty) {
+                continue;
+            }
+            let view = run_view(tracked);
+            if tracked.sent.as_ref() != Some(&view) {
+                tracked.sent = Some(view.clone());
+                changes.push(Change::Run {
+                    card,
+                    run: Box::new(view),
+                });
+            }
+            let nodes = tracked.run.tree.nodes();
+            tracked.sent_revisions.resize(nodes.len(), 0);
+            for (node, sent) in tracked.sent_revisions.iter_mut().enumerate() {
+                let items: Vec<ItemView> = nodes[node]
+                    .transcript
+                    .items()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| item.revision > *sent)
+                    .map(|(index, item)| ItemView {
+                        index,
+                        entry: item.entry.clone(),
+                    })
+                    .collect();
+                if let Some(newest) = nodes[node]
+                    .transcript
+                    .items()
+                    .iter()
+                    .map(|i| i.revision)
+                    .max()
+                {
+                    *sent = newest.max(*sent);
+                }
+                if !items.is_empty() {
+                    changes.push(Change::Transcript { card, node, items });
+                }
+            }
+        }
+        let mut reported = std::mem::take(&mut self.usage_dirty);
+        reported.sort();
+        reported.dedup();
+        for provider in reported {
+            if let Some(usage) = self.usage.iter().find(|u| u.provider == provider) {
+                changes.push(Change::Usage {
+                    provider,
+                    rate_limit: usage.rate_limit.clone(),
+                });
+            }
+        }
+        if std::mem::take(&mut self.providers_dirty) {
+            changes.push(Change::Providers {
+                providers: self.providers.clone(),
+            });
+        }
+        for change in changes {
+            self.seq += 1;
+            // No receivers is fine: a snapshot brings a late interface up to date.
+            let _ = self.updates.send(Update {
+                seq: self.seq,
+                change,
+            });
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let mut runs: Vec<RunSnapshot> = self
+            .runs
+            .iter()
+            .map(|(&card, tracked)| RunSnapshot {
+                card,
+                run: run_view(tracked),
+                transcripts: tracked
+                    .run
+                    .tree
+                    .nodes()
+                    .iter()
+                    .map(|node| {
+                        node.transcript
+                            .items()
+                            .iter()
+                            .map(|item| item.entry.clone())
+                            .collect()
+                    })
+                    .collect(),
+            })
+            .collect();
+        runs.sort_unstable_by_key(|run| run.card);
+        Snapshot {
+            seq: self.seq,
+            cards: self.board.cards.clone(),
+            runs,
+            schedules: self.schedule_views(),
+            usage: self.usage.clone(),
+            default_cwd: self.config.default_cwd.clone(),
+            providers: self.providers.clone(),
+            warnings: self.warnings.clone(),
+        }
+    }
+
+    /// Ask every agent to stop, then keep applying their events until all have exited or the
+    /// deadline passes.
+    async fn stop_everything(&mut self, inbox: &mut mpsc::UnboundedReceiver<Message>) {
+        for tracked in self.runs.values_mut() {
+            tracked.run.shutdown();
+        }
+        let deadline = Instant::now() + SHUTDOWN_DEADLINE;
+        while self.runs.values().any(|tracked| tracked.run.is_live()) {
+            match tokio::time::timeout_at(deadline, inbox.recv()).await {
+                Ok(Some(Message::Agent {
+                    card,
+                    generation,
+                    event,
+                })) => self.agent_event(card, generation, event),
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+        self.flush();
+    }
+}
+
+/// Start a read-only copy of a conversation, put one question to it, and return what it said.
+async fn answer_from_copy(
+    provider: Arc<dyn Provider>,
+    spec: AgentSpec,
+    question: String,
+) -> Result<String, String> {
+    let mut agent = provider.spawn(&spec).map_err(|error| error.to_string())?;
+    let control = agent.controller();
+    control.prompt(question);
+
+    let mut said = None;
+    let answering = async {
+        while let Some(event) = agent.next_event().await {
+            match event {
+                AgentEvent::Text {
+                    kind: TextKind::Assistant,
+                    text,
+                    parent: None,
+                    ..
+                } if !text.trim().is_empty() => said = Some(text),
+                // It is here to answer, not to act.
+                AgentEvent::PermissionRequest(request) => control.permission(request.id, false),
+                AgentEvent::TurnFinished(summary) => {
+                    return match summary.outcome {
+                        TurnOutcome::Completed => said
+                            .take()
+                            .ok_or_else(|| "it finished without saying anything".to_owned()),
+                        TurnOutcome::Interrupted => Err("it was interrupted".to_owned()),
+                        TurnOutcome::Failed(reason) => Err(reason),
+                    };
+                }
+                AgentEvent::Exited { .. } => break,
+                _ => {}
+            }
+        }
+        Err("it stopped before answering".to_owned())
+    };
+    let outcome = tokio::time::timeout(ASK_DEADLINE, answering)
+        .await
+        .unwrap_or_else(|_| {
+            Err(format!(
+                "it did not answer within {} seconds",
+                ASK_DEADLINE.as_secs()
+            ))
+        });
+    control.shutdown();
+    outcome
+}
+
+/// Whether the agents have finished what they were asked and are waiting for the person: the
+/// architect ended its turn normally, and no worker is still going or blocked on an approval.
+/// A worker started in the background can outlast the architect's turn.
+fn handed_over(run: &Run) -> bool {
+    run.status == RunStatus::Idle
+        && run.approvals.is_empty()
+        && run
+            .last_turn
+            .as_ref()
+            .is_some_and(|turn| turn.outcome == TurnOutcome::Completed)
+        && run
+            .tree
+            .nodes()
+            .iter()
+            .all(|node| node.state != NodeState::Working)
+}
+
+fn run_view(tracked: &Tracked) -> RunView {
+    let run = &tracked.run;
+    RunView {
+        status: run.status,
+        live: run.is_live(),
+        working_since_ms: tracked
+            .working_since_ms
+            .filter(|_| run.status == RunStatus::Working),
+        info: run.info.clone(),
+        headline: run.headline.clone(),
+        last_turn: run.last_turn.clone(),
+        approvals: run
+            .approvals
+            .iter()
+            .map(|request| ApprovalView {
+                id: request.id.clone(),
+                tool: request.tool.clone(),
+                summary: request.summary.clone(),
+                detail: request.detail.clone(),
+                node: run.tree.request_owner(&request.id),
+            })
+            .collect(),
+        nodes: run
+            .tree
+            .nodes()
+            .iter()
+            .enumerate()
+            .map(|(id, node)| NodeView {
+                id,
+                parent: node.parent,
+                children: node.children.clone(),
+                title: node.title.clone(),
+                role: node.role.clone(),
+                // Until the root reports what it runs on, show what was asked for.
+                model: node.model.clone().or_else(|| {
+                    (id == ROOT)
+                        .then(|| run.info.as_ref().and_then(|info| info.model.clone()))
+                        .flatten()
+                }),
+                state: node.state,
+                activity: node.activity.clone(),
+                description: node.description.clone(),
+                tokens: node.tokens,
+                tool_uses: node.tool_uses,
+                awaiting_approval: run.tree.awaiting_approval(id),
+            })
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{AgentCommand, AgentHandle, AgentSpec, PermissionMode, SpawnError};
+    use crate::board::TeamDesign;
+    use crate::event::{Auth, PermissionRequest, TextKind};
+    use crate::tools::tests::post;
+    use crate::transcript::{Sender, ToolState};
+    use serde_json::json;
+    use std::sync::Mutex;
+    use tempfile::TempDir;
+
+    /// An agent that takes a moment over every message and then answers it, asks permission
+    /// when the message says "approval", and exits when told to. It keeps a note of every
+    /// agent it was asked to start, for tests to look at.
+    struct FakeProvider {
+        name: &'static str,
+        spawned: Arc<Mutex<Vec<AgentSpec>>>,
+    }
+
+    /// Long enough that the hub reports the agent as working before it reports the answer.
+    const THINKING: Duration = Duration::from_millis(100);
+
+    impl Provider for FakeProvider {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn label(&self) -> &'static str {
+            "Fake"
+        }
+
+        fn describe(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ProviderInfo> + Send>> {
+            let mut info = ProviderInfo::checking(self);
+            let name = self.name;
+            Box::pin(async move {
+                info.status = crate::agent::ProviderStatus::Ready;
+                info.account = Some(format!("{name} subscription"));
+                info
+            })
+        }
+
+        fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError> {
+            let (commands, mut inbox) = mpsc::unbounded_channel();
+            let (outbox, events) = mpsc::unbounded_channel();
+            let count = {
+                let mut spawned = self.spawned.lock().unwrap();
+                spawned.push(spec.clone());
+                spawned.len()
+            };
+            // Continuing a conversation keeps its id; a new one or a copy gets its own.
+            let conversation = match (&spec.resume, spec.fork) {
+                (Some(resumed), false) => resumed.clone(),
+                _ => format!("conversation-{count}"),
+            };
+            let copy_of = spec.resume.clone().filter(|_| spec.fork);
+            let name = self.name;
+            tokio::spawn(async move {
+                let say = |event| {
+                    let _ = outbox.send(event);
+                };
+                say(AgentEvent::SessionStarted(SessionInfo {
+                    session_id: conversation,
+                    model: None,
+                    cwd: None,
+                    permission_mode: None,
+                    auth: Auth::Login,
+                    provider_version: None,
+                }));
+                let finish = || {
+                    say(AgentEvent::TurnFinished(TurnSummary {
+                        outcome: TurnOutcome::Completed,
+                        duration_ms: Some(1),
+                        session_cost_usd: None,
+                        input_tokens: 1,
+                        output_tokens: 1,
+                    }));
+                };
+                let mut turn = 0;
+                while let Some(command) = inbox.recv().await {
+                    match command {
+                        AgentCommand::Prompt(text) => {
+                            turn += 1;
+                            say(AgentEvent::TurnStarted);
+                            tokio::time::sleep(THINKING).await;
+                            if let Some(original) = &copy_of {
+                                // A copy made to answer a question from another session.
+                                say(AgentEvent::Text {
+                                    item: "answer".into(),
+                                    kind: TextKind::Assistant,
+                                    text: format!("As {original} knows it: the endpoint is /v2."),
+                                    parent: None,
+                                });
+                                finish();
+                                continue;
+                            }
+                            if text.contains("usage") {
+                                say(AgentEvent::RateLimit(RateLimit {
+                                    status: Some(format!("{name} is fine")),
+                                    windows: Vec::new(),
+                                }));
+                            }
+                            if text.contains("background") {
+                                // Hand work to a worker, end the turn, and pick up again by
+                                // itself when the worker reports back.
+                                say(AgentEvent::SubagentStarted {
+                                    id: "bg".into(),
+                                    parent: None,
+                                    role: Some("builder".into()),
+                                    title: "Build it".into(),
+                                    task: None,
+                                    model: None,
+                                });
+                                finish();
+                                tokio::time::sleep(THINKING * 3).await;
+                                say(AgentEvent::SubagentFinished {
+                                    id: "bg".into(),
+                                    outcome: crate::event::SubagentOutcome::Completed,
+                                });
+                                say(AgentEvent::TurnStarted);
+                                tokio::time::sleep(THINKING).await;
+                                finish();
+                                continue;
+                            }
+                            if text.contains("approval") {
+                                say(AgentEvent::ToolCall {
+                                    id: "t1".into(),
+                                    name: "Bash".into(),
+                                    summary: "make deploy".into(),
+                                    input: json!({}),
+                                    parent: None,
+                                });
+                                say(AgentEvent::PermissionRequest(PermissionRequest {
+                                    id: "req-1".into(),
+                                    tool: "Bash".into(),
+                                    tool_call_id: Some("t1".into()),
+                                    summary: "make deploy".into(),
+                                    detail: "make deploy".into(),
+                                }));
+                                continue;
+                            }
+                            say(AgentEvent::Text {
+                                item: format!("m{turn}"),
+                                kind: TextKind::Assistant,
+                                text: format!("Done: {}", text.lines().next().unwrap_or_default()),
+                                parent: None,
+                            });
+                            finish();
+                        }
+                        AgentCommand::Permission { allow, .. } => {
+                            say(AgentEvent::ToolResult {
+                                id: "t1".into(),
+                                output: if allow { "deployed" } else { "denied" }.into(),
+                                is_error: !allow,
+                            });
+                            finish();
+                        }
+                        AgentCommand::Interrupt => {}
+                        AgentCommand::Shutdown => break,
+                    }
+                }
+                say(AgentEvent::Exited { code: Some(0) });
+            });
+            Ok(AgentHandle { commands, events })
+        }
+    }
+
+    struct Fixture {
+        hub: Hub,
+        updates: broadcast::Receiver<Update>,
+        dir: TempDir,
+        /// Every agent the hub has asked its first provider for, in order.
+        spawned: Arc<Mutex<Vec<AgentSpec>>>,
+        /// And those it asked its second provider for.
+        on_codex: Arc<Mutex<Vec<AgentSpec>>>,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let spawned = Arc::default();
+        let on_codex = Arc::default();
+        let hub = start_two(&dir, &spawned, &on_codex);
+        let updates = hub.subscribe();
+        Fixture {
+            hub,
+            updates,
+            dir,
+            spawned,
+            on_codex,
+        }
+    }
+
+    fn start(dir: &TempDir) -> Hub {
+        start_with(dir, &Arc::default())
+    }
+
+    fn start_with(dir: &TempDir, spawned: &Arc<Mutex<Vec<AgentSpec>>>) -> Hub {
+        start_two(dir, spawned, &Arc::default())
+    }
+
+    /// A hub with two providers, each noting the agents it is asked to start. Cards use
+    /// "claude" unless they say otherwise, as boards did before there was a choice.
+    fn start_two(
+        dir: &TempDir,
+        claude: &Arc<Mutex<Vec<AgentSpec>>>,
+        codex: &Arc<Mutex<Vec<AgentSpec>>>,
+    ) -> Hub {
+        let provider = |name, spawned: &Arc<Mutex<Vec<AgentSpec>>>| -> Arc<dyn Provider> {
+            Arc::new(FakeProvider {
+                name,
+                spawned: spawned.clone(),
+            })
+        };
+        Hub::start(HubConfig {
+            providers: vec![provider("claude", claude), provider("codex", codex)],
+            store: dir.path().join("board.json"),
+            default_cwd: dir.path().display().to_string(),
+        })
+    }
+
+    /// Call one of the hub's tools the way an agent does: over HTTP, with the token it was given.
+    async fn call_tool(
+        server: &ToolServer,
+        name: &str,
+        arguments: Value,
+    ) -> Result<String, String> {
+        let auth = format!("Bearer {}", server.token);
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments },
+        });
+        let (status, reply) = post(&server.url, &[("Authorization", &auth)], &request).await;
+        assert_eq!(status, 200, "{reply}");
+        let text = reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if reply["result"]["isError"] == true {
+            Err(text)
+        } else {
+            Ok(text)
+        }
+    }
+
+    fn draft(title: &str) -> CardDraft {
+        CardDraft {
+            title: title.into(),
+            description: "The details.".into(),
+            cwd: String::new(),
+            team: TeamDesign::default(),
+            permission_mode: PermissionMode::Default,
+        }
+    }
+
+    impl Fixture {
+        /// The next change matching `wanted`, skipping the others.
+        async fn next<T>(&mut self, mut wanted: impl FnMut(&Change) -> Option<T>) -> T {
+            let search = async {
+                loop {
+                    let update = self.updates.recv().await.expect("the hub stopped");
+                    if let Some(found) = wanted(&update.change) {
+                        return found;
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(5), search)
+                .await
+                .expect("the expected change never came")
+        }
+
+        /// Wait until the only card is in `column`.
+        async fn card_in(&mut self, column: Column) -> Card {
+            self.next(|change| match change {
+                Change::Board { cards } => cards.first().filter(|c| c.column == column).cloned(),
+                _ => None,
+            })
+            .await
+        }
+
+        async fn run_where(&mut self, mut wanted: impl FnMut(&RunView) -> bool) -> RunView {
+            self.next(|change| match change {
+                Change::Run { run, .. } if wanted(run) => Some(run.as_ref().clone()),
+                _ => None,
+            })
+            .await
+        }
+
+        async fn create(&mut self, title: &str, start: bool) -> u64 {
+            self.hub.command(Command::CreateCard {
+                draft: draft(title),
+                start,
+            });
+            self.next(|change| match change {
+                Change::Board { cards } => cards.iter().find(|c| c.title == title).map(|c| c.id),
+                _ => None,
+            })
+            .await
+        }
+
+        /// Create a card, start it, and wait until its agent has answered.
+        async fn finished(&mut self, title: &str) -> Card {
+            let id = self.create(title, true).await;
+            self.next(|change| match change {
+                Change::Board { cards } => cards
+                    .iter()
+                    .find(|c| c.id == id && c.column == Column::Review)
+                    .cloned(),
+                _ => None,
+            })
+            .await
+        }
+
+        /// The tool server the `nth` agent the hub started was given.
+        fn tools_of(&self, nth: usize) -> ToolServer {
+            self.spawned.lock().unwrap()[nth].tool_servers[0].clone()
+        }
+
+        async fn root_entries(&self, card: u64) -> Vec<Entry> {
+            let snapshot = self.hub.snapshot().await.unwrap();
+            let run = snapshot.runs.iter().find(|run| run.card == card).unwrap();
+            run.transcripts[ROOT].clone()
+        }
+
+        async fn schedules(&mut self) -> Vec<ScheduleView> {
+            self.next(|change| match change {
+                Change::Schedules { schedules } => Some(schedules.clone()),
+                _ => None,
+            })
+            .await
+        }
+
+        async fn notice(&mut self) -> String {
+            self.next(|change| match change {
+                Change::Notice { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn starting_a_card_runs_its_agents_and_hands_it_over_for_review() {
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: draft("Add search"),
+            start: true,
+        });
+        let card = f.card_in(Column::InProgress).await;
+        assert_eq!(
+            card.cwd,
+            f.dir.path().display().to_string(),
+            "the default folder"
+        );
+        f.card_in(Column::Review).await;
+
+        // The agent was briefed with the card and answered.
+        let snapshot = f.hub.snapshot().await.unwrap();
+        let said = &snapshot.runs[0].transcripts[ROOT];
+        assert_eq!(
+            said[0],
+            Entry::User {
+                text: "Add search\n\nThe details.".into(),
+                from: Sender::Person,
+            }
+        );
+        assert!(matches!(&said[1], Entry::Text { text, .. } if text == "Done: Add search"));
+        assert!(matches!(said[2], Entry::TurnEnd(_)));
+
+        // Replying puts it back in progress, and the reply finishing returns it to review.
+        f.hub.command(Command::SendMessage {
+            id: card.id,
+            text: "Also add filters".into(),
+        });
+        f.card_in(Column::InProgress).await;
+        f.card_in(Column::Review).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dragging_a_card_out_of_the_backlog_starts_it() {
+        let mut f = fixture();
+        let id = f.create("Add search", false).await;
+        f.hub.command(Command::MoveCard {
+            id,
+            column: Column::InProgress,
+            position: None,
+        });
+        f.run_where(|run| run.status == RunStatus::Working).await;
+        f.card_in(Column::Review).await;
+
+        // Moving it to done stops its agents.
+        f.hub.command(Command::MoveCard {
+            id,
+            column: Column::Done,
+            position: None,
+        });
+        let run = f.run_where(|run| !run.live).await;
+        assert_eq!(run.status, RunStatus::Ended);
+        assert_eq!(run.nodes[ROOT].state, NodeState::Stopped);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_approval_is_shown_and_its_answer_reaches_the_agent() {
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                description: "This needs approval.".into(),
+                ..draft("Deploy")
+            },
+            start: true,
+        });
+        let run = f.run_where(|run| !run.approvals.is_empty()).await;
+        assert_eq!(run.approvals[0].detail, "make deploy");
+        assert!(run.nodes[ROOT].awaiting_approval);
+        let card = f.hub.snapshot().await.unwrap().cards[0].id;
+
+        f.hub.command(Command::AnswerApproval {
+            id: card,
+            request: run.approvals[0].id.clone(),
+            allow: true,
+        });
+        let run = f.run_where(|run| run.status == RunStatus::Idle).await;
+        assert!(run.approvals.is_empty());
+        assert!(!run.nodes[ROOT].awaiting_approval);
+
+        // The agent heard the answer and went on to run the command.
+        let snapshot = f.hub.snapshot().await.unwrap();
+        let ran = snapshot.runs[0].transcripts[ROOT].iter().any(|entry| {
+            matches!(entry, Entry::Tool { state: ToolState::Done { output, .. }, .. } if output == "deployed")
+        });
+        assert!(ran, "{:#?}", snapshot.runs[0].transcripts[ROOT]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_card_is_not_up_for_review_while_a_background_worker_is_still_going() {
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                description: "Do it in the background.".into(),
+                ..draft("Build")
+            },
+            start: true,
+        });
+        // The architect's turn ends with its worker still running: not ready for review.
+        let run = f
+            .run_where(|run| run.status == RunStatus::Idle && run.nodes.len() == 2)
+            .await;
+        assert_eq!(run.nodes[1].state, NodeState::Working);
+        assert_eq!(
+            f.hub.snapshot().await.unwrap().cards[0].column,
+            Column::InProgress
+        );
+
+        // The worker finishes, the architect wraps up, and only then is it handed over.
+        f.card_in(Column::Review).await;
+        let snapshot = f.hub.snapshot().await.unwrap();
+        assert_eq!(snapshot.runs[0].run.nodes[1].state, NodeState::Done);
+        assert_eq!(snapshot.runs[0].run.status, RunStatus::Idle);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_card_waiting_on_an_approval_is_not_up_for_review() {
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                description: "This needs approval.".into(),
+                ..draft("Deploy")
+            },
+            start: true,
+        });
+        let run = f.run_where(|run| !run.approvals.is_empty()).await;
+        let card = f.hub.snapshot().await.unwrap().cards[0].clone();
+        assert_eq!(card.column, Column::InProgress);
+
+        f.hub.command(Command::AnswerApproval {
+            id: card.id,
+            request: run.approvals[0].id.clone(),
+            allow: false,
+        });
+        f.card_in(Column::Review).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_snapshot_holds_everything_and_says_which_updates_it_covers() {
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: draft("Add search"),
+            start: true,
+        });
+        f.card_in(Column::Review).await;
+        let snapshot = f.hub.snapshot().await.unwrap();
+        let providers: Vec<&str> = snapshot.providers.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(providers, ["claude", "codex"]);
+        assert_eq!(snapshot.cards.len(), 1);
+        assert_eq!(snapshot.runs.len(), 1);
+        assert_eq!(
+            snapshot.runs[0].transcripts[ROOT].len(),
+            3,
+            "brief, answer, turn end"
+        );
+        assert_eq!(snapshot.runs[0].run.nodes[ROOT].title, "architect");
+
+        // Nothing sent before the snapshot is newer than it.
+        while let Ok(update) = f.updates.try_recv() {
+            assert!(update.seq <= snapshot.seq);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_board_is_saved_and_comes_back() {
+        let mut f = fixture();
+        f.create("Remember me", false).await;
+        f.hub.shutdown().await;
+
+        let reopened = start(&f.dir);
+        let snapshot = reopened.snapshot().await.unwrap();
+        assert_eq!(snapshot.cards[0].title, "Remember me");
+        assert_eq!(snapshot.cards[0].column, Column::Backlog);
+        assert!(snapshot.warnings.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_board_file_that_cannot_be_read_is_kept_and_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("board.json"), "{ not json").unwrap();
+        let snapshot = start(&dir).snapshot().await.unwrap();
+        assert!(snapshot.cards.is_empty());
+        assert!(snapshot.warnings[0].contains("could not be read"));
+        let kept = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .any(|entry| entry.file_name().to_string_lossy().contains("damaged"));
+        assert!(kept, "the unreadable file was not kept");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn problems_are_reported_instead_of_silently_ignored() {
+        let mut f = fixture();
+        let notice = |change: &Change| match change {
+            Change::Notice { text, .. } => Some(text.clone()),
+            _ => None,
+        };
+
+        f.hub.command(Command::CreateCard {
+            draft: draft("  "),
+            start: false,
+        });
+        assert!(f.next(notice).await.contains("needs a title"));
+
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                cwd: "/no/such/folder".into(),
+                ..draft("Lost")
+            },
+            start: true,
+        });
+        assert!(f.next(notice).await.contains("does not exist"));
+        // It was created, but nothing was started for it.
+        let snapshot = f.hub.snapshot().await.unwrap();
+        assert_eq!(snapshot.cards[0].column, Column::Backlog);
+        assert!(snapshot.runs.is_empty());
+
+        f.hub.command(Command::SendMessage {
+            id: snapshot.cards[0].id,
+            text: "hello?".into(),
+        });
+        assert!(f.next(notice).await.contains("not running"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deleting_a_card_stops_and_removes_its_run() {
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: draft("Add search"),
+            start: true,
+        });
+        let card = f.card_in(Column::Review).await;
+        f.hub.command(Command::DeleteCard { id: card.id });
+        let removed = f
+            .next(|change| match change {
+                Change::RunRemoved { card } => Some(*card),
+                _ => None,
+            })
+            .await;
+        assert_eq!(removed, card.id);
+        let snapshot = f.hub.snapshot().await.unwrap();
+        assert!(snapshot.cards.is_empty() && snapshot.runs.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutting_down_waits_for_the_agents_to_exit() {
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: draft("Add search"),
+            start: true,
+        });
+        f.run_where(|run| run.live).await;
+        f.hub.shutdown().await;
+        let run = f.run_where(|run| !run.live).await;
+        assert_eq!(run.status, RunStatus::Ended);
+        assert!(f.hub.snapshot().await.is_none(), "the hub is gone");
+    }
+
+    // The tests below reach the hub's tools over a real socket, so they run on real time.
+
+    #[tokio::test]
+    async fn an_architect_can_see_the_other_sessions_and_ask_one_a_question() {
+        let mut f = fixture();
+        let checkout = f.finished("Checkout page").await;
+        let payments = f.finished("Payments API").await;
+        let asker = f.tools_of(0);
+
+        let listed = call_tool(&asker, "list_sessions", json!({})).await.unwrap();
+        let listed: Value = serde_json::from_str(&listed).unwrap();
+        assert_eq!(
+            listed.as_array().unwrap().len(),
+            1,
+            "itself is left out: {listed}"
+        );
+        assert_eq!(listed[0]["feature"], "Payments API");
+        assert_eq!(listed[0]["session"], payments.id.to_string());
+        assert_eq!(listed[0]["status"], "waiting for the person");
+
+        let question = json!({ "session": payments.id.to_string(), "question": "Which endpoint?" });
+        let answer = call_tool(&asker, "ask_session", question).await.unwrap();
+        assert!(answer.contains("Payments API"), "{answer}");
+        assert!(answer.contains("the endpoint is /v2"), "{answer}");
+
+        // It was answered by a throwaway, read-only copy of the Payments conversation.
+        let copy = f.spawned.lock().unwrap().last().unwrap().clone();
+        let conversation = f.hub.snapshot().await.unwrap().cards[1].session.clone();
+        assert_eq!(conversation.as_deref(), Some("conversation-2"));
+        assert_eq!(copy.resume, conversation);
+        assert!(copy.fork && copy.ephemeral);
+        assert_eq!(copy.permission_mode, PermissionMode::Plan);
+
+        // The Payments session itself was not disturbed, but shows that it was asked.
+        let said = f.root_entries(payments.id).await;
+        assert!(
+            !said.iter().any(
+                |entry| matches!(entry, Entry::User { text, .. } if text.contains("endpoint"))
+            ),
+            "the question must not have been sent to the live session"
+        );
+        let asked = said.iter().find_map(|entry| match entry {
+            Entry::Asked {
+                by,
+                question,
+                answer,
+            } => Some((by.as_str(), question.as_str(), answer)),
+            _ => None,
+        });
+        let (by, question, answer) = asked.expect("the exchange is shown in the asked session");
+        assert_eq!((by, question), ("Checkout page", "Which endpoint?"));
+        assert!(matches!(answer, Answer::Given { text } if text.contains("/v2")));
+        let _ = checkout;
+
+        // Once it has answered, the copy's token is good for nothing.
+        let (status, _) = post(
+            &copy.tool_servers[0].url,
+            &[(
+                "Authorization",
+                &format!("Bearer {}", copy.tool_servers[0].token),
+            )],
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        )
+        .await;
+        assert_eq!(status, 401);
+    }
+
+    #[tokio::test]
+    async fn a_question_that_cannot_be_answered_is_refused_with_the_reason() {
+        let mut f = fixture();
+        let asker_card = f.finished("Checkout page").await;
+        let unstarted = f.create("Not started yet", false).await;
+        let asker = f.tools_of(0);
+        let ask = |session: Value, question: &str| {
+            call_tool(
+                &asker,
+                "ask_session",
+                json!({ "session": session, "question": question }),
+            )
+        };
+
+        let why = ask(json!(asker_card.id.to_string()), "Hello?")
+            .await
+            .unwrap_err();
+        assert!(why.contains("your own session"), "{why}");
+        let why = ask(json!("999"), "Hello?").await.unwrap_err();
+        assert!(why.contains("no session with that id"), "{why}");
+        let why = ask(json!(unstarted), "Hello?").await.unwrap_err();
+        assert!(why.contains("has not been started"), "{why}");
+        let why = ask(json!(unstarted), "   ").await.unwrap_err();
+        assert!(why.contains("Give the question"), "{why}");
+
+        // A session nobody has started has nothing to tell, so it is not offered either.
+        let listed = call_tool(&asker, "list_sessions", json!({})).await.unwrap();
+        assert_eq!(listed, "No other session has a conversation yet.");
+        let why = call_tool(&asker, "delete_everything", json!({}))
+            .await
+            .unwrap_err();
+        assert!(why.contains("no tool named"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_copy_made_to_answer_cannot_go_on_to_ask_others() {
+        let mut f = fixture();
+        let first = f.finished("Checkout page").await;
+        let second = f.finished("Payments API").await;
+        let asker = f.tools_of(0);
+
+        let question = json!({ "session": second.id.to_string(), "question": "Which endpoint?" });
+        let asking = tokio::spawn(async move { call_tool(&asker, "ask_session", question).await });
+        // While the copy is thinking, use the token it was given.
+        let copy = loop {
+            let found = f
+                .spawned
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|spec| spec.fork)
+                .cloned();
+            match found {
+                Some(spec) => break spec.tool_servers[0].clone(),
+                None => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        };
+        let back = json!({ "session": first.id.to_string(), "question": "And yours?" });
+        let why = call_tool(&copy, "ask_session", back).await.unwrap_err();
+        assert!(why.contains("cannot ask other sessions"), "{why}");
+        assert!(asking.await.unwrap().is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stopped_session_is_continued_with_the_conversation_it_had() {
+        let mut f = fixture();
+        let card = f.finished("Add search").await;
+        f.hub.command(Command::StopCard { id: card.id });
+        f.run_where(|run| !run.live).await;
+
+        f.hub.command(Command::ContinueCard { id: card.id });
+        let run = f.run_where(|run| run.live).await;
+        assert_eq!(
+            run.status,
+            RunStatus::Idle,
+            "it waits to be told what to do"
+        );
+        let conversation = f.hub.snapshot().await.unwrap().cards[0].session.clone();
+        assert_eq!(conversation.as_deref(), Some("conversation-1"));
+        {
+            let spawned = f.spawned.lock().unwrap();
+            assert_eq!(spawned[1].resume, conversation);
+            assert!(!spawned[1].fork, "the real conversation, not a copy");
+        }
+        // Its terminal still shows what was said before it was stopped.
+        let said = f.root_entries(card.id).await;
+        assert!(matches!(&said[0], Entry::User { text, .. } if text.starts_with("Add search")));
+        assert!(
+            matches!(said.last(), Some(Entry::Notice { text, .. }) if text == "Continuing this conversation."),
+            "{said:#?}"
+        );
+
+        // It answers messages again.
+        f.hub.command(Command::SendMessage {
+            id: card.id,
+            text: "And filters".into(),
+        });
+        f.card_in(Column::InProgress).await;
+        f.card_in(Column::Review).await;
+
+        // A card that never ran has nothing to continue.
+        let unstarted = f.create("Never started", false).await;
+        f.hub.command(Command::ContinueCard { id: unstarted });
+        assert!(f.notice().await.contains("no earlier conversation"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_scheduled_question_reaches_its_session_and_reopens_one_that_was_stopped() {
+        let mut f = fixture();
+        let card = f.finished("Nightly checks").await;
+        f.hub.command(Command::CreateSchedule {
+            draft: ScheduleDraft {
+                card: card.id,
+                question: "  Any failing tests?  ".into(),
+                cron: "0 9 * * 1-5".into(),
+            },
+        });
+        let schedules = f.schedules().await;
+        assert_eq!(schedules.len(), 1);
+        let schedule = &schedules[0];
+        assert!(schedule.schedule.enabled);
+        assert_eq!(schedule.schedule.question, "Any failing tests?");
+        assert!(
+            schedule.description.contains("09:00"),
+            "{}",
+            schedule.description
+        );
+        assert!(schedule.next_run_ms.unwrap() > now_ms());
+        assert_eq!(schedule.schedule.last_run, None);
+        let id = schedule.schedule.id;
+
+        // Asked now: it lands in the session as a message, marked as scheduled.
+        f.hub.command(Command::RunSchedule { id });
+        let ran = f.schedules().await[0].schedule.last_run.clone().unwrap();
+        assert!(ran.delivered);
+        assert_eq!(ran.note, "Delivered.");
+        f.card_in(Column::Review).await;
+        let said = f.root_entries(card.id).await;
+        assert!(said.iter().any(|entry| matches!(
+            entry,
+            Entry::User { text, from: Sender::Schedule } if text == "Any failing tests?"
+        )));
+        assert!(
+            said.iter().any(|entry| matches!(entry, Entry::Text { text, .. } if text.contains("Scheduled question"))),
+            "the agent is told the question came from a timer: {said:#?}"
+        );
+
+        // Asked while its agents are stopped: the session is brought back first.
+        f.hub.command(Command::StopCard { id: card.id });
+        f.run_where(|run| !run.live).await;
+        f.hub.command(Command::RunSchedule { id });
+        let ran = f.schedules().await[0].schedule.last_run.clone().unwrap();
+        assert_eq!(ran.note, "Delivered, after reopening its session.");
+        assert_eq!(
+            f.spawned.lock().unwrap().last().unwrap().resume.as_deref(),
+            Some("conversation-1")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn schedules_are_checked_switched_and_removed() {
+        let mut f = fixture();
+        let card = f.create("Not started", false).await;
+        let draft = |question: &str, cron: &str| Command::CreateSchedule {
+            draft: ScheduleDraft {
+                card,
+                question: question.into(),
+                cron: cron.into(),
+            },
+        };
+
+        f.hub.command(draft("Status?", "every morning"));
+        assert!(f.notice().await.contains("not a schedule"));
+        f.hub.command(draft("  ", "0 9 * * *"));
+        assert!(f.notice().await.contains("needs a question"));
+        f.hub.command(Command::CreateSchedule {
+            draft: ScheduleDraft {
+                card: 999,
+                question: "Status?".into(),
+                cron: "0 9 * * *".into(),
+            },
+        });
+        assert!(f.notice().await.contains("no longer exists"));
+
+        f.hub.command(draft("Status?", "0 9 * * *"));
+        let id = f.schedules().await[0].schedule.id;
+
+        // There is nobody to ask until the feature has been started once.
+        f.hub.command(Command::RunSchedule { id });
+        let ran = f.schedules().await[0].schedule.last_run.clone().unwrap();
+        assert!(!ran.delivered);
+        assert!(ran.note.contains("no earlier conversation"), "{}", ran.note);
+
+        f.hub
+            .command(Command::SetScheduleEnabled { id, enabled: false });
+        let off = f.schedules().await;
+        assert!(!off[0].schedule.enabled);
+        assert_eq!(off[0].next_run_ms, None);
+        f.hub
+            .command(Command::SetScheduleEnabled { id, enabled: true });
+        assert!(f.schedules().await[0].next_run_ms.is_some());
+
+        // It is saved with the board, and goes when its card goes.
+        f.hub.shutdown().await;
+        let reopened = start(&f.dir);
+        let mut updates = reopened.subscribe();
+        let snapshot = reopened.snapshot().await.unwrap();
+        assert_eq!(snapshot.schedules.len(), 1);
+        assert!(snapshot.schedules[0].next_run_ms.is_some());
+        reopened.command(Command::DeleteCard { id: card });
+        loop {
+            if let Change::Schedules { schedules } = updates.recv().await.unwrap().change {
+                assert!(schedules.is_empty());
+                break;
+            }
+        }
+    }
+
+    /// A draft for a feature that runs on `provider`.
+    fn on(provider: &str, title: &str) -> CardDraft {
+        let mut draft = draft(title);
+        draft.team.provider = provider.into();
+        draft
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_feature_runs_on_the_provider_its_team_names() {
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: on("codex", "Report usage"),
+            start: true,
+        });
+        f.card_in(Column::Review).await;
+        assert_eq!(f.on_codex.lock().unwrap().len(), 1);
+        assert!(f.spawned.lock().unwrap().is_empty());
+
+        // What it reports about its subscription is kept apart from the other provider's.
+        f.hub.command(Command::CreateCard {
+            draft: draft("Report usage too"),
+            start: true,
+        });
+        f.next(|change| match change {
+            Change::Usage { provider, .. } if provider == "claude" => Some(()),
+            _ => None,
+        })
+        .await;
+        let usage: Vec<(String, Option<String>)> = f
+            .hub
+            .snapshot()
+            .await
+            .unwrap()
+            .usage
+            .into_iter()
+            .map(|usage| (usage.provider, usage.rate_limit.status))
+            .collect();
+        assert_eq!(
+            usage,
+            [
+                ("codex".to_owned(), Some("codex is fine".to_owned())),
+                ("claude".to_owned(), Some("claude is fine".to_owned())),
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_feature_set_to_a_provider_that_is_not_there_says_so() {
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: on("gemini", "Later"),
+            start: true,
+        });
+        let notice = f.notice().await;
+        assert!(
+            notice.contains("\"gemini\", which this copy of Arbor does not have"),
+            "{notice}"
+        );
+        assert!(f.spawned.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn providers_are_looked_into_at_startup_and_again_when_asked() {
+        let mut f = fixture();
+        let all = |wanted: ProviderStatus| {
+            move |change: &Change| match change {
+                Change::Providers { providers } if providers.iter().all(|p| p.status == wanted) => {
+                    Some(providers.clone())
+                }
+                _ => None,
+            }
+        };
+        // Before anything has answered, an interface is told they are being looked into.
+        let first = f.hub.snapshot().await.unwrap().providers;
+        assert!(first.iter().all(|p| p.status == ProviderStatus::Checking));
+
+        let ready = f.next(all(ProviderStatus::Ready)).await;
+        let accounts: Vec<(&str, Option<&str>)> = ready
+            .iter()
+            .map(|p| (p.id.as_str(), p.account.as_deref()))
+            .collect();
+        assert_eq!(
+            accounts,
+            [
+                ("claude", Some("claude subscription")),
+                ("codex", Some("codex subscription")),
+            ]
+        );
+        assert_eq!(f.hub.snapshot().await.unwrap().providers, ready);
+
+        // As after logging in to one of them. These answer at once, so being looked into
+        // again is over before anyone could be told it had begun.
+        f.hub.command(Command::CheckProviders);
+        assert_eq!(f.next(all(ProviderStatus::Ready)).await, ready);
+    }
+
+    #[tokio::test]
+    async fn a_question_is_answered_by_the_asked_sessions_own_provider() {
+        let mut f = fixture();
+        f.finished("Checkout page").await;
+        f.hub.command(Command::CreateCard {
+            draft: on("codex", "Payments API"),
+            start: true,
+        });
+        let payments = f
+            .next(|change| match change {
+                Change::Board { cards } => cards
+                    .iter()
+                    .find(|c| c.title == "Payments API" && c.column == Column::Review)
+                    .cloned(),
+                _ => None,
+            })
+            .await;
+
+        let question = json!({ "session": payments.id.to_string(), "question": "Which endpoint?" });
+        let answer = call_tool(&f.tools_of(0), "ask_session", question)
+            .await
+            .unwrap();
+        assert!(answer.contains("the endpoint is /v2"), "{answer}");
+
+        // The copy was made by the CLI that holds that conversation, not by the asker's.
+        let copies = |spawned: &Arc<Mutex<Vec<AgentSpec>>>| {
+            spawned.lock().unwrap().iter().filter(|s| s.fork).count()
+        };
+        assert_eq!(copies(&f.on_codex), 1);
+        assert_eq!(copies(&f.spawned), 0);
+    }
+
+    #[test]
+    fn updates_and_commands_have_the_json_shape_the_interface_expects() {
+        let update = Update {
+            seq: 7,
+            change: Change::Transcript {
+                card: 1,
+                node: 0,
+                items: vec![ItemView {
+                    index: 2,
+                    entry: Entry::Tool {
+                        name: "Bash".into(),
+                        summary: "ls".into(),
+                        state: ToolState::Done {
+                            output: "a.txt".into(),
+                            is_error: false,
+                        },
+                    },
+                }],
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&update).unwrap(),
+            json!({
+                "seq": 7,
+                "type": "transcript",
+                "card": 1,
+                "node": 0,
+                "items": [{
+                    "index": 2,
+                    "entry": {
+                        "type": "tool",
+                        "name": "Bash",
+                        "summary": "ls",
+                        "state": { "status": "done", "output": "a.txt", "is_error": false },
+                    },
+                }],
+            })
+        );
+
+        let usage = Update {
+            seq: 8,
+            change: Change::Usage {
+                provider: "codex".into(),
+                rate_limit: RateLimit {
+                    status: None,
+                    windows: Vec::new(),
+                },
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&usage).unwrap(),
+            json!({ "seq": 8, "type": "usage", "provider": "codex",
+                    "rate_limit": { "status": null, "windows": [] } })
+        );
+        let providers = Update {
+            seq: 9,
+            change: Change::Providers {
+                providers: vec![ProviderInfo {
+                    id: "codex".into(),
+                    label: "Codex".into(),
+                    status: ProviderStatus::Unavailable,
+                    problem: Some("Not logged in.".into()),
+                    account: None,
+                    version: Some("0.172.0".into()),
+                    models: vec![crate::agent::ModelChoice {
+                        id: "gpt-big".into(),
+                        label: "GPT Big".into(),
+                        note: None,
+                        default: true,
+                        delegates: false,
+                    }],
+                }],
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&providers).unwrap(),
+            json!({ "seq": 9, "type": "providers", "providers": [{
+                "id": "codex", "label": "Codex", "status": "unavailable",
+                "problem": "Not logged in.", "account": null, "version": "0.172.0",
+                "models": [{ "id": "gpt-big", "label": "GPT Big", "note": null, "default": true, "delegates": false }],
+            }] })
+        );
+        assert_eq!(
+            serde_json::from_value::<Command>(json!({ "type": "check_providers" })).unwrap(),
+            Command::CheckProviders
+        );
+
+        let command: Command = serde_json::from_value(json!({
+            "type": "move_card", "id": 3, "column": "in_progress", "position": 0,
+        }))
+        .unwrap();
+        assert_eq!(
+            command,
+            Command::MoveCard {
+                id: 3,
+                column: Column::InProgress,
+                position: Some(0),
+            }
+        );
+    }
+}

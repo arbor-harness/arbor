@@ -1,0 +1,130 @@
+// How the interface reaches the Rust side. In the desktop app that is Tauri's own channel; in a
+// browser tab (the `arbor-server` binary) it is a WebSocket. Both carry the same messages.
+
+import type { Command, Snapshot, Update } from './types';
+
+export interface Backend {
+  kind: 'desktop' | 'browser';
+  snapshot(): Promise<Snapshot>;
+  command(command: Command): Promise<void>;
+  /**
+   * Calls `onUpdate` for every change, and `onResync` when changes were missed and a fresh
+   * snapshot is needed. Returns a function that stops listening.
+   */
+  subscribe(onUpdate: (update: Update) => void, onResync: () => void): () => void;
+  /** The system's folder picker, where there is one. */
+  pickFolder?(): Promise<string | null>;
+}
+
+export function connect(): Promise<Backend> {
+  return '__TAURI_INTERNALS__' in window ? desktop() : browser();
+}
+
+async function desktop(): Promise<Backend> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const { listen } = await import('@tauri-apps/api/event');
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  return {
+    kind: 'desktop',
+    snapshot: () => invoke<Snapshot>('snapshot'),
+    command: (command) => invoke('command', { command }),
+    subscribe(onUpdate, onResync) {
+      const stops = [
+        listen<Update>('arbor://update', (event) => onUpdate(event.payload)),
+        listen('arbor://resync', () => onResync()),
+      ];
+      return () => stops.forEach((stop) => void stop.then((unlisten) => unlisten()));
+    },
+    async pickFolder() {
+      const picked = await open({ directory: true, multiple: false, title: 'Choose a folder' });
+      return typeof picked === 'string' ? picked : null;
+    },
+  };
+}
+
+/** The access token from the link `arbor-server` prints, kept for reloads of this tab. */
+function accessToken(): string {
+  const fromLink = new URLSearchParams(location.hash.slice(1)).get('token');
+  if (fromLink) {
+    sessionStorage.setItem('arbor-token', fromLink);
+    history.replaceState(null, '', location.pathname);
+    return fromLink;
+  }
+  return sessionStorage.getItem('arbor-token') ?? '';
+}
+
+function browser(): Promise<Backend> {
+  const host = (import.meta.env.VITE_ARBOR_SERVER as string | undefined) ?? location.host;
+  const url = `ws://${host}/ws?token=${encodeURIComponent(accessToken())}`;
+
+  type Pending = { resolve: (value: unknown) => void; reject: (reason: Error) => void };
+  const pending = new Map<number, Pending>();
+  const listeners = new Set<{ onUpdate: (u: Update) => void; onResync: () => void }>();
+  let socket: WebSocket;
+  let nextId = 1;
+  let opened: Promise<void>;
+  let everOpened = false;
+
+  const open = () => {
+    opened = new Promise((resolve, reject) => {
+      socket = new WebSocket(url);
+      socket.onopen = () => {
+        // Whatever happened while disconnected was missed.
+        if (everOpened) listeners.forEach((l) => l.onResync());
+        everOpened = true;
+        resolve();
+      };
+      socket.onmessage = (message) => {
+        const data = JSON.parse(message.data as string);
+        if (data.update) listeners.forEach((l) => l.onUpdate(data.update as Update));
+        else if (data.resync) listeners.forEach((l) => l.onResync());
+        else if (pending.has(data.id)) {
+          const { resolve, reject } = pending.get(data.id)!;
+          pending.delete(data.id);
+          if (data.error) reject(new Error(data.error));
+          else resolve(data.result);
+        }
+      };
+      socket.onclose = () => {
+        pending.forEach(({ reject }) => reject(new Error('The connection to Arbor was lost.')));
+        pending.clear();
+        if (everOpened) setTimeout(open, 1000);
+        else reject(new Error('Could not connect to Arbor. Open the link it printed, with its token.'));
+      };
+    });
+    // A failed reconnect is retried by `onclose`; nothing awaits this copy of the promise.
+    opened.catch(() => {});
+  };
+  open();
+
+  const call = async <T>(method: string, params: object = {}): Promise<T> => {
+    await opened;
+    const id = nextId++;
+    return new Promise<T>((resolve, reject) => {
+      pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      socket.send(JSON.stringify({ id, method, ...params }));
+    });
+  };
+
+  const backend: Backend = {
+    kind: 'browser',
+    snapshot: () => call<Snapshot>('snapshot'),
+    command: (command) => call<void>('command', { command }),
+    subscribe(onUpdate, onResync) {
+      const listener = { onUpdate, onResync };
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  return opened!.then(() => backend);
+}
+
+/** Open a web link in the person's browser, never inside the app's own window. */
+export function openExternal(url: string): void {
+  if (!/^https?:\/\//i.test(url)) return;
+  if ('__TAURI_INTERNALS__' in window) {
+    void import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(url)).catch(() => {});
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}

@@ -1,0 +1,489 @@
+//! The Kanban board: features to build, each with the team that will build it.
+
+use std::io;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::agent::{AgentSpec, PermissionMode, Role};
+use crate::schedule::{Schedule, ScheduleDraft};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Column {
+    /// Described, not started.
+    Backlog,
+    /// Agents are working on it, or it is waiting on the person mid-work.
+    InProgress,
+    /// The agents think they are done and the person has not looked yet.
+    Review,
+    Done,
+}
+
+/// Who works on a feature: an architect, and the workers it may delegate to. With no workers
+/// the architect decides for itself what help to bring in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamDesign {
+    /// Which CLI runs this team, by its provider's name. The workers are that CLI's own
+    /// sub-agents, so the whole team shares it.
+    #[serde(default = "first_provider")]
+    pub provider: String,
+    /// Model for the architect. `None` leaves the choice to the provider's CLI.
+    #[serde(default)]
+    pub architect_model: Option<String>,
+    /// Standing instructions for the architect, beyond the feature itself.
+    #[serde(default)]
+    pub architect_instructions: Option<String>,
+    #[serde(default)]
+    pub workers: Vec<Role>,
+}
+
+/// The provider of boards saved before there was a choice.
+fn first_provider() -> String {
+    "claude".to_owned()
+}
+
+impl Default for TeamDesign {
+    fn default() -> Self {
+        Self {
+            provider: first_provider(),
+            architect_model: None,
+            architect_instructions: None,
+            workers: Vec::new(),
+        }
+    }
+}
+
+impl TeamDesign {
+    /// Why this team cannot be started as it is, if it cannot.
+    pub fn problem(&self) -> Option<String> {
+        let mut names = std::collections::HashSet::new();
+        for worker in &self.workers {
+            let name = &worker.name;
+            let valid = !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+            if !valid {
+                return Some(format!(
+                    "The worker name {name:?} may only use letters, digits, '-' and '_'."
+                ));
+            }
+            if !names.insert(name) {
+                return Some(format!("Two workers are named {name:?}."));
+            }
+            if worker.description.trim().is_empty() {
+                return Some(format!(
+                    "The worker {name:?} needs a description: the architect decides by it when to delegate."
+                ));
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Card {
+    pub id: u64,
+    pub title: String,
+    /// The feature, in the person's words. This is what the architect is asked to build.
+    pub description: String,
+    pub column: Column,
+    /// Directory the agents work in.
+    pub cwd: String,
+    #[serde(default)]
+    pub team: TeamDesign,
+    /// What the agents may do without asking.
+    #[serde(default)]
+    pub permission_mode: PermissionMode,
+    /// The provider's id for this card's conversation, once it has one. It lets the
+    /// conversation be continued after the app restarts, and be asked questions.
+    #[serde(default)]
+    pub session: Option<String>,
+}
+
+impl Card {
+    /// How to start this card's architect.
+    pub fn spec(&self) -> AgentSpec {
+        AgentSpec {
+            model: self
+                .team
+                .architect_model
+                .clone()
+                .filter(|m| !m.trim().is_empty()),
+            permission_mode: self.permission_mode,
+            instructions: self
+                .team
+                .architect_instructions
+                .clone()
+                .filter(|text| !text.trim().is_empty()),
+            team: self.team.workers.clone(),
+            ..AgentSpec::new(&self.cwd)
+        }
+    }
+
+    /// The first message to the architect.
+    pub fn brief(&self) -> String {
+        format!("{}\n\n{}", self.title.trim(), self.description.trim())
+            .trim()
+            .to_owned()
+    }
+}
+
+/// What a new or edited card is made of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardDraft {
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub cwd: String,
+    #[serde(default)]
+    pub team: TeamDesign,
+    #[serde(default)]
+    pub permission_mode: PermissionMode,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Board {
+    /// Every card. Cards of one column appear in this order.
+    pub cards: Vec<Card>,
+    /// Questions put to cards' sessions on a timer.
+    #[serde(default)]
+    pub schedules: Vec<Schedule>,
+    #[serde(default)]
+    next_id: u64,
+    #[serde(default)]
+    next_schedule_id: u64,
+}
+
+impl Board {
+    /// Read a board from `path`. A missing file is an empty board.
+    pub fn load(path: &Path) -> io::Result<Self> {
+        match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Write the board to `path`, replacing the file in one step so that a crash mid-write
+    /// cannot leave half a board behind.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let staged = path.with_extension("json.tmp");
+        std::fs::write(
+            &staged,
+            serde_json::to_vec_pretty(self).map_err(io::Error::other)?,
+        )?;
+        std::fs::rename(staged, path)
+    }
+
+    pub fn card(&self, id: u64) -> Option<&Card> {
+        self.cards.iter().find(|card| card.id == id)
+    }
+
+    pub fn card_mut(&mut self, id: u64) -> Option<&mut Card> {
+        self.cards.iter_mut().find(|card| card.id == id)
+    }
+
+    /// Add a card at the bottom of the backlog and return its id.
+    pub fn add(&mut self, draft: CardDraft) -> u64 {
+        self.next_id = self
+            .next_id
+            .max(self.cards.iter().map(|c| c.id).max().unwrap_or(0))
+            + 1;
+        let id = self.next_id;
+        self.cards.push(Card {
+            id,
+            title: draft.title,
+            description: draft.description,
+            column: Column::Backlog,
+            cwd: draft.cwd,
+            team: draft.team,
+            permission_mode: draft.permission_mode,
+            session: None,
+        });
+        id
+    }
+
+    /// Change what a card says. Returns whether the card exists.
+    pub fn edit(&mut self, id: u64, draft: CardDraft) -> bool {
+        let Some(card) = self.card_mut(id) else {
+            return false;
+        };
+        if card.team.provider != draft.team.provider {
+            // A conversation belongs to the CLI that had it; another one cannot continue it.
+            card.session = None;
+        }
+        card.title = draft.title;
+        card.description = draft.description;
+        card.cwd = draft.cwd;
+        card.team = draft.team;
+        card.permission_mode = draft.permission_mode;
+        true
+    }
+
+    /// Move a card to `column`, as its `position`-th card (or last when `None` or too large).
+    /// Returns whether the card exists.
+    pub fn move_card(&mut self, id: u64, column: Column, position: Option<usize>) -> bool {
+        let Some(from) = self.cards.iter().position(|card| card.id == id) else {
+            return false;
+        };
+        let mut card = self.cards.remove(from);
+        card.column = column;
+        // Where in the whole list the column's `position`-th card sits; past the column's end
+        // means after everything, which keeps the card last in its column.
+        let at = position
+            .and_then(|position| {
+                self.cards
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, other)| other.column == column)
+                    .nth(position)
+                    .map(|(at, _)| at)
+            })
+            .unwrap_or(self.cards.len());
+        self.cards.insert(at, card);
+        true
+    }
+
+    /// Remove a card, and with it the schedules that asked it things.
+    pub fn remove(&mut self, id: u64) -> bool {
+        let before = self.cards.len();
+        self.cards.retain(|card| card.id != id);
+        self.schedules.retain(|schedule| schedule.card != id);
+        self.cards.len() != before
+    }
+
+    pub fn schedule_mut(&mut self, id: u64) -> Option<&mut Schedule> {
+        self.schedules.iter_mut().find(|schedule| schedule.id == id)
+    }
+
+    /// Add a schedule, switched on, and return its id.
+    pub fn add_schedule(&mut self, draft: ScheduleDraft) -> u64 {
+        let highest = self.schedules.iter().map(|s| s.id).max().unwrap_or(0);
+        self.next_schedule_id = self.next_schedule_id.max(highest) + 1;
+        let id = self.next_schedule_id;
+        self.schedules.push(Schedule {
+            id,
+            card: draft.card,
+            question: draft.question,
+            cron: draft.cron,
+            enabled: true,
+            last_run: None,
+        });
+        id
+    }
+
+    pub fn remove_schedule(&mut self, id: u64) -> bool {
+        let before = self.schedules.len();
+        self.schedules.retain(|schedule| schedule.id != id);
+        self.schedules.len() != before
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft(title: &str) -> CardDraft {
+        CardDraft {
+            title: title.into(),
+            description: String::new(),
+            cwd: "/work".into(),
+            team: TeamDesign::default(),
+            permission_mode: PermissionMode::Default,
+        }
+    }
+
+    fn titles(board: &Board, column: Column) -> Vec<&str> {
+        board
+            .cards
+            .iter()
+            .filter(|card| card.column == column)
+            .map(|card| card.title.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn new_cards_join_the_bottom_of_the_backlog() {
+        let mut board = Board::default();
+        let a = board.add(draft("a"));
+        let b = board.add(draft("b"));
+        assert_ne!(a, b);
+        assert_eq!(titles(&board, Column::Backlog), ["a", "b"]);
+    }
+
+    #[test]
+    fn ids_are_never_reused() {
+        let mut board = Board::default();
+        let a = board.add(draft("a"));
+        let b = board.add(draft("b"));
+        assert!(board.remove(b));
+        let c = board.add(draft("c"));
+        assert!(c > b && b > a);
+    }
+
+    #[test]
+    fn a_card_moves_to_a_position_within_its_new_column() {
+        let mut board = Board::default();
+        let ids: Vec<u64> = ["a", "b", "c", "d"]
+            .into_iter()
+            .map(|title| board.add(draft(title)))
+            .collect();
+        board.move_card(ids[0], Column::InProgress, None);
+        board.move_card(ids[1], Column::InProgress, None);
+        assert_eq!(titles(&board, Column::InProgress), ["a", "b"]);
+        assert_eq!(titles(&board, Column::Backlog), ["c", "d"]);
+
+        board.move_card(ids[3], Column::InProgress, Some(1));
+        assert_eq!(titles(&board, Column::InProgress), ["a", "d", "b"]);
+
+        // Reordering within a column, and a position past the end.
+        board.move_card(ids[1], Column::InProgress, Some(0));
+        assert_eq!(titles(&board, Column::InProgress), ["b", "a", "d"]);
+        board.move_card(ids[1], Column::InProgress, Some(99));
+        assert_eq!(titles(&board, Column::InProgress), ["a", "d", "b"]);
+
+        assert!(!board.move_card(999, Column::Done, None));
+    }
+
+    #[test]
+    fn a_board_survives_being_saved_and_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("board.json");
+        assert_eq!(Board::load(&path).unwrap(), Board::default());
+
+        let mut board = Board::default();
+        let id = board.add(CardDraft {
+            description: "Do the thing".into(),
+            team: TeamDesign {
+                architect_model: Some("opus".into()),
+                workers: vec![Role {
+                    name: "explorer".into(),
+                    description: "Finds things.".into(),
+                    instructions: "Read only.".into(),
+                    model: Some("haiku".into()),
+                }],
+                ..TeamDesign::default()
+            },
+            ..draft("Feature")
+        });
+        board.move_card(id, Column::Review, None);
+        board.save(&path).unwrap();
+        assert_eq!(Board::load(&path).unwrap(), board);
+
+        // Ids keep counting up after a reload.
+        let mut reloaded = Board::load(&path).unwrap();
+        assert!(reloaded.add(draft("next")) > id);
+    }
+
+    #[test]
+    fn a_damaged_board_file_is_an_error_not_an_empty_board() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("board.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        assert_eq!(
+            Board::load(&path).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn deleting_a_card_takes_its_schedules_with_it() {
+        let mut board = Board::default();
+        let keep = board.add(draft("keep"));
+        let gone = board.add(draft("gone"));
+        let schedule = |card| ScheduleDraft {
+            card,
+            question: "Status?".into(),
+            cron: "0 9 * * *".into(),
+        };
+        let first = board.add_schedule(schedule(keep));
+        let second = board.add_schedule(schedule(gone));
+        assert_ne!(first, second);
+
+        board.remove(gone);
+        assert_eq!(board.schedules.len(), 1);
+        assert_eq!(board.schedules[0].card, keep);
+        // Ids are not reused, so nothing can mistake a new schedule for a deleted one.
+        assert!(board.add_schedule(schedule(keep)) > second);
+    }
+
+    #[test]
+    fn a_team_that_cannot_work_says_why() {
+        let worker = |name: &str, description: &str| Role {
+            name: name.into(),
+            description: description.into(),
+            instructions: String::new(),
+            model: None,
+        };
+        let team = |workers: Vec<Role>| TeamDesign {
+            workers,
+            ..TeamDesign::default()
+        };
+        assert_eq!(team(vec![]).problem(), None);
+        assert_eq!(
+            team(vec![worker("explorer", "Finds things.")]).problem(),
+            None
+        );
+        let problem = |workers| team(workers).problem().unwrap();
+        assert!(problem(vec![worker("code reviewer", "x")]).contains("may only use"));
+        assert!(problem(vec![worker("", "x")]).contains("may only use"));
+        assert!(problem(vec![worker("a", "x"), worker("a", "y")]).contains("Two workers"));
+        assert!(problem(vec![worker("a", "  ")]).contains("needs a description"));
+    }
+
+    #[test]
+    fn a_card_briefs_its_architect_about_the_team() {
+        let mut board = Board::default();
+        let id = board.add(CardDraft {
+            description: "  Users can clear finished items.  ".into(),
+            team: TeamDesign {
+                architect_model: Some("  ".into()),
+                architect_instructions: Some("Keep it small.".into()),
+                workers: vec![Role {
+                    name: "explorer".into(),
+                    description: "Finds things.".into(),
+                    instructions: "Read only.".into(),
+                    model: Some("haiku".into()),
+                }],
+                ..TeamDesign::default()
+            },
+            ..draft("Clear completed")
+        });
+        let card = board.card(id).unwrap();
+        assert_eq!(
+            card.brief(),
+            "Clear completed\n\nUsers can clear finished items."
+        );
+        let spec = card.spec();
+        assert_eq!(spec.model, None, "a blank model means the CLI's default");
+        assert_eq!(spec.team.len(), 1);
+        // The person's own words only: each adapter adds how its CLI delegates to the team.
+        assert_eq!(spec.instructions.as_deref(), Some("Keep it small."));
+    }
+
+    #[test]
+    fn a_board_saved_before_there_were_providers_is_claudes() {
+        let saved = r#"{ "cards": [{ "id": 1, "title": "Old", "description": "", "column": "backlog",
+            "cwd": "/work", "team": { "architect_model": "opus", "workers": [] }, "session": "abc" }] }"#;
+        let mut board: Board = serde_json::from_str(saved).unwrap();
+        assert_eq!(board.card(1).unwrap().team.provider, "claude");
+
+        // Handing the card to another CLI leaves the old conversation behind.
+        let mut draft = draft("Old");
+        draft.team.provider = "codex".into();
+        board.edit(1, draft.clone());
+        assert_eq!(board.card(1).unwrap().session, None);
+
+        // Any other edit keeps the conversation.
+        board.card_mut(1).unwrap().session = Some("xyz".into());
+        draft.title = "Renamed".into();
+        board.edit(1, draft);
+        assert_eq!(board.card(1).unwrap().session.as_deref(), Some("xyz"));
+    }
+}

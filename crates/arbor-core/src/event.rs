@@ -1,0 +1,186 @@
+//! Provider-neutral events.
+//!
+//! Every adapter (Claude Code and Codex today; Gemini next) translates its CLI's own wire
+//! format into these, so nothing above the adapter layer ever sees provider-specific JSON.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// One thing that happened in a running agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AgentEvent {
+    /// The agent reported (or re-reported with changes) what session it is running.
+    SessionStarted(SessionInfo),
+    /// The agent began working on a turn.
+    TurnStarted,
+    /// A streamed chunk of output. Chunks sharing an `item` belong to the same block.
+    TextDelta {
+        item: String,
+        kind: TextKind,
+        text: String,
+        /// Set when a sub-agent is the one streaming: the id it was announced with.
+        parent: Option<String>,
+    },
+    /// A complete block of output. Replaces any deltas already received for `item`.
+    Text {
+        item: String,
+        kind: TextKind,
+        text: String,
+        /// Set when a sub-agent produced this: the id it was announced with.
+        parent: Option<String>,
+    },
+    /// The agent invoked a tool.
+    ToolCall {
+        id: String,
+        name: String,
+        /// One line describing the call, e.g. the shell command or the file path.
+        summary: String,
+        input: Value,
+        parent: Option<String>,
+    },
+    /// A tool finished.
+    ToolResult {
+        id: String,
+        output: String,
+        is_error: bool,
+    },
+    /// The agent is blocked until someone answers with `AgentCommand::Permission`.
+    PermissionRequest(PermissionRequest),
+    /// The agent withdrew a permission request (for example because it was interrupted).
+    PermissionCancelled { id: String },
+    /// Short description of what the agent is doing right now; `None` clears it.
+    Activity(Option<String>),
+    /// The agent's own one-line summary of where a turn ended up.
+    Headline {
+        text: String,
+        needs_action: Option<String>,
+    },
+    /// The agent started a worker of its own: a sub-agent running inside the same process.
+    /// Everything that worker produces carries this `id` as its `parent`.
+    SubagentStarted {
+        id: String,
+        /// The sub-agent that started it; `None` when the agent itself did.
+        parent: Option<String>,
+        /// The kind of worker, such as a role from the team.
+        role: Option<String>,
+        /// A few words on what it was asked to do.
+        title: String,
+        /// The full brief it was given.
+        task: Option<String>,
+        model: Option<String>,
+    },
+    /// Something new is known about a sub-agent. Fields that are `None` are unchanged.
+    SubagentProgress {
+        id: String,
+        activity: Option<String>,
+        model: Option<String>,
+        tokens: Option<u64>,
+        tool_uses: Option<u64>,
+    },
+    SubagentFinished {
+        id: String,
+        outcome: SubagentOutcome,
+    },
+    /// Subscription usage as reported by the provider.
+    RateLimit(RateLimit),
+    /// Something worth showing that is not part of the conversation.
+    Notice { level: NoticeLevel, text: String },
+    /// The turn ended and the agent is waiting for input again.
+    TurnFinished(TurnSummary),
+    /// The agent process is gone. Always the last event.
+    Exited { code: Option<i32> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextKind {
+    Assistant,
+    Reasoning,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentOutcome {
+    Completed,
+    Failed,
+    /// Ended without finishing: interrupted, killed, or its turn ended under it.
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeLevel {
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInfo {
+    /// The provider's own session id, usable to resume the conversation later.
+    pub session_id: String,
+    pub model: Option<String>,
+    pub cwd: Option<String>,
+    pub permission_mode: Option<String>,
+    pub auth: Auth,
+    pub provider_version: Option<String>,
+}
+
+/// How the provider CLI is authenticating, which decides who pays for the tokens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "source", rename_all = "snake_case")]
+pub enum Auth {
+    /// The CLI's own login: the user's subscription.
+    Login,
+    /// An API key from the named source: billed per token.
+    ApiKey(String),
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PermissionRequest {
+    /// Pass this back in `AgentCommand::Permission`.
+    pub id: String,
+    pub tool: String,
+    /// The tool call this request is about, when the provider says.
+    pub tool_call_id: Option<String>,
+    pub summary: String,
+    /// Multi-line description of exactly what would run, for the person approving.
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RateLimit {
+    /// e.g. "allowed", "allowed_warning", "rejected".
+    pub status: Option<String>,
+    pub windows: Vec<RateWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RateWindow {
+    /// Provider's name for the window, e.g. "five_hour".
+    pub name: String,
+    /// Fraction of the window used, 0.0 to 1.0, when the provider reports it.
+    pub utilization: Option<f64>,
+    /// Unix seconds.
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TurnSummary {
+    pub outcome: TurnOutcome,
+    pub duration_ms: Option<u64>,
+    /// What the session has cost so far at API list prices. On a subscription this is
+    /// informational only; nothing is billed per token.
+    pub session_cost_usd: Option<f64>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", content = "reason", rename_all = "snake_case")]
+pub enum TurnOutcome {
+    Completed,
+    Interrupted,
+    Failed(String),
+}
