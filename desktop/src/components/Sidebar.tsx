@@ -5,7 +5,12 @@ import type { RateLimit } from '../types';
 import { inOrder } from '../team';
 import { ToneDot, runTone } from './ui';
 
-const WINDOWS: Record<string, string> = { five_hour: '5-hour limit', seven_day: '7-day limit' };
+// In the order they are shown. Claude calls its limit on Fable alone "seven_day_overage_included".
+const WINDOWS: Record<string, string> = {
+  five_hour: '5-hour limit',
+  seven_day: '7-day limit',
+  seven_day_overage_included: 'Fable limit',
+};
 
 export function Sidebar() {
   const cards = useStore((s) => s.cards);
@@ -147,7 +152,7 @@ function DictationRow() {
 }
 
 function Usage({ usage }: { usage: RateLimit }) {
-  const windows = usage.windows.filter((w) => WINDOWS[w.name] && w.utilization !== null);
+  const windows = Object.keys(WINDOWS).flatMap((name) => usage.windows.filter((w) => w.name === name && w.utilization !== null));
   if (windows.length === 0) return null;
   return (
     <div className="usage">

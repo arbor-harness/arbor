@@ -1261,7 +1261,11 @@ impl State {
             AgentEvent::RateLimit(limit) => {
                 let provider = tracked.provider.clone();
                 match self.usage.iter_mut().find(|u| u.provider == provider) {
-                    Some(known) => known.rate_limit = limit.clone(),
+                    Some(known) => {
+                        let mut limit = limit.clone();
+                        limit.carry_over(&known.rate_limit, (now_ms() / 1000) as i64);
+                        known.rate_limit = limit;
+                    }
                     None => self.usage.push(UsageView {
                         provider: provider.clone(),
                         rate_limit: limit.clone(),

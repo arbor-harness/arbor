@@ -295,7 +295,14 @@ impl App {
 
     pub fn on_agent_event(&mut self, id: u64, event: AgentEvent) {
         if let AgentEvent::RateLimit(limit) = &event {
-            self.rate_limit = Some(limit.clone());
+            let mut limit = limit.clone();
+            if let Some(known) = &self.rate_limit {
+                let now_s = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_secs() as i64);
+                limit.carry_over(known, now_s);
+            }
+            self.rate_limit = Some(limit);
         }
         let on_screen = self.selected().is_some_and(|s| s.id == id);
         let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) else {

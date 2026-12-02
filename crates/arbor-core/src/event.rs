@@ -156,9 +156,25 @@ pub struct RateLimit {
     pub windows: Vec<RateWindow>,
 }
 
+impl RateLimit {
+    /// Keeps the windows `previous` knew that this report leaves out and that have not
+    /// reset yet. A provider does not name every window every time: Claude reports the
+    /// Fable limit only after a reply from that model, so a report from another session
+    /// would otherwise make it vanish.
+    pub fn carry_over(&mut self, previous: &RateLimit, now_s: i64) {
+        for window in &previous.windows {
+            let current = window.resets_at.is_some_and(|at| at > now_s);
+            if current && !self.windows.iter().any(|w| w.name == window.name) {
+                self.windows.push(window.clone());
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RateWindow {
-    /// Provider's name for the window, e.g. "five_hour".
+    /// Provider's name for the window, e.g. "five_hour". Claude's limit on its top model
+    /// alone, Fable, is "seven_day_overage_included".
     pub name: String,
     /// Fraction of the window used, 0.0 to 1.0, when the provider reports it.
     pub utilization: Option<f64>,
@@ -183,4 +199,49 @@ pub enum TurnOutcome {
     Completed,
     Interrupted,
     Failed(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(name: &str, resets_at: Option<i64>) -> RateWindow {
+        RateWindow {
+            name: name.into(),
+            utilization: Some(0.5),
+            resets_at,
+        }
+    }
+
+    #[test]
+    fn a_report_keeps_the_windows_it_leaves_out_until_they_reset() {
+        let previous = RateLimit {
+            status: None,
+            windows: vec![
+                window("five_hour", Some(50)),
+                window("seven_day", Some(200)),
+                window("seven_day_overage_included", Some(200)),
+                window("undated", None),
+            ],
+        };
+        let mut limit = RateLimit {
+            status: None,
+            windows: vec![RateWindow {
+                utilization: Some(0.9),
+                ..window("seven_day", Some(200))
+            }],
+        };
+        limit.carry_over(&previous, 100);
+        // The five-hour window has reset and the undated one may have: neither is kept.
+        assert_eq!(
+            limit.windows,
+            vec![
+                RateWindow {
+                    utilization: Some(0.9),
+                    ..window("seven_day", Some(200))
+                },
+                window("seven_day_overage_included", Some(200)),
+            ]
+        );
+    }
 }

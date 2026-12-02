@@ -435,14 +435,18 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(usage), right);
 }
 
-/// Subscription usage, e.g. "5h 25% · 7d 50%", turning yellow then red as a window fills.
+/// Subscription usage, e.g. "5h 25% · 7d 50% · Fable 12%", turning yellow then red as a
+/// window fills.
 fn usage_line(limit: &RateLimit) -> Line<'static> {
+    const WINDOWS: [(&str, &str); 3] = [
+        ("five_hour", "5h"),
+        ("seven_day", "7d"),
+        ("seven_day_overage_included", "Fable"),
+    ];
     let mut spans = Vec::new();
-    for window in &limit.windows {
-        let label = match window.name.as_str() {
-            "five_hour" => "5h",
-            "seven_day" => "7d",
-            _ => continue,
+    for (name, label) in WINDOWS {
+        let Some(window) = limit.windows.iter().find(|w| w.name == name) else {
+            continue;
         };
         let Some(used) = window.utilization else {
             continue;
