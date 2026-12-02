@@ -8,10 +8,15 @@
 //! `base.en`), `--dir DIR` (where models are kept), `--microphone NAME`, `--list` (print the
 //! microphones and stop), `--save FILE` (also keep the recording, as raw 32-bit float samples
 //! at the device's rate and channel count). The model is downloaded first if it is not there.
+//!
+//! While it listens, the words made out so far are printed as they change, as the app shows
+//! them under a field being dictated into. The last line is what was said.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use arbor_voice::live::Preview;
 use arbor_voice::mic::{Microphone, SystemMicrophone};
 use arbor_voice::transcribe::{Transcriber, Whisper};
 use arbor_voice::{audio, models};
@@ -77,7 +82,23 @@ fn main() {
         eprintln!("microphone open after {} ms", opened.elapsed().as_millis());
     }
     eprintln!("Listening for {seconds} seconds...");
+    let whisper = Arc::new(Whisper::default());
+    let listening = Instant::now();
+    let preview = recording.peek().map(|peek| {
+        Preview::start(
+            peek,
+            whisper.clone(),
+            model.path(&dir),
+            Vec::new(),
+            move |words| eprintln!("  {:>4.1}s  {words}", listening.elapsed().as_secs_f32()),
+        )
+    });
     std::thread::sleep(Duration::from_secs_f64(seconds));
+    // As the app does it: the early readings end before the one that is kept begins.
+    if let Some(preview) = preview {
+        preview.stop();
+    }
+    whisper.prepare();
     let recorded = recording.finish();
     eprintln!(
         "Recorded {:.1}s at {} Hz, {} channel(s).",
@@ -98,7 +119,7 @@ fn main() {
         fail("Nothing was heard.");
     };
     let started = Instant::now();
-    let text = Whisper::default()
+    let text = whisper
         .transcribe(&model.path(&dir), &speech, &[])
         .unwrap_or_else(|why| fail(&why));
     eprintln!(

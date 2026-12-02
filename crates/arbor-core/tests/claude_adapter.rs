@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use arbor_core::claude::ClaudeCode;
 use arbor_core::event::{AgentEvent, TurnOutcome};
-use arbor_core::{AgentHandle, AgentSpec, Provider, SpawnError};
+use arbor_core::{AgentHandle, AgentSpec, Provider, ProviderStatus, SpawnError};
 use tempfile::TempDir;
 
 /// Speaks just enough of the headless protocol for one turn that needs an approval.
@@ -43,11 +43,58 @@ echo '{"type":"system","subtype":"init","session_id":"s1","apiKeySource":"none"}
 while :; do sleep 1; done
 "#;
 
+/// Answers what the application asks a CLI about itself: its version, who is signed in (from
+/// `FAKE_STATUS`), and, started as an agent would be, which models it offers.
+const DESCRIBES: &str = r#"#!/bin/sh
+case "$1" in
+  --version) echo "9.9.9 (Claude Code)"; exit 0 ;;
+  auth) echo "$FAKE_STATUS"; exit 0 ;;
+esac
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*)
+      echo '{"type":"system","subtype":"hook_started"}'
+      echo '{"type":"control_response","response":{"subtype":"success","request_id":"arbor-describe","response":{"models":[{"value":"default","resolvedModel":"claude-big-9","displayName":"Default (recommended)","description":"Big 9","supportsEffort":true,"supportedEffortLevels":["low","high","max"]},{"value":"small","resolvedModel":"claude-small-9","displayName":"Small","description":"Small 9","supportsEffort":false}]}}}'
+      ;;
+  esac
+done
+"#;
+
+/// A CLI from before it could say who is signed in or what it offers.
+const OLD: &str = r#"#!/bin/sh
+case "$1" in
+  --version) echo "1.0.0 (Claude Code)"; exit 0 ;;
+esac
+echo "error: unknown command" >&2
+exit 1
+"#;
+
+async fn describe(script: &str, status: &str) -> arbor_core::ProviderInfo {
+    let describing = {
+        let _guard = SPAWN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("claude");
+        std::fs::write(&binary, script).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let claude = ClaudeCode {
+            binary,
+            env: vec![("FAKE_STATUS".to_owned(), status.to_owned())],
+            ..ClaudeCode::default()
+        };
+        // The processes are started here, under the guard; their answers are awaited outside.
+        (dir, claude.describe())
+    };
+    describing.1.await
+}
+
+/// Writing an executable and running it must not overlap with another test's fork, or the exec
+/// can fail with "text file busy".
+static SPAWN: Mutex<()> = Mutex::new(());
+
 /// Starts an agent backed by `script`. The directory must outlive the agent.
 fn start(script: &str) -> (TempDir, AgentHandle) {
-    // Writing an executable and running it must not overlap with another test's fork, or the
-    // exec can fail with "text file busy".
-    static SPAWN: Mutex<()> = Mutex::new(());
     let _guard = SPAWN
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -209,4 +256,59 @@ async fn a_missing_cli_is_reported_with_what_to_do() {
         .spawn(&AgentSpec::new(dir.path().join("missing")))
         .unwrap_err();
     assert!(matches!(error, SpawnError::BadCwd(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn describing_reports_who_is_signed_in_and_the_models_on_offer() {
+    let status = r#"{"loggedIn":true,"authMethod":"claude.ai","email":"ada@example.com","subscriptionType":"max"}"#;
+    let info = describe(DESCRIBES, status).await;
+    assert_eq!(info.status, ProviderStatus::Ready, "{:?}", info.problem);
+    assert_eq!(info.version.as_deref(), Some("9.9.9"));
+    assert_eq!(info.account.as_deref(), Some("ada@example.com · Max plan"));
+    assert!(!info.needs_sign_in);
+    let models: Vec<(&str, Option<&str>, usize)> = info
+        .models
+        .iter()
+        .map(|m| (m.id.as_str(), m.resolved.as_deref(), m.efforts.len()))
+        .collect();
+    assert_eq!(
+        models,
+        [
+            ("default", Some("claude-big-9"), 3),
+            ("small", Some("claude-small-9"), 0)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_cli_that_is_not_signed_in_is_not_called_ready() {
+    let info = describe(DESCRIBES, r#"{"loggedIn":false,"authMethod":"none"}"#).await;
+    assert_eq!(info.status, ProviderStatus::Unavailable);
+    assert!(info.needs_sign_in, "which signing in would fix");
+    assert!(info.problem.unwrap().contains("not signed in"));
+    assert_eq!(info.models.len(), 2, "what it offers is still known");
+}
+
+#[tokio::test]
+async fn an_older_cli_is_taken_at_its_word() {
+    // It cannot say who is signed in or what it has, so it gets the usual names and a try.
+    let info = describe(OLD, "").await;
+    assert_eq!(info.status, ProviderStatus::Ready, "{:?}", info.problem);
+    assert_eq!(info.version.as_deref(), Some("1.0.0"));
+    assert_eq!(info.account, None);
+    let models: Vec<&str> = info.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(models, ["opus", "sonnet", "haiku"]);
+}
+
+#[tokio::test]
+async fn signing_in_runs_the_clis_own_sign_in() {
+    let sign_in = ClaudeCode::default().sign_in().expect("it has one");
+    let args: Vec<_> = sign_in
+        .command
+        .as_std()
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(args, ["auth", "login"]);
+    assert!(sign_in.accepts_code);
 }

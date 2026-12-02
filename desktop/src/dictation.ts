@@ -15,6 +15,11 @@ interface DictationState {
   /** While recording: how loud it is, 0 to 1, and for how long it has run. */
   level: number;
   elapsedMs: number;
+  /**
+   * While recording, and until the words arrive: what has been made out so far. It is shown
+   * beside the field and never put into it, because it changes as more is said.
+   */
+  partial: string;
   /** A field whose microphone was pressed before there was a speech model to use. */
   waiting: string | null;
   setupOpen: boolean;
@@ -65,11 +70,15 @@ function hints(): string[] {
   return [...names].filter((name) => name.trim() !== '').slice(0, 40);
 }
 
+/** Nothing heard: how a recording begins, and what is left of one when it is over. */
+const QUIET = { level: 0, elapsedMs: 0, partial: '' };
+
 export const useDictation = create<DictationState>()((set, get) => ({
   status: null,
   field: null,
   level: 0,
   elapsedMs: 0,
+  partial: '',
   waiting: null,
   setupOpen: false,
   settingsOpen: false,
@@ -94,13 +103,13 @@ export const useDictation = create<DictationState>()((set, get) => ({
     if (status.phase === 'recording' && current === field) return get().send({ type: 'finish' });
     if (status.phase !== 'idle') return;
     if (!chosenModel(status)?.installed) return set({ waiting: field, setupOpen: true });
-    set({ field, level: 0, elapsedMs: 0 });
+    set({ field, ...QUIET });
     get().send({ type: 'start', hints: hints() });
   },
 
   cancel() {
     if (get().field) get().send({ type: 'cancel' });
-    set({ field: null, level: 0, elapsedMs: 0 });
+    set({ field: null, ...QUIET });
   },
 
   closeSetup: () => set({ setupOpen: false, waiting: null }),
@@ -124,13 +133,17 @@ function heard(update: VoiceUpdate): void {
     case 'level':
       useDictation.setState({ level: update.level, elapsedMs: update.elapsed_ms });
       break;
+    case 'partial':
+      // One that arrives after the recording was thrown away belongs to nothing.
+      if (state.field) useDictation.setState({ partial: update.text });
+      break;
     case 'heard':
       if (state.field) fields.get(state.field)?.(update.text);
-      useDictation.setState({ field: null, level: 0, elapsedMs: 0 });
+      useDictation.setState({ field: null, ...QUIET });
       break;
     case 'problem':
       useStore.getState().toast('warn', update.text);
-      useDictation.setState({ field: null, level: 0, elapsedMs: 0 });
+      useDictation.setState({ field: null, ...QUIET });
       break;
   }
 }

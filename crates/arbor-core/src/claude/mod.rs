@@ -7,19 +7,21 @@
 mod decode;
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::pin::Pin;
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::AsyncWriteExt;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::agent::{
     AgentCommand, AgentHandle, AgentSpec, ModelChoice, PermissionMode, Provider, ProviderInfo,
-    ProviderStatus, Role, SpawnError,
+    ProviderStatus, Role, SignInCommand, SpawnError, Stage,
 };
 use crate::event::{AgentEvent, NoticeLevel};
 use crate::process::{Io, pump, terminate, write_line};
@@ -37,6 +39,13 @@ pub struct ClaudeCode {
     /// Environment variables for the CLI, on top of this process's own. A desktop app started
     /// from the Dock needs this to hand over the `PATH` a terminal would have had.
     pub env: Vec<(String, String)>,
+    /// What cards call this account of the CLI: "claude" for its usual one.
+    pub name: String,
+    /// What people call it.
+    pub label: String,
+    /// Where the CLI keeps its sign-in and everything else it remembers, for an account other
+    /// than its usual one. `None` is wherever the CLI keeps them by itself.
+    pub home: Option<PathBuf>,
 }
 
 impl Default for ClaudeCode {
@@ -46,9 +55,24 @@ impl Default for ClaudeCode {
             subscription_only: true,
             wire_log_dir: None,
             env: Vec::new(),
+            name: "claude".to_owned(),
+            label: "Claude Code".to_owned(),
+            home: None,
         }
     }
 }
+
+/// What a second account has in common with the first: how the CLI is set up, as against who
+/// is signed in. Each is the usual account's own file or folder, which the new home points to.
+const SHARED: [&str; 7] = [
+    "settings.json",
+    "CLAUDE.md",
+    "skills",
+    "agents",
+    "commands",
+    "plugins",
+    "keybindings.json",
+];
 
 impl ClaudeCode {
     fn command(&self, spec: &AgentSpec) -> Command {
@@ -67,8 +91,12 @@ impl ClaudeCode {
             "--permission-prompt-tool",
             "stdio",
         ]);
-        if let Some(model) = &spec.model {
+        // "default" is how the CLI's own list names leaving the choice to it.
+        if let Some(model) = spec.model.as_deref().filter(|model| *model != "default") {
             command.args(["--model", model]);
+        }
+        if let Some(effort) = &spec.effort {
+            command.args(["--effort", effort]);
         }
         match spec.permission_mode {
             PermissionMode::Default => {}
@@ -82,7 +110,9 @@ impl ClaudeCode {
                 command.args(["--permission-mode", "bypassPermissions"]);
             }
         }
-        if let Some(brief) = architect_brief(&spec.team, spec.instructions.as_deref()) {
+        if let Some(brief) =
+            architect_brief(&spec.team, &spec.stages, spec.instructions.as_deref())
+        {
             command.args(["--append-system-prompt", &brief]);
         }
         if let Some(session) = &spec.resume {
@@ -135,19 +165,18 @@ impl ClaudeCode {
                         "description": role.description,
                         "prompt": role.instructions,
                     });
-                    if let Some(model) = &role.model {
-                        agent["model"] = model.clone().into();
+                    if let Some(model) = role.model.as_deref().filter(|m| *m != "default") {
+                        agent["model"] = model.into();
+                    }
+                    if let Some(effort) = &role.effort {
+                        agent["effort"] = effort.clone().into();
                     }
                     (role.name.clone(), agent)
                 })
                 .collect();
             command.args(["--agents", &serde_json::Value::Object(agents).to_string()]);
         }
-        command.envs(self.env.iter().map(|(name, value)| (name, value)));
-        // After `env`, so that nothing set there can bring the key back.
-        if self.subscription_only {
-            command.env_remove("ANTHROPIC_API_KEY");
-        }
+        self.environment(&mut command);
         command
             .current_dir(&spec.cwd)
             .stdin(Stdio::piped())
@@ -160,11 +189,55 @@ impl ClaudeCode {
         command.process_group(0);
         command
     }
+
+    /// The environment every run of the CLI gets, so that asking it who is signed in gives the
+    /// answer an agent would get.
+    fn environment(&self, command: &mut Command) {
+        command.envs(self.env.iter().map(|(name, value)| (name, value)));
+        // After `env`, so that nothing set there can bring the key back.
+        if self.subscription_only {
+            command.env_remove("ANTHROPIC_API_KEY");
+        }
+        // Another account lives in a home of its own, sign-in and all.
+        if let Some(home) = &self.home {
+            command.env("CLAUDE_CONFIG_DIR", home);
+        }
+    }
+
+    /// Where the usual account keeps what it remembers.
+    fn usual_home(&self) -> Option<PathBuf> {
+        let set = |name: &str| {
+            self.env
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.into())
+                .or_else(|| std::env::var_os(name))
+        };
+        set("CLAUDE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .or_else(|| set("HOME").map(|home| PathBuf::from(home).join(".claude")))
+    }
+
+    /// The CLI run for an answer on its output rather than as an agent.
+    fn asking(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(&self.binary);
+        command.args(args);
+        self.environment(&mut command);
+        command
+            // Nowhere in particular: what is asked here has nothing to do with any project.
+            .current_dir(std::env::temp_dir())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        command
+    }
 }
 
-/// What the agent that leads `workers` is told about doing so, followed by any `extra`
-/// instructions of the person's own. `None` when there is nothing to add to the CLI's defaults.
-pub fn architect_brief(workers: &[Role], extra: Option<&str>) -> Option<String> {
+/// What the agent that leads `workers` is told about doing so and about the `stages` to do it
+/// in, followed by any `extra` instructions of the person's own. `None` when there is nothing
+/// to add to the CLI's defaults.
+pub fn architect_brief(workers: &[Role], stages: &[Stage], extra: Option<&str>) -> Option<String> {
     let mut brief = String::new();
     if !workers.is_empty() {
         brief.push_str(
@@ -180,6 +253,13 @@ pub fn architect_brief(workers: &[Role], extra: Option<&str>) -> Option<String> 
             brief.push_str(&format!("- {}: {}\n", role.name, role.description.trim()));
         }
     }
+    if let Some(plan) = crate::plan::brief(stages, workers, str::to_owned) {
+        if !brief.is_empty() {
+            brief.push('\n');
+        }
+        brief.push_str(&plan);
+        brief.push('\n');
+    }
     if let Some(extra) = extra.map(str::trim).filter(|extra| !extra.is_empty()) {
         if !brief.is_empty() {
             brief.push('\n');
@@ -189,56 +269,216 @@ pub fn architect_brief(workers: &[Role], extra: Option<&str>) -> Option<String> 
     (!brief.is_empty()).then_some(brief)
 }
 
-/// How long `claude --version` gets to answer.
-const DESCRIBE_DEADLINE: Duration = Duration::from_secs(15);
+/// How long the CLI gets to answer each thing it is asked about itself.
+const DESCRIBE_DEADLINE: Duration = Duration::from_secs(20);
+
+/// What the CLI printed when run with `command`, if it ran and finished in time.
+async fn output_of(mut command: Command) -> Option<String> {
+    let child = command.spawn().ok()?;
+    let output = timeout(DESCRIBE_DEADLINE, child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Who the CLI says is signed in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Login {
+    signed_in: bool,
+    /// Who, and on what plan, in a few words.
+    account: Option<String>,
+}
+
+/// `subscriptionType` as people say it: "max" is the Max plan.
+fn plan(kind: &str) -> Option<String> {
+    let kind = kind.trim();
+    let mut letters = kind.chars();
+    let first = letters.next()?;
+    Some(format!(
+        "{}{} plan",
+        first.to_uppercase(),
+        letters.as_str().replace('_', " ")
+    ))
+}
+
+/// What `claude auth status --json` says. `None` if it is not that command's output, as from
+/// a CLI too old to have it.
+fn login_from(status: &str) -> Option<Login> {
+    let status: Value = serde_json::from_str(status.trim()).ok()?;
+    let signed_in = status["loggedIn"].as_bool()?;
+    let text = |name: &str| status[name].as_str().filter(|text| !text.trim().is_empty());
+    let method = text("authMethod").unwrap_or_default();
+    let account = if !signed_in {
+        None
+    } else if method.contains("api") || method.contains("console") {
+        // The key itself is hidden from agents, but one the CLI was given another way is not.
+        Some("API account, billed per token".to_owned())
+    } else {
+        let plan = text("subscriptionType").and_then(plan);
+        match (text("email"), plan) {
+            (Some(email), Some(plan)) => Some(format!("{email} · {plan}")),
+            (Some(email), None) => Some(email.to_owned()),
+            (None, Some(plan)) => Some(plan),
+            (None, None) => Some("Signed in".to_owned()),
+        }
+    };
+    Some(Login { signed_in, account })
+}
+
+/// The models in the CLI's answer to being initialised: what its own model picker offers the
+/// account that is signed in, each with the effort levels it can be asked for.
+fn models_from(answer: &Value) -> Vec<ModelChoice> {
+    let listed = answer["models"].as_array().map(Vec::as_slice).unwrap_or_default();
+    listed
+        .iter()
+        .filter_map(|model| {
+            let id = model["value"].as_str().filter(|id| !id.is_empty())?;
+            let efforts = if model["supportsEffort"].as_bool().unwrap_or(false) {
+                model["supportedEffortLevels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|level| level.as_str().map(str::to_owned))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Some(ModelChoice {
+                id: id.to_owned(),
+                label: model["displayName"].as_str().unwrap_or(id).to_owned(),
+                note: model["description"].as_str().map(str::to_owned),
+                default: id == "default",
+                delegates: true,
+                resolved: model["resolvedModel"].as_str().map(str::to_owned),
+                efforts,
+                default_effort: None,
+            })
+        })
+        .collect()
+}
+
+/// The models offered when the CLI will not say which it has: the names it resolves to its
+/// current models itself, so they do not go stale.
+fn usual_models() -> Vec<ModelChoice> {
+    [
+        ("opus", "Opus", "Most capable. For the architect."),
+        ("sonnet", "Sonnet", "Balanced. For well-specified changes."),
+        (
+            "haiku",
+            "Haiku",
+            "Fastest and cheapest. For looking things up and checking.",
+        ),
+    ]
+    .into_iter()
+    .map(|(id, label, note)| ModelChoice {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        note: Some(note.to_owned()),
+        default: false,
+        delegates: true,
+        resolved: None,
+        efforts: ["low", "medium", "high"].map(str::to_owned).to_vec(),
+        default_effort: None,
+    })
+    .collect()
+}
+
+/// Start the CLI as an agent would be, ask it to describe itself, and let it go without
+/// sending it anything to do. `None` if it stopped talking before answering.
+async fn ask_about(mut child: Child) -> Option<Value> {
+    const ID: &str = "arbor-describe";
+    let mut stdin = child.stdin.take()?;
+    let mut lines = BufReader::new(child.stdout.take()?).lines();
+    write_line(
+        &mut stdin,
+        &serde_json::json!({
+            "type": "control_request",
+            "request_id": ID,
+            "request": { "subtype": "initialize" },
+        }),
+    )
+    .await
+    .ok()?;
+    let mut answer = None;
+    while let Some(line) = lines.next_line().await.ok()? {
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if message["type"] == "control_response" && message["response"]["request_id"] == ID {
+            answer = Some(message["response"]["response"].clone());
+            break;
+        }
+    }
+    drop(stdin);
+    terminate(&mut child).await;
+    answer
+}
+
+/// Point `home` at each of the settings the account in `usual` has, so that the two behave
+/// alike in everything but who is signed in. What is already in `home` is left as it is.
+fn share_settings(usual: &Path, home: &Path) {
+    for shared in SHARED {
+        let (theirs, ours) = (usual.join(shared), home.join(shared));
+        if theirs.exists() && ours.symlink_metadata().is_err() {
+            #[cfg(unix)]
+            let _ = std::os::unix::fs::symlink(&theirs, &ours);
+            #[cfg(not(unix))]
+            let _ = (&theirs, &ours);
+        }
+    }
+}
 
 impl Provider for ClaudeCode {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn label(&self) -> &str {
+        &self.label
+    }
+
+    fn kind(&self) -> &str {
         "claude"
     }
 
-    fn label(&self) -> &'static str {
-        "Claude Code"
+    fn another(&self, name: &str, label: &str, home: &Path) -> Option<Arc<dyn Provider>> {
+        std::fs::create_dir_all(home).ok()?;
+        if let Some(usual) = self.usual_home().filter(|usual| usual != home) {
+            share_settings(&usual, home);
+        }
+        Some(Arc::new(Self {
+            name: name.to_owned(),
+            label: label.to_owned(),
+            home: Some(home.to_owned()),
+            ..self.clone()
+        }))
     }
 
     fn describe(&self) -> Pin<Box<dyn Future<Output = ProviderInfo> + Send>> {
-        let mut command = Command::new(&self.binary);
-        command
-            .arg("--version")
-            .envs(self.env.iter().map(|(name, value)| (name, value)))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
+        let mut version = self.asking(&["--version"]);
+        let status = self.asking(&["auth", "status", "--json"]);
+        let mut session = self.asking(&[
+            "--print",
+            "--output-format",
+            "stream-json",
+            "--input-format",
+            "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+        ]);
+        session.stdin(Stdio::piped());
+        #[cfg(unix)]
+        session.process_group(0);
         let binary = self.binary.display().to_string();
         let mut info = ProviderInfo::checking(self);
-        // The names Claude Code itself resolves to its current models, so they do not go stale.
-        info.models = [
-            ("opus", "Opus", "Most capable. For the architect."),
-            ("sonnet", "Sonnet", "Balanced. For well-specified changes."),
-            (
-                "haiku",
-                "Haiku",
-                "Fastest and cheapest. For looking things up and checking.",
-            ),
-        ]
-        .into_iter()
-        .map(|(id, label, note)| ModelChoice {
-            id: id.to_owned(),
-            label: label.to_owned(),
-            note: Some(note.to_owned()),
-            default: false,
-            delegates: true,
-        })
-        .collect();
         Box::pin(async move {
-            let answer = match command.spawn() {
+            let answer = match version.spawn() {
                 Ok(child) => timeout(DESCRIBE_DEADLINE, child.wait_with_output()).await,
                 Err(error) => Ok(Err(error)),
             };
             match answer {
                 Ok(Ok(output)) if output.status.success() => {
-                    info.status = ProviderStatus::Ready;
                     // "2.1.333 (Claude Code)"
                     info.version = String::from_utf8_lossy(&output.stdout)
                         .split_whitespace()
@@ -248,16 +488,67 @@ impl Provider for ClaudeCode {
                 Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                     info.status = ProviderStatus::Unavailable;
                     info.problem = Some(format!(
-                        "The Claude Code CLI (`{binary}`) was not found. Install it and run \
-                         `claude` once to sign in."
+                        "The Claude Code CLI (`{binary}`) was not found. Install it, then sign \
+                         in here."
                     ));
+                    return info;
                 }
                 _ => {
                     info.status = ProviderStatus::Unavailable;
                     info.problem = Some(format!("`{binary} --version` did not run properly."));
+                    return info;
+                }
+            }
+
+            // Who is signed in, and what the CLI offers them: asked at the same time, since
+            // each means starting it.
+            let described = async {
+                match session.spawn() {
+                    Ok(child) => timeout(DESCRIBE_DEADLINE, ask_about(child))
+                        .await
+                        .ok()
+                        .flatten(),
+                    Err(_) => None,
+                }
+            };
+            let (status, described) = tokio::join!(output_of(status), described);
+            info.models = described.as_ref().map(models_from).unwrap_or_default();
+            if info.models.is_empty() {
+                info.models = usual_models();
+            }
+            info.status = ProviderStatus::Ready;
+            // A CLI too old to say who is signed in is taken at its word when it is used.
+            if let Some(login) = status.as_deref().and_then(login_from) {
+                info.account = login.account;
+                if !login.signed_in {
+                    info.status = ProviderStatus::Unavailable;
+                    info.needs_sign_in = true;
+                    info.problem = Some(
+                        "Claude Code is not signed in, or its sign-in has expired.".to_owned(),
+                    );
                 }
             }
             info
+        })
+    }
+
+    fn can_have_another(&self) -> bool {
+        true
+    }
+
+    fn sign_out(&self) -> Option<Command> {
+        Some(self.asking(&["auth", "logout"]))
+    }
+
+    fn sign_in(&self) -> Option<SignInCommand> {
+        let mut command = Command::new(&self.binary);
+        command.args(["auth", "login"]);
+        self.environment(&mut command);
+        Some(SignInCommand {
+            command,
+            // The page it sends people to when their browser cannot come back by itself shows
+            // a code, which it reads from its input.
+            accepts_code: true,
         })
     }
 
@@ -434,6 +725,183 @@ mod tests {
     }
 
     #[test]
+    fn the_model_and_effort_chosen_for_each_agent_reach_the_cli() {
+        let spec = AgentSpec {
+            model: Some("claude-opus-5-5".into()),
+            effort: Some("xhigh".into()),
+            team: vec![Role {
+                name: "checker".into(),
+                description: "Checks.".into(),
+                instructions: "You check.".into(),
+                model: Some("haiku".into()),
+                effort: Some("low".into()),
+            }],
+            ..AgentSpec::new("/work")
+        };
+        let args = args(&spec);
+        assert!(args.windows(2).any(|pair| pair == ["--model", "claude-opus-5-5"]));
+        assert!(args.windows(2).any(|pair| pair == ["--effort", "xhigh"]));
+        let at = args.iter().position(|arg| arg == "--agents").unwrap();
+        let agents: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
+        assert_eq!(agents["checker"]["model"], "haiku");
+        assert_eq!(agents["checker"]["effort"], "low");
+
+        // "default" is the CLI's name for leaving the choice to it, not a model to ask for.
+        let spec = AgentSpec {
+            model: Some("default".into()),
+            ..AgentSpec::new("/work")
+        };
+        let args = self::args(&spec);
+        assert!(!args.contains(&"--model".to_owned()), "{args:?}");
+        assert!(!args.contains(&"--effort".to_owned()), "{args:?}");
+    }
+
+    #[test]
+    fn the_stages_to_work_in_are_part_of_what_the_architect_is_told() {
+        let worker = |name: &str| Role {
+            name: name.into(),
+            description: "Does its part.".into(),
+            instructions: String::new(),
+            model: None,
+            effort: None,
+        };
+        let spec = AgentSpec {
+            team: vec![worker("builder"), worker("reviewer")],
+            stages: vec![
+                crate::agent::Stage {
+                    name: "Build".into(),
+                    workers: vec!["builder".into()],
+                    back_to: None,
+                    max_rounds: 3,
+                },
+                crate::agent::Stage {
+                    name: "Review".into(),
+                    workers: vec!["reviewer".into()],
+                    back_to: Some(0),
+                    max_rounds: 1,
+                },
+            ],
+            instructions: Some("Prefer small changes.".into()),
+            ..AgentSpec::new("/work")
+        };
+        let args = args(&spec);
+        let at = args
+            .iter()
+            .position(|arg| arg == "--append-system-prompt")
+            .unwrap();
+        let brief = &args[at + 1];
+        // Who the workers are, then the order to use them in, then the person's own words.
+        let (workers, plan, own) = (
+            brief.find("- builder: Does its part.").unwrap(),
+            brief.find("1. Build: builder.").unwrap(),
+            brief.find("Prefer small changes.").unwrap(),
+        );
+        assert!(workers < plan && plan < own, "{brief}");
+        assert!(brief.contains("go back to stage 1 (Build)"), "{brief}");
+        assert!(brief.contains("Go back at most once"), "{brief}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_account_is_the_same_cli_with_a_home_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let usual = dir.path().join("usual");
+        std::fs::create_dir_all(usual.join("skills")).unwrap();
+        std::fs::write(usual.join("settings.json"), "{}").unwrap();
+        std::fs::write(usual.join(".credentials.json"), "the first account's").unwrap();
+        let claude = ClaudeCode {
+            env: vec![("CLAUDE_CONFIG_DIR".into(), usual.display().to_string())],
+            ..ClaudeCode::default()
+        };
+        assert_eq!((claude.name(), claude.kind()), ("claude", "claude"));
+
+        let home = dir.path().join("accounts/claude-2");
+        let second = claude.another("claude-2", "Claude Code 2", &home).unwrap();
+        assert_eq!(
+            (second.name(), second.label(), second.kind()),
+            ("claude-2", "Claude Code 2", "claude")
+        );
+        // How the CLI is set up is shared with the usual account; who is signed in is not.
+        let linked = |name: &str| {
+            home.join(name)
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.file_type().is_symlink())
+        };
+        assert!(linked("settings.json") && linked("skills"));
+        assert!(!home.join("CLAUDE.md").exists(), "the usual account has none");
+        assert!(!home.join(".credentials.json").exists());
+
+        // Everything the second account runs is pointed at its own home, whatever the
+        // environment said before.
+        let sign_in = second.sign_in().unwrap();
+        let at = sign_in
+            .command
+            .as_std()
+            .get_envs()
+            .filter(|(name, _)| *name == OsStr::new("CLAUDE_CONFIG_DIR"))
+            .last()
+            .and_then(|(_, value)| value.map(PathBuf::from));
+        assert_eq!(at.as_deref(), Some(home.as_path()));
+        // Setting it up again later, as when the application restarts, changes nothing.
+        assert!(claude.another("claude-2", "Claude Code 2", &home).is_some());
+        assert!(linked("settings.json"));
+    }
+
+    #[test]
+    fn who_is_signed_in_is_read_from_the_clis_own_answer() {
+        // As a CLI whose sign-in ran out answers.
+        let out = r#"{ "loggedIn": false, "authMethod": "none", "apiProvider": "firstParty" }"#;
+        assert_eq!(
+            login_from(out),
+            Some(Login {
+                signed_in: false,
+                account: None
+            })
+        );
+        let subscription = r#"{ "loggedIn": true, "authMethod": "claude.ai",
+            "email": "ada@example.com", "subscriptionType": "max" }"#;
+        assert_eq!(
+            login_from(subscription).unwrap().account.as_deref(),
+            Some("ada@example.com · Max plan")
+        );
+        let nameless = r#"{ "loggedIn": true, "authMethod": "claude.ai" }"#;
+        assert_eq!(
+            login_from(nameless).unwrap().account.as_deref(),
+            Some("Signed in")
+        );
+        let key = r#"{ "loggedIn": true, "authMethod": "api_key" }"#;
+        assert_eq!(
+            login_from(key).unwrap().account.as_deref(),
+            Some("API account, billed per token")
+        );
+        // An older CLI, which has no such command and prints its help instead.
+        assert_eq!(login_from("Usage: claude [options]"), None);
+        assert_eq!(login_from("{}"), None);
+    }
+
+    #[test]
+    fn the_models_offered_are_the_ones_the_cli_lists() {
+        let answer = serde_json::json!({ "models": [
+            { "value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
+              "description": "Use the default model", "supportsEffort": true,
+              "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"] },
+            { "value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku",
+              "description": "Fastest", "supportsEffort": false, "supportedEffortLevels": ["low"] },
+            { "displayName": "Nameless" },
+        ] });
+        let models = models_from(&answer);
+        assert_eq!(models.len(), 2, "one without a name to pass cannot be chosen");
+        assert_eq!(models[0].id, "default");
+        assert!(models[0].default);
+        assert_eq!(models[0].resolved.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(models[0].efforts, ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(models[1].label, "Haiku");
+        assert!(!models[1].default);
+        assert!(models[1].efforts.is_empty(), "it says it takes no effort level");
+        assert!(models_from(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
     fn a_team_is_passed_as_custom_agents() {
         let spec = AgentSpec {
             team: vec![
@@ -442,12 +910,14 @@ mod tests {
                     description: "Finds things.".into(),
                     instructions: "You only read.".into(),
                     model: Some("haiku".into()),
+                    effort: None,
                 },
                 Role {
                     name: "builder".into(),
                     description: "Changes code.".into(),
                     instructions: "You implement the brief.".into(),
                     model: None,
+                    effort: None,
                 },
             ],
             ..AgentSpec::new("/work")

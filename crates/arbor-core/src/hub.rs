@@ -17,13 +17,17 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::agent::{AgentSpec, PermissionMode, Provider, ProviderInfo, ProviderStatus, ToolServer};
-use crate::board::{Board, Card, CardDraft, Column};
+use crate::agent::{
+    AgentSpec, PermissionMode, Provider, ProviderInfo, ProviderStatus, SignIn, ToolServer,
+};
+use crate::board::{Account, Board, Card, CardDraft, Column};
+use crate::plan::{Gate, PlanView};
 use crate::event::{
     AgentEvent, NoticeLevel, RateLimit, SessionInfo, TextKind, TurnOutcome, TurnSummary,
 };
 use crate::run::{Run, RunStatus};
 use crate::schedule::{self, Schedule, ScheduleDraft, ScheduleRun};
+use crate::signin;
 use crate::tools::{self, Callers, ToolCall, ToolReply, ToolSpec};
 use crate::transcript::{Answer, Entry};
 use crate::tree::{NodeId, NodeState, ROOT};
@@ -105,8 +109,30 @@ pub enum Command {
     RunSchedule {
         id: u64,
     },
-    /// Look again at which providers are installed and logged in, as after `codex login`.
+    /// Look again at which providers are installed and logged in.
     CheckProviders,
+    /// Run a provider's own sign-in: it opens the person's browser and waits for them there.
+    SignIn {
+        provider: String,
+    },
+    /// Hand a sign-in under way the code its page showed the person.
+    SignInCode {
+        provider: String,
+        code: String,
+    },
+    /// Call a sign-in off.
+    CancelSignIn {
+        provider: String,
+    },
+    /// Add another account of a CLI, by the name of that CLI's usual provider, and start
+    /// signing in to it. The accounts already there stay signed in as they are.
+    AddAccount {
+        kind: String,
+    },
+    /// Sign out of an account that was added and forget it, with what it kept on this machine.
+    RemoveAccount {
+        provider: String,
+    },
 }
 
 /// One change to what an interface shows. `seq` orders updates and lets an interface that
@@ -177,6 +203,8 @@ pub struct RunView {
     pub approvals: Vec<ApprovalView>,
     /// The agents, indexed by node id. The first is the architect.
     pub nodes: Vec<NodeView>,
+    /// Where the team is in the stages it was given, if it was given any.
+    pub plan: Option<PlanView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -203,6 +231,9 @@ pub struct NodeView {
     pub tokens: Option<u64>,
     pub tool_uses: Option<u64>,
     pub awaiting_approval: bool,
+    /// The stage of the plan this agent belongs to, counted from 0: its own role's, or that of
+    /// the worker it is working for.
+    pub stage: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -264,11 +295,33 @@ pub struct Hub {
 
 impl Hub {
     /// Load the board and start the task that owns it. Must be called within a Tokio runtime.
-    pub fn start(config: HubConfig) -> Self {
+    pub fn start(mut config: HubConfig) -> Self {
         let (messages, inbox) = mpsc::unbounded_channel();
         let (updates, _) = broadcast::channel(1024);
         let mut warnings = Vec::new();
         let board = load_board(&config.store, &mut warnings);
+
+        // The accounts added last time, each the same CLI in a home of its own.
+        let homes = config
+            .store
+            .parent()
+            .map_or_else(|| PathBuf::from("accounts"), |dir| dir.join("accounts"));
+        for account in &board.accounts {
+            let again = config
+                .providers
+                .iter()
+                .find(|provider| provider.name() == account.kind)
+                .and_then(|usual| {
+                    usual.another(&account.id, &account.label, &homes.join(&account.id))
+                });
+            match again {
+                Some(provider) => config.providers.push(provider),
+                None => warnings.push(format!(
+                    "The account \"{}\" could not be set up again.",
+                    account.label
+                )),
+            }
+        }
 
         // The tools agents use to reach other sessions. Without them everything else still works.
         let callers = Callers::default();
@@ -287,7 +340,7 @@ impl Hub {
         let providers = config
             .providers
             .iter()
-            .map(|provider| ProviderInfo::checking(provider.as_ref()))
+            .map(|provider| unchecked(provider.as_ref()))
             .collect();
         let mut state = State {
             config,
@@ -295,6 +348,9 @@ impl Hub {
             runs: HashMap::new(),
             providers,
             providers_dirty: false,
+            homes,
+            sign_ins: HashMap::new(),
+            next_sign_in: 0,
             usage: Vec::new(),
             warnings,
             seq: 0,
@@ -449,6 +505,12 @@ enum Message {
     },
     /// A provider's CLI has said what it offers.
     Described(ProviderInfo),
+    /// A sign-in under way has something to report.
+    SignIn {
+        provider: String,
+        attempt: u64,
+        progress: signin::Progress,
+    },
     Snapshot(oneshot::Sender<Snapshot>),
     Shutdown(oneshot::Sender<()>),
 }
@@ -474,6 +536,11 @@ struct State {
     /// What each provider's CLI offers, in the order they were configured.
     providers: Vec<ProviderInfo>,
     providers_dirty: bool,
+    /// Where accounts added beyond a CLI's usual one keep their sign-in, each in a folder.
+    homes: PathBuf,
+    /// Sign-ins under way, by provider, each with the number that tells it from an earlier one.
+    sign_ins: HashMap<String, (u64, signin::Running)>,
+    next_sign_in: u64,
     usage: Vec<UsageView>,
     warnings: Vec<String>,
     seq: u64,
@@ -528,9 +595,16 @@ impl State {
                     }
                     Some(Message::Described(info)) => {
                         if let Some(known) = self.providers.iter_mut().find(|p| p.id == info.id) {
+                            // Looking again says nothing about a sign-in that is under way.
+                            let (sign_in, can_add) = (known.sign_in.take(), known.can_add);
                             *known = info;
+                            known.sign_in = sign_in;
+                            known.can_add = can_add;
                             self.providers_dirty = true;
                         }
+                    }
+                    Some(Message::SignIn { provider, attempt, progress }) => {
+                        self.sign_in_progress(&provider, attempt, progress);
                     }
                     Some(Message::Snapshot(reply)) => {
                         self.flush();
@@ -676,6 +750,196 @@ impl State {
                 self.providers_dirty = true;
                 self.check_providers();
             }
+            Command::SignIn { provider } => self.sign_in(&provider),
+            Command::SignInCode { provider, code } => {
+                if let Some((_, running)) = self.sign_ins.get(&provider) {
+                    running.code(&code);
+                }
+            }
+            Command::CancelSignIn { provider } => {
+                // Dropping it stops the CLI that was waiting.
+                if self.sign_ins.remove(&provider).is_some() {
+                    self.set_sign_in(&provider, None);
+                    // An account added a moment ago has never been looked at: the sign-in was
+                    // to come first. Called off, it is looked at now.
+                    self.check_provider(&provider);
+                }
+            }
+            Command::AddAccount { kind } => self.add_account(&kind),
+            Command::RemoveAccount { provider } => self.remove_account(&provider),
+        }
+    }
+
+    /// Set up another account of the CLI whose usual provider is called `kind`, and begin
+    /// signing in to it.
+    fn add_account(&mut self, kind: &str) {
+        let Some(usual) = self.provider(kind).filter(|usual| usual.name() == usual.kind()) else {
+            return;
+        };
+        let taken = |id: &str| {
+            self.config.providers.iter().any(|p| p.name() == id) || self.homes.join(id).exists()
+        };
+        let Some(n) = (2..1000).find(|n| !taken(&format!("{kind}-{n}"))) else {
+            return;
+        };
+        let (id, label) = (format!("{kind}-{n}"), format!("{} {n}", usual.label()));
+        let Some(provider) = usual.another(&id, &label, &self.homes.join(&id)) else {
+            return self.notify(
+                NoticeLevel::Error,
+                &format!(
+                    "Another {} account could not be set up: it needs a folder of its own in \
+                     {}, which could not be made.",
+                    usual.label(),
+                    self.homes.display()
+                ),
+            );
+        };
+        self.providers.push(unchecked(provider.as_ref()));
+        self.providers_dirty = true;
+        self.board.accounts.push(Account {
+            id: id.clone(),
+            kind: kind.to_owned(),
+            label,
+        });
+        self.board_dirty = true;
+        let signs_in = provider.sign_in().is_some();
+        self.config.providers.push(provider);
+        // Nobody is signed in to it yet, which is what adding it was for.
+        if signs_in {
+            self.sign_in(&id);
+        } else {
+            self.check_provider(&id);
+        }
+    }
+
+    /// Forget an account that was added: sign it out, and remove what it kept here.
+    fn remove_account(&mut self, id: &str) {
+        if !self.board.accounts.iter().any(|account| account.id == id) {
+            return;
+        }
+        let busy = self
+            .runs
+            .values()
+            .any(|tracked| tracked.provider == id && tracked.run.is_live());
+        if busy {
+            return self.notify(
+                NoticeLevel::Warn,
+                "Features are running on that account. Stop them before removing it.",
+            );
+        }
+        self.sign_ins.remove(id);
+        let provider = self.provider(id);
+        self.config.providers.retain(|provider| provider.name() != id);
+        self.providers.retain(|provider| provider.id != id);
+        self.providers_dirty = true;
+        self.board.accounts.retain(|account| account.id != id);
+        self.board_dirty = true;
+        self.usage.retain(|usage| usage.provider != id);
+
+        // Signing out tells the provider's servers too; then the folder goes, sign-in and all.
+        let home = self.homes.join(id);
+        let sign_out = provider.and_then(|provider| provider.sign_out());
+        tokio::spawn(async move {
+            if let Some(mut sign_out) = sign_out
+                && let Ok(mut child) = sign_out.kill_on_drop(true).spawn()
+            {
+                let _ = tokio::time::timeout(Duration::from_secs(20), child.wait()).await;
+            }
+            let _ = tokio::fs::remove_dir_all(&home).await;
+        });
+    }
+
+    /// Ask one provider's CLI what it offers.
+    fn check_provider(&mut self, name: &str) {
+        let (Some(provider), Some(messages)) = (self.provider(name), self.messages.upgrade())
+        else {
+            return;
+        };
+        let describing = provider.describe();
+        tokio::spawn(async move {
+            let _ = messages.send(Message::Described(describing.await));
+        });
+    }
+
+    /// Run a provider's own sign-in for the person. How it goes arrives as messages.
+    fn sign_in(&mut self, name: &str) {
+        if self.sign_ins.contains_key(name) {
+            return;
+        }
+        let Some(provider) = self.provider(name) else {
+            return;
+        };
+        let Some(command) = provider.sign_in() else {
+            return self.notify(
+                NoticeLevel::Warn,
+                &format!(
+                    "{} cannot be signed in to from here. Sign in with its own app or CLI, then \
+                     check again.",
+                    provider.label()
+                ),
+            );
+        };
+        self.next_sign_in += 1;
+        let attempt = self.next_sign_in;
+        let (messages, id) = (self.messages.clone(), name.to_owned());
+        let started = signin::start(command, move |progress| {
+            if let Some(messages) = messages.upgrade() {
+                let _ = messages.send(Message::SignIn {
+                    provider: id.clone(),
+                    attempt,
+                    progress,
+                });
+            }
+        });
+        match started {
+            Ok(running) => {
+                let accepts_code = running.accepts_code;
+                self.sign_ins.insert(name.to_owned(), (attempt, running));
+                self.set_sign_in(
+                    name,
+                    Some(SignIn {
+                        url: None,
+                        accepts_code,
+                    }),
+                );
+            }
+            Err(why) => self.notify(NoticeLevel::Error, &why),
+        }
+    }
+
+    fn sign_in_progress(&mut self, name: &str, attempt: u64, progress: signin::Progress) {
+        if self.sign_ins.get(name).map(|(current, _)| *current) != Some(attempt) {
+            // Left over from a sign-in that was called off.
+            return;
+        }
+        match progress {
+            signin::Progress::Url(url) => {
+                if let Some(provider) = self.providers.iter_mut().find(|p| p.id == name)
+                    && let Some(sign_in) = &mut provider.sign_in
+                {
+                    sign_in.url = Some(url);
+                    self.providers_dirty = true;
+                }
+            }
+            signin::Progress::Finished(outcome) => {
+                self.sign_ins.remove(name);
+                self.set_sign_in(name, None);
+                if let Err(why) = outcome {
+                    self.notify(NoticeLevel::Error, &why);
+                }
+                // Either way, the CLI is the one to say who is signed in now.
+                if let Some(provider) = self.providers.iter_mut().find(|p| p.id == name) {
+                    provider.status = ProviderStatus::Checking;
+                }
+                self.check_providers();
+            }
+        }
+    }
+
+    fn set_sign_in(&mut self, name: &str, sign_in: Option<SignIn>) {
+        if let Some(provider) = self.providers.iter_mut().find(|p| p.id == name) {
+            provider.sign_in = sign_in;
+            self.providers_dirty = true;
         }
     }
 
@@ -840,9 +1104,14 @@ impl State {
             return;
         }
         tracked.dirty = true;
+        let mut signed_out = false;
         match &event {
             AgentEvent::TurnStarted => tracked.working_since_ms = Some(now_ms()),
-            AgentEvent::TurnFinished(_) | AgentEvent::Exited { .. } => {
+            AgentEvent::TurnFinished(turn) => {
+                tracked.working_since_ms = None;
+                signed_out = matches!(&turn.outcome, TurnOutcome::Failed(why) if is_about_signing_in(why));
+            }
+            AgentEvent::Exited { .. } => {
                 tracked.working_since_ms = None;
             }
             AgentEvent::RateLimit(limit) => {
@@ -871,9 +1140,33 @@ impl State {
         let resumed = matches!(event, AgentEvent::TurnStarted);
         let exited = matches!(event, AgentEvent::Exited { .. });
         tracked.run.apply(event);
-        let handed_over = handed_over(&tracked.run);
+        // The plan the team was given is the architect's to carry out, but not to drop: one
+        // that has gone back more often than allowed is told so at once, and one that would
+        // hand over work its last stage has not seen is sent back to run that stage first.
+        if let Some(told) = tracked.run.plan.urgent() {
+            tracked
+                .run
+                .remind(&told, "Arbor told the architect it has reached the limit on going back.");
+        }
+        let mut handed_over = handed_over(&tracked.run);
+        if handed_over {
+            handed_over = match tracked.run.plan.handed_over() {
+                Gate::Open => true,
+                Gate::Waiting => false,
+                // With no agent left to tell, the work is the person's to look at as it is.
+                Gate::Ask(told) => !tracked.run.remind(
+                    &told,
+                    "Arbor asked the architect to run the plan's last stage before handing over.",
+                ),
+            };
+        }
         if exited {
             self.forget_callers(card, generation);
+        }
+        if signed_out {
+            // The CLI's sign-in ran out since it was last asked. Looking again is what turns
+            // "ready" into an offer to sign in.
+            self.check_providers();
         }
 
         // Keep the card where the work is. The architect picking up again, which it does by
@@ -1381,6 +1674,30 @@ impl State {
     }
 }
 
+/// What is known of a provider before its CLI has been asked anything.
+fn unchecked(provider: &dyn Provider) -> ProviderInfo {
+    let mut info = ProviderInfo::checking(provider);
+    // Another account is added to a CLI's usual one, not to one that was itself added.
+    info.can_add = provider.can_have_another() && provider.name() == provider.kind();
+    info
+}
+
+/// Whether a turn failed because the CLI is not signed in, going by what it said.
+fn is_about_signing_in(why: &str) -> bool {
+    let why = why.to_lowercase();
+    [
+        "authenticate",
+        "/login",
+        "oauth",
+        "not logged in",
+        "not signed in",
+        "invalid api key",
+        "unauthorized",
+    ]
+    .iter()
+    .any(|sign| why.contains(sign))
+}
+
 /// Start a read-only copy of a conversation, put one question to it, and return what it said.
 async fn answer_from_copy(
     provider: Arc<dyn Provider>,
@@ -1492,8 +1809,10 @@ fn run_view(tracked: &Tracked) -> RunView {
                 tokens: node.tokens,
                 tool_uses: node.tool_uses,
                 awaiting_approval: run.tree.awaiting_approval(id),
+                stage: run.stage_of(id),
             })
             .collect(),
+        plan: run.plan.view(),
     }
 }
 
@@ -1514,6 +1833,9 @@ mod tests {
     /// agent it was asked to start, for tests to look at.
     struct FakeProvider {
         name: &'static str,
+        /// The provider this is another account of, if it is one.
+        of: Option<&'static str>,
+        label: &'static str,
         spawned: Arc<Mutex<Vec<AgentSpec>>>,
     }
 
@@ -1526,7 +1848,27 @@ mod tests {
         }
 
         fn label(&self) -> &'static str {
-            "Fake"
+            self.label
+        }
+
+        fn kind(&self) -> &str {
+            self.of.unwrap_or(self.name)
+        }
+
+        fn can_have_another(&self) -> bool {
+            true
+        }
+
+        fn another(&self, name: &str, label: &str, home: &Path) -> Option<Arc<dyn Provider>> {
+            // As a real CLI would be given a home of its own to keep its sign-in in.
+            std::fs::create_dir_all(home).ok()?;
+            std::fs::write(home.join("signed-in"), name).ok()?;
+            Some(Arc::new(FakeProvider {
+                name: Box::leak(name.to_owned().into_boxed_str()),
+                of: Some(self.name),
+                label: Box::leak(label.to_owned().into_boxed_str()),
+                spawned: self.spawned.clone(),
+            }))
         }
 
         fn describe(
@@ -1600,6 +1942,32 @@ mod tests {
                                     status: Some(format!("{name} is fine")),
                                     windows: Vec::new(),
                                 }));
+                            }
+                            // One worker of a team with stages: started, done, turn over.
+                            let worker = |id: &str, role: &str| {
+                                say(AgentEvent::SubagentStarted {
+                                    id: id.into(),
+                                    parent: None,
+                                    role: Some(role.into()),
+                                    title: format!("{role} at work"),
+                                    task: None,
+                                    model: None,
+                                });
+                                say(AgentEvent::SubagentFinished {
+                                    id: id.into(),
+                                    outcome: crate::event::SubagentOutcome::Completed,
+                                });
+                            };
+                            if text.contains("plan's last stage") {
+                                // Reminded of the stage it left out, it runs it.
+                                worker(&format!("review-{turn}"), "reviewer");
+                                finish();
+                                continue;
+                            }
+                            if text.contains("skip the review") {
+                                worker(&format!("build-{turn}"), "builder");
+                                finish();
+                                continue;
                             }
                             if text.contains("background") {
                                 // Hand work to a worker, end the turn, and pick up again by
@@ -1709,6 +2077,8 @@ mod tests {
         let provider = |name, spawned: &Arc<Mutex<Vec<AgentSpec>>>| -> Arc<dyn Provider> {
             Arc::new(FakeProvider {
                 name,
+                of: None,
+                label: "Fake",
                 spawned: spawned.clone(),
             })
         };
@@ -2483,6 +2853,361 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_second_account_of_a_cli_is_added_used_kept_and_removed() {
+        let mut f = fixture();
+        let listed = |wanted: fn(&[ProviderInfo]) -> bool| {
+            move |change: &Change| match change {
+                Change::Providers { providers } if wanted(providers) => Some(providers.clone()),
+                _ => None,
+            }
+        };
+        let second = |providers: &[ProviderInfo]| {
+            providers
+                .iter()
+                .any(|p| p.id == "claude-2" && p.status == ProviderStatus::Ready)
+        };
+
+        // Another account of the first CLI: a provider of its own, of the same kind.
+        f.hub.command(Command::AddAccount {
+            kind: "claude".into(),
+        });
+        let providers = f.next(listed(second)).await;
+        let ids: Vec<&str> = providers.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["claude", "codex", "claude-2"]);
+        let added = &providers[2];
+        assert_eq!(
+            (added.label.as_str(), added.kind.as_str(), added.added),
+            ("Fake 2", "claude", true)
+        );
+        assert_eq!(added.account.as_deref(), Some("claude-2 subscription"));
+        // More accounts are added to a CLI's usual one, not to one that was itself added.
+        assert!(providers[0].can_add && !providers[0].added);
+        assert!(!added.can_add);
+        // It keeps what it knows in a folder of its own, beside the board.
+        let home = f.dir.path().join("accounts/claude-2");
+        assert!(home.join("signed-in").exists());
+
+        // A feature can be run on it like on any other.
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                description: "Wait for my approval.".into(),
+                team: TeamDesign {
+                    provider: "claude-2".into(),
+                    ..TeamDesign::default()
+                },
+                ..draft("On the second account")
+            },
+            start: true,
+        });
+        let run = f.run_where(|run| !run.approvals.is_empty()).await;
+        assert!(run.live);
+
+        // It cannot be removed from under the agents running on it.
+        let remove = || Command::RemoveAccount {
+            provider: "claude-2".into(),
+        };
+        f.hub.command(remove());
+        assert!(f.notice().await.contains("Stop them before removing it"));
+        // And the CLI's own usual account is not one that can be removed at all.
+        f.hub.command(Command::RemoveAccount {
+            provider: "claude".into(),
+        });
+
+        // Closed and opened again, the account is still there.
+        f.hub.shutdown().await;
+        let again = start_with(&f.dir, &f.spawned);
+        let mut updates = again.subscribe();
+        let ids: Vec<String> = again
+            .snapshot()
+            .await
+            .unwrap()
+            .providers
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        assert_eq!(ids, ["claude", "codex", "claude-2"]);
+
+        // Removed, it is gone from the list, from the saved board and from the disk.
+        again.command(remove());
+        let left = loop {
+            let update = tokio::time::timeout(Duration::from_secs(5), updates.recv())
+                .await
+                .expect("the account was not removed")
+                .unwrap();
+            if let Change::Providers { providers } = update.change
+                && providers.len() == 2
+            {
+                break providers;
+            }
+        };
+        assert!(left.iter().all(|p| p.id != "claude-2"));
+        for _ in 0..100 {
+            if !home.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!home.exists(), "its folder was left behind");
+        again.shutdown().await;
+        let saved = Board::load(&f.dir.path().join("board.json")).unwrap();
+        assert!(saved.accounts.is_empty());
+
+        // The next one added does not take the name of the one that is gone while it is there,
+        // but may once it is not.
+        assert_eq!(
+            serde_json::from_value::<Command>(json!({ "type": "add_account", "kind": "claude" }))
+                .unwrap(),
+            Command::AddAccount {
+                kind: "claude".into()
+            }
+        );
+        assert_eq!(
+            serde_json::from_value::<Command>(
+                json!({ "type": "remove_account", "provider": "claude-2" })
+            )
+            .unwrap(),
+            remove()
+        );
+    }
+
+    #[tokio::test]
+    async fn work_is_not_handed_over_until_the_plans_last_stage_has_seen_it() {
+        use crate::agent::{Role, Stage};
+        let mut f = fixture();
+        let worker = |name: &str| Role {
+            name: name.into(),
+            description: "Does its part.".into(),
+            instructions: String::new(),
+            model: None,
+            effort: None,
+        };
+        let stage = |name: &str, worker: &str, back_to| Stage {
+            name: name.into(),
+            workers: vec![worker.into()],
+            back_to,
+            max_rounds: 2,
+        };
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                description: "Build it but skip the review.".into(),
+                team: TeamDesign {
+                    workers: vec![worker("builder"), worker("reviewer")],
+                    stages: vec![
+                        stage("Build", "builder", None),
+                        stage("Review", "reviewer", Some(0)),
+                    ],
+                    ..TeamDesign::default()
+                },
+                ..draft("Staged")
+            },
+            start: true,
+        });
+
+        // The architect builds and stops there. The hub sends it back for the review, and the
+        // card only reaches the person once that has run.
+        let card = f.card_in(Column::Review).await;
+        let snapshot = f.hub.snapshot().await.unwrap();
+        let run = &snapshot.runs[0].run;
+        let plan = run.plan.as_ref().expect("the team was given stages");
+        assert_eq!(plan.begun, [1, 1], "each stage ran once");
+        assert_eq!(plan.current, Some(1));
+        assert_eq!(plan.went_back, [0, 0]);
+        // Every agent is shown in its stage; the architect belongs to none.
+        let stages: Vec<(Option<&str>, Option<usize>)> = run
+            .nodes
+            .iter()
+            .map(|node| (node.role.as_deref(), node.stage))
+            .collect();
+        assert_eq!(
+            stages,
+            [
+                (None, None),
+                (Some("builder"), Some(0)),
+                (Some("reviewer"), Some(1))
+            ]
+        );
+        // The person can see that it was the application that asked for the review.
+        let said = f.root_entries(card.id).await;
+        assert!(
+            said.iter().any(|entry| matches!(
+                entry,
+                Entry::Notice { text, .. } if text.contains("run the plan's last stage")
+            )),
+            "{said:?}"
+        );
+        // The architect was given the plan in the first place.
+        assert_eq!(f.spawned.lock().unwrap()[0].stages.len(), 2);
+
+        // A team whose stages name a worker it does not have cannot be started.
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                team: TeamDesign {
+                    stages: vec![stage("Build", "nobody", None)],
+                    ..TeamDesign::default()
+                },
+                ..draft("Broken")
+            },
+            start: true,
+        });
+        assert!(f.notice().await.contains("not in the team"));
+    }
+
+    /// A provider nobody is signed in to until its sign-in has been run and given the right
+    /// code, which leaves a file behind as a real one leaves credentials.
+    #[cfg(unix)]
+    struct SignedOut {
+        signed_in: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Provider for SignedOut {
+        fn name(&self) -> &'static str {
+            "claude"
+        }
+
+        fn label(&self) -> &'static str {
+            "Fake"
+        }
+
+        fn describe(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ProviderInfo> + Send>> {
+            let mut info = ProviderInfo::checking(self);
+            let signed_in = self.signed_in.exists();
+            Box::pin(async move {
+                if signed_in {
+                    info.status = ProviderStatus::Ready;
+                    info.account = Some("ada@example.com".into());
+                } else {
+                    info.status = ProviderStatus::Unavailable;
+                    info.needs_sign_in = true;
+                    info.problem = Some("Not signed in.".into());
+                }
+                info
+            })
+        }
+
+        fn spawn(&self, _spec: &AgentSpec) -> Result<AgentHandle, SpawnError> {
+            unreachable!("no test here starts an agent")
+        }
+
+        fn sign_in(&self) -> Option<crate::agent::SignInCommand> {
+            let mut command = tokio::process::Command::new("sh");
+            command.args([
+                "-c",
+                r#"echo "If the browser didn't open, visit: https://example.test/sign-in?state=1"
+                   printf 'Paste code here if prompted > '
+                   read code
+                   if [ "$code" = right ]; then touch "$0"; exit 0; fi
+                   echo "That code was not accepted" >&2
+                   exit 1"#,
+            ]);
+            command.arg(&self.signed_in);
+            Some(crate::agent::SignInCommand {
+                command,
+                accepts_code: true,
+            })
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn signing_in_is_run_for_the_person_and_followed_to_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::start(HubConfig {
+            providers: vec![Arc::new(SignedOut {
+                signed_in: dir.path().join("signed-in"),
+            })],
+            store: dir.path().join("board.json"),
+            default_cwd: dir.path().display().to_string(),
+        });
+        let mut f = Fixture {
+            updates: hub.subscribe(),
+            hub,
+            dir,
+            spawned: Arc::default(),
+            on_codex: Arc::default(),
+        };
+        let provider = |wanted: fn(&ProviderInfo) -> bool| {
+            move |change: &Change| match change {
+                Change::Providers { providers } if wanted(&providers[0]) => {
+                    Some(providers[0].clone())
+                }
+                _ => None,
+            }
+        };
+        let sign_in = || Command::SignIn {
+            provider: "claude".into(),
+        };
+        let code = |code: &str| Command::SignInCode {
+            provider: "claude".into(),
+            code: code.into(),
+        };
+        let waiting = |p: &ProviderInfo| p.sign_in.as_ref().is_some_and(|s| s.url.is_some());
+
+        // Looked into, it turns out nobody is signed in, and that signing in would fix it.
+        let found = f.next(provider(|p| p.needs_sign_in)).await;
+        assert_eq!(found.status, ProviderStatus::Unavailable);
+        assert_eq!(found.sign_in, None);
+
+        // Asked to, the hub runs the sign-in and passes on the page to sign in on.
+        f.hub.command(sign_in());
+        f.hub.command(sign_in());
+        let under_way = f.next(provider(waiting)).await;
+        assert_eq!(
+            under_way.sign_in,
+            Some(SignIn {
+                url: Some("https://example.test/sign-in?state=1".into()),
+                accepts_code: true,
+            })
+        );
+        // Looking again meanwhile does not lose track of it.
+        f.hub.command(Command::CheckProviders);
+        f.next(provider(|p| p.status == ProviderStatus::Unavailable && p.sign_in.is_some()))
+            .await;
+
+        // A code that is not accepted: the reason is passed on and the sign-in is over.
+        f.hub.command(code("wrong"));
+        assert_eq!(
+            f.notice().await,
+            "Signing in did not work: That code was not accepted."
+        );
+        f.next(provider(|p| p.sign_in.is_none() && p.needs_sign_in))
+            .await;
+
+        // Called off, nothing is left waiting, and it can be started again.
+        f.hub.command(sign_in());
+        f.next(provider(waiting)).await;
+        f.hub.command(Command::CancelSignIn {
+            provider: "claude".into(),
+        });
+        f.next(provider(|p| p.sign_in.is_none())).await;
+
+        // With the right code the provider is looked into again, and is ready.
+        f.hub.command(sign_in());
+        f.next(provider(waiting)).await;
+        f.hub.command(code("right"));
+        let ready = f.next(provider(|p| p.status == ProviderStatus::Ready)).await;
+        assert_eq!(ready.account.as_deref(), Some("ada@example.com"));
+        assert_eq!(ready.sign_in, None);
+        assert!(!ready.needs_sign_in);
+    }
+
+    #[test]
+    fn a_turn_that_failed_for_want_of_a_sign_in_is_told_from_other_failures() {
+        for why in [
+            "Failed to authenticate: OAuth session expired and could not be refreshed",
+            "Invalid API key · Please run /login",
+            "Codex is not signed in. Click Codex in the sidebar",
+        ] {
+            assert!(is_about_signing_in(why), "{why}");
+        }
+        for why in ["The model is overloaded.", "Context window exceeded"] {
+            assert!(!is_about_signing_in(why), "{why}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_question_is_answered_by_the_asked_sessions_own_provider() {
         let mut f = fixture();
         f.finished("Checkout page").await;
@@ -2574,6 +3299,9 @@ mod tests {
                 providers: vec![ProviderInfo {
                     id: "codex".into(),
                     label: "Codex".into(),
+                    kind: "codex".into(),
+                    added: false,
+                    can_add: true,
                     status: ProviderStatus::Unavailable,
                     problem: Some("Not logged in.".into()),
                     account: None,
@@ -2584,21 +3312,59 @@ mod tests {
                         note: None,
                         default: true,
                         delegates: false,
+                        resolved: None,
+                        efforts: vec!["low".into(), "high".into()],
+                        default_effort: Some("low".into()),
                     }],
+                    needs_sign_in: true,
+                    sign_in: Some(SignIn {
+                        url: Some("https://example.test/sign-in".into()),
+                        accepts_code: true,
+                    }),
                 }],
             },
         };
         assert_eq!(
             serde_json::to_value(&providers).unwrap(),
             json!({ "seq": 9, "type": "providers", "providers": [{
-                "id": "codex", "label": "Codex", "status": "unavailable",
+                "id": "codex", "label": "Codex", "kind": "codex", "added": false, "can_add": true,
+                "status": "unavailable",
                 "problem": "Not logged in.", "account": null, "version": "0.172.0",
-                "models": [{ "id": "gpt-big", "label": "GPT Big", "note": null, "default": true, "delegates": false }],
+                "models": [{ "id": "gpt-big", "label": "GPT Big", "note": null, "default": true, "delegates": false,
+                             "resolved": null, "efforts": ["low", "high"], "default_effort": "low" }],
+                "needs_sign_in": true,
+                "sign_in": { "url": "https://example.test/sign-in", "accepts_code": true },
             }] })
         );
         assert_eq!(
             serde_json::from_value::<Command>(json!({ "type": "check_providers" })).unwrap(),
             Command::CheckProviders
+        );
+        assert_eq!(
+            serde_json::from_value::<Command>(json!({ "type": "sign_in", "provider": "claude" }))
+                .unwrap(),
+            Command::SignIn {
+                provider: "claude".into()
+            }
+        );
+        assert_eq!(
+            serde_json::from_value::<Command>(
+                json!({ "type": "sign_in_code", "provider": "claude", "code": "abc#def" })
+            )
+            .unwrap(),
+            Command::SignInCode {
+                provider: "claude".into(),
+                code: "abc#def".into()
+            }
+        );
+        assert_eq!(
+            serde_json::from_value::<Command>(
+                json!({ "type": "cancel_sign_in", "provider": "codex" })
+            )
+            .unwrap(),
+            Command::CancelSignIn {
+                provider: "codex".into()
+            }
         );
 
         let command: Command = serde_json::from_value(json!({

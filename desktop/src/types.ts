@@ -11,14 +11,34 @@ export interface Role {
   description: string;
   instructions: string;
   model: string | null;
+  /** How hard it should think, in the provider's own words; null leaves it to the provider. */
+  effort: string | null;
+}
+
+/**
+ * One step in the order a team works in. Its workers work side by side; stages follow one
+ * another; and a stage may send the work back to an earlier one while it finds problems.
+ */
+export interface Stage {
+  name: string;
+  /** The workers of this stage, by name. With none, the architect does the stage itself. */
+  workers: string[];
+  /** The earlier stage, counted from 0, the work goes back to when this one finds problems. */
+  back_to: number | null;
+  /** How many times it may send the work back. */
+  max_rounds: number;
 }
 
 export interface TeamDesign {
   /** Which CLI runs this team, by its provider's id. The workers are that CLI's own sub-agents. */
   provider: string;
   architect_model: string | null;
+  /** How hard the architect should think; null leaves it to the provider. */
+  architect_effort: string | null;
   architect_instructions: string | null;
   workers: Role[];
+  /** The order the workers are used in. Empty leaves the order to the architect. */
+  stages: Stage[];
 }
 
 export interface CardDraft {
@@ -73,6 +93,18 @@ export interface NodeView {
   tokens: number | null;
   tool_uses: number | null;
   awaiting_approval: boolean;
+  /** The stage of the plan this agent belongs to, counted from 0. */
+  stage: number | null;
+}
+
+/** Where a team is in the stages it was given. */
+export interface PlanView {
+  /** The stage whose workers were started most recently. */
+  current: number | null;
+  /** How many times each stage has been begun. */
+  begun: number[];
+  /** How many times each stage has sent the work back. */
+  went_back: number[];
 }
 
 export interface ApprovalView {
@@ -118,6 +150,8 @@ export interface RunView {
   last_turn: TurnSummary | null;
   approvals: ApprovalView[];
   nodes: NodeView[];
+  /** Null when the team was given no stages. */
+  plan: PlanView | null;
 }
 
 export type ToolState =
@@ -158,12 +192,32 @@ export interface ModelChoice {
   default: boolean;
   /** Whether an agent on this model can hand work to sub-agents. */
   delegates: boolean;
+  /** The exact version an alias such as "opus" stands for right now, when the CLI says. */
+  resolved: string | null;
+  /** The effort levels it can be asked for, least first. Empty if it has none. */
+  efforts: string[];
+  /** The effort it uses when none is asked for, when the CLI says. */
+  default_effort: string | null;
+}
+
+/** A sign-in the person is in the middle of, in their browser. */
+export interface SignIn {
+  /** The page to sign in on, once known, for when the browser did not open. */
+  url: string | null;
+  /** Whether a code shown by that page can be handed over. */
+  accepts_code: boolean;
 }
 
 /** A CLI that can run a feature's agents, and what it offers on this machine right now. */
 export interface ProviderInfo {
   id: string;
   label: string;
+  /** Which CLI this is an account of: "claude" for "claude" and "claude-2" alike. */
+  kind: string;
+  /** An account added in Arbor, which can be removed again. */
+  added: boolean;
+  /** Whether another account of this CLI can be added. */
+  can_add: boolean;
   status: 'checking' | 'ready' | 'unavailable';
   /** Why it cannot be used, or something to know before using it. */
   problem: string | null;
@@ -171,6 +225,10 @@ export interface ProviderInfo {
   account: string | null;
   version: string | null;
   models: ModelChoice[];
+  /** What stands in the way is that nobody is signed in, which signing in from here fixes. */
+  needs_sign_in: boolean;
+  /** A sign-in that is under way. */
+  sign_in: SignIn | null;
 }
 
 export interface Snapshot {
@@ -211,7 +269,12 @@ export type Command =
   | { type: 'set_schedule_enabled'; id: number; enabled: boolean }
   | { type: 'delete_schedule'; id: number }
   | { type: 'run_schedule'; id: number }
-  | { type: 'check_providers' };
+  | { type: 'check_providers' }
+  | { type: 'sign_in'; provider: string }
+  | { type: 'sign_in_code'; provider: string; code: string }
+  | { type: 'cancel_sign_in'; provider: string }
+  | { type: 'add_account'; kind: string }
+  | { type: 'remove_account'; provider: string };
 
 /** A speech model dictation can use. */
 export interface VoiceModel {
@@ -240,6 +303,8 @@ export interface VoiceStatus {
 export type VoiceUpdate =
   | { type: 'status'; status: VoiceStatus }
   | { type: 'level'; level: number; elapsed_ms: number }
+  /** While recording: the words made out so far. Only for showing; `heard` is what was said. */
+  | { type: 'partial'; text: string }
   | { type: 'heard'; text: string }
   | { type: 'problem'; text: string };
 

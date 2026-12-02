@@ -1,8 +1,8 @@
-import type { PermissionMode, ProviderInfo, Role, TeamDesign } from './types';
+import type { PermissionMode, ProviderInfo, Role, Stage, TeamDesign } from './types';
 
 /** A team of one: the architect decides for itself what help to bring in. */
 export function emptyTeam(provider: string): TeamDesign {
-  return { provider, architect_model: null, architect_instructions: null, workers: [] };
+  return { provider, architect_model: null, architect_effort: null, architect_instructions: null, workers: [], stages: [] };
 }
 
 /**
@@ -10,15 +10,19 @@ export function emptyTeam(provider: string): TeamDesign {
  * and checking go to its cheapest model. Other providers' model names are only known once
  * their CLI has been asked, so there the workers start on the architect's model and wait to be
  * given cheaper ones.
+ *
+ * They work in three stages: look, change, check. The check sends the work back to be changed
+ * again for as long as it finds problems, a few times at most.
  */
-export function starterTeam(provider: string): TeamDesign {
-  const [cheap, mid] = provider === 'claude' ? ['haiku', 'sonnet'] : [null, null];
+export function starterTeam(provider: string, kind: string = provider): TeamDesign {
+  const [cheap, mid] = kind === 'claude' ? ['haiku', 'sonnet'] : [null, null];
   return {
     ...emptyTeam(provider),
     workers: [
       {
         name: 'explorer',
         model: cheap,
+        effort: null,
         description:
           'Read-only research: finds where things live and how they work, and reports paths and facts. Use it before changing code you have not read.',
         instructions:
@@ -27,6 +31,7 @@ export function starterTeam(provider: string): TeamDesign {
       {
         name: 'implementer',
         model: mid,
+        effort: null,
         description: 'Makes one well-specified change to the code, exactly as briefed, and reports what it changed.',
         instructions:
           'You implement exactly what the brief asks, no more. Keep the change small, match the style of the code around it, and finish by listing the files you changed and anything you could not do.',
@@ -34,25 +39,130 @@ export function starterTeam(provider: string): TeamDesign {
       {
         name: 'reviewer',
         model: cheap,
+        effort: null,
         description: 'Reviews a finished change for bugs and missed cases. Use it after an implementer reports back.',
         instructions:
           'You review the change you are pointed at. Report concrete problems with file and line, most serious first, or say plainly that you found none. You never edit files.',
       },
     ],
+    stages: [
+      { name: 'Explore', workers: ['explorer'], back_to: null, max_rounds: USUAL_ROUNDS },
+      { name: 'Build', workers: ['implementer'], back_to: null, max_rounds: USUAL_ROUNDS },
+      { name: 'Review', workers: ['reviewer'], back_to: 1, max_rounds: USUAL_ROUNDS },
+    ],
   };
 }
 
-/** A fresh worker with a name no other worker has. */
-export function newWorker(existing: Role[], provider: string): Role {
-  let n = existing.length + 1;
-  while (existing.some((role) => role.name === `worker-${n}`)) n++;
-  return { name: `worker-${n}`, model: provider === 'claude' ? 'haiku' : null, description: '', instructions: '' };
+/** How many times a stage may send the work back unless told otherwise. */
+export const USUAL_ROUNDS = 3;
+
+/** A fresh stage at the end, with a name no other stage has. */
+export function addStage(team: TeamDesign): TeamDesign {
+  let n = team.stages.length + 1;
+  while (team.stages.some((stage) => stage.name === `Stage ${n}`)) n++;
+  return { ...team, stages: [...team.stages, { name: `Stage ${n}`, workers: [], back_to: null, max_rounds: USUAL_ROUNDS }] };
 }
 
-/** The same team on another provider. Model names mean nothing across providers, so they go. */
-export function moveTeam(team: TeamDesign, provider: string): TeamDesign {
+/**
+ * The stages in a new order, where `order[i]` is the old position of the stage now at `i`.
+ * Where a stage goes back to is kept pointing at the same stage, and forgotten if that stage
+ * is gone or no longer comes before it.
+ */
+function reordered(team: TeamDesign, order: number[]): TeamDesign {
+  const stages = order.map((was, now) => {
+    const stage = team.stages[was];
+    const back = stage.back_to === null ? -1 : order.indexOf(stage.back_to);
+    return { ...stage, back_to: back >= 0 && back < now ? back : null };
+  });
+  return { ...team, stages };
+}
+
+export function removeStage(team: TeamDesign, at: number): TeamDesign {
+  return reordered(
+    team,
+    team.stages.map((_, i) => i).filter((i) => i !== at),
+  );
+}
+
+/** Swap a stage with the one before it (`by` -1) or after it (`by` 1). */
+export function moveStage(team: TeamDesign, at: number, by: -1 | 1): TeamDesign {
+  const to = at + by;
+  if (to < 0 || to >= team.stages.length) return team;
+  const order = team.stages.map((_, i) => i);
+  [order[at], order[to]] = [order[to], order[at]];
+  return reordered(team, order);
+}
+
+export function editStage(team: TeamDesign, at: number, patch: Partial<Stage>): TeamDesign {
+  return { ...team, stages: team.stages.map((stage, i) => (i === at ? { ...stage, ...patch } : stage)) };
+}
+
+/** The stage a worker is in, or null if it is in none. */
+export function stageOf(team: TeamDesign, worker: string): number | null {
+  const at = team.stages.findIndex((stage) => stage.workers.includes(worker));
+  return at < 0 ? null : at;
+}
+
+/** Put a worker in a stage, taking it out of whichever it was in; null takes it out of all. */
+export function placeWorker(team: TeamDesign, worker: string, stage: number | null): TeamDesign {
+  return {
+    ...team,
+    stages: team.stages.map((s, i) => {
+      const others = s.workers.filter((name) => name !== worker);
+      return { ...s, workers: i === stage ? [...others, worker] : others };
+    }),
+  };
+}
+
+/** A worker changed its name: the stages go on meaning the same worker. */
+export function renameInStages(team: TeamDesign, was: string, now: string): TeamDesign {
+  return { ...team, stages: team.stages.map((stage) => ({ ...stage, workers: stage.workers.map((name) => (name === was ? now : name)) })) };
+}
+
+/** The plan in a line: "Explore → Build → Review, back to Build while it finds problems (up to 3 times)". */
+export function planLine(stages: Stage[]): string {
+  if (stages.length === 0) return 'The architect decides the order.';
+  const order = stages.map((stage) => stage.name).join(' → ');
+  const loops = stages
+    .filter((stage) => stage.back_to !== null && stages[stage.back_to])
+    .map((stage) => `${stage.name} sends the work back to ${stages[stage.back_to!].name} while it finds problems (up to ${times(stage.max_rounds)})`);
+  return loops.length ? `${order}. ${loops.join('; ')}.` : `${order}.`;
+}
+
+/** 1 as "once", 3 as "3 times". */
+export function times(n: number): string {
+  return n === 1 ? 'once' : `${n} times`;
+}
+
+/** A fresh worker with a name no other worker has. */
+export function newWorker(existing: Role[], kind: string): Role {
+  let n = existing.length + 1;
+  while (existing.some((role) => role.name === `worker-${n}`)) n++;
+  return { name: `worker-${n}`, model: kind === 'claude' ? 'haiku' : null, effort: null, description: '', instructions: '' };
+}
+
+/** Which CLI a provider is an account of: "claude" for "claude" and "claude-2" alike. */
+export function kindOf(providers: ProviderInfo[], id: string): string {
+  return providers.find((p) => p.id === id)?.kind || id.replace(/-\d+$/, '');
+}
+
+/**
+ * The same team on another provider. Model names and effort levels mean nothing across
+ * providers, so they go; unless it is only another account of the same CLI (`sameKind`), where
+ * they mean exactly what they did.
+ */
+export function moveTeam(team: TeamDesign, provider: string, sameKind = false): TeamDesign {
   if (team.provider === provider) return team;
-  return { ...team, provider, architect_model: null, workers: team.workers.map((worker) => ({ ...worker, model: null })) };
+  if (sameKind) return { ...team, provider };
+  return {
+    ...team,
+    provider,
+    architect_model: null,
+    architect_effort: null,
+    workers: team.workers.map((worker) => ({ ...worker, model: null, effort: null })),
+    // The order of work has nothing to do with whose models do it.
+    stages: team.stages,
+  };
 }
 
 /** Why a team cannot be used as it is, or `null` if it can. */
@@ -64,7 +174,20 @@ export function teamProblem(team: TeamDesign): string | null {
     if (!role.description.trim()) return `"${role.name}" needs a description: the architect decides by it when to delegate.`;
     seen.add(role.name);
   }
+  for (const [at, stage] of team.stages.entries()) {
+    if (!stage.name.trim()) return `Stage ${at + 1} needs a name.`;
+    const stranger = stage.workers.find((name) => !seen.has(name));
+    if (stranger) return `The stage "${stage.name}" lists a worker, "${stranger}", that is not in the team.`;
+  }
   return null;
+}
+
+/** Every account, each CLI's usual one followed by the ones added to it. */
+export function inOrder(providers: ProviderInfo[]): ProviderInfo[] {
+  const usual = providers.filter((p) => !p.added);
+  const placed = usual.flatMap((p) => [p, ...providers.filter((other) => other.added && other.kind === p.id)]);
+  // One whose CLI is not on the list at all still has to show somewhere.
+  return [...placed, ...providers.filter((p) => !placed.includes(p))];
 }
 
 /** The provider to offer first: the first that is ready, else the first there is. */
@@ -72,18 +195,41 @@ export function firstProvider(providers: ProviderInfo[]): string {
   return (providers.find((p) => p.status === 'ready') ?? providers[0])?.id ?? 'claude';
 }
 
-/** A provider's name in as little room as possible: "Claude Code" is "Claude" on a card. */
+/** A provider's name in as little room as possible: "Claude Code 2" is "Claude 2" on a card. */
 export function shortProvider(providers: ProviderInfo[], id: string): string {
   const label = providers.find((p) => p.id === id)?.label ?? id;
-  return label.split(' ')[0];
+  const words = label.split(' ');
+  const which = words.length > 1 && /^\d+$/.test(words[words.length - 1]) ? ` ${words[words.length - 1]}` : '';
+  return words[0] + which;
+}
+
+const REMEMBERED_MODE = 'arbor-permission-mode';
+
+/** The permission setting the last feature was created with, to offer first for the next. */
+export function rememberedMode(): PermissionMode {
+  try {
+    const mode = localStorage.getItem(REMEMBERED_MODE);
+    // Planning only is never where a new feature starts from.
+    return mode === 'accept_edits' || mode === 'bypass' ? mode : 'default';
+  } catch {
+    return 'default';
+  }
+}
+
+export function rememberMode(mode: PermissionMode): void {
+  try {
+    localStorage.setItem(REMEMBERED_MODE, mode);
+  } catch {
+    // Nowhere to keep it: the next feature starts from asking first.
+  }
 }
 
 /**
  * What each permission setting means, which differs by provider: Claude Code asks about each
  * action, while Codex confines its agents to a sandbox and asks before they step outside it.
  */
-export function permissionChoices(provider: string): { mode: PermissionMode; title: string; line: string; body: string }[] {
-  if (provider === 'codex') {
+export function permissionChoices(kind: string): { mode: PermissionMode; title: string; line: string; body: string }[] {
+  if (kind === 'codex') {
     return [
       {
         mode: 'default',
@@ -96,6 +242,12 @@ export function permissionChoices(provider: string): { mode: PermissionMode; tit
         title: 'Work freely in the folder',
         line: 'Work freely inside the folder, ask before reaching outside it',
         body: 'Agents edit files and run commands inside the folder without asking, held there by Codex’s sandbox. They ask before reaching outside it or onto the network.',
+      },
+      {
+        mode: 'bypass',
+        title: 'Never ask',
+        line: 'Never ask: change and run anything, with no sandbox',
+        body: 'Agents and their workers edit files and run any command without asking, with Codex’s sandbox off. Nothing stands between them and this computer, so keep it to folders you can afford to have changed.',
       },
       { mode: 'plan', title: 'Plan only', line: 'Plan only: read, never change anything', body: 'Agents read and plan. Nothing can be changed.' },
     ];
@@ -112,6 +264,12 @@ export function permissionChoices(provider: string): { mode: PermissionMode; tit
       title: 'Edit freely',
       line: 'Edit files freely, ask before running commands',
       body: 'Agents edit files in the folder without asking. They still ask before running commands.',
+    },
+    {
+      mode: 'bypass',
+      title: 'Never ask',
+      line: 'Never ask: edit files and run commands freely',
+      body: 'Agents and their workers edit files and run any command without asking. Nothing stands between them and this computer, so keep it to folders you can afford to have changed.',
     },
     { mode: 'plan', title: 'Plan only', line: 'Plan only: read, never change anything', body: 'Agents read and plan. Nothing can be changed.' },
   ];

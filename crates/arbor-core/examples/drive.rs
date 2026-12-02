@@ -63,6 +63,7 @@ async fn main() {
                 spec.team.push(Role {
                     name,
                     model: (!model.is_empty()).then_some(model),
+                    effort: None,
                     description,
                     instructions,
                 });

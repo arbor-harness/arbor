@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent::{AgentSpec, PermissionMode, Role};
+use crate::agent::{AgentSpec, PermissionMode, Role, Stage};
 use crate::schedule::{Schedule, ScheduleDraft};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -31,11 +31,18 @@ pub struct TeamDesign {
     /// Model for the architect. `None` leaves the choice to the provider's CLI.
     #[serde(default)]
     pub architect_model: Option<String>,
+    /// How hard the architect should think. `None` leaves it to the provider's CLI.
+    #[serde(default)]
+    pub architect_effort: Option<String>,
     /// Standing instructions for the architect, beyond the feature itself.
     #[serde(default)]
     pub architect_instructions: Option<String>,
     #[serde(default)]
     pub workers: Vec<Role>,
+    /// The order the workers are used in, and where the work goes back to when a stage finds
+    /// problems. Empty leaves the order to the architect.
+    #[serde(default)]
+    pub stages: Vec<Stage>,
 }
 
 /// The provider of boards saved before there was a choice.
@@ -48,8 +55,10 @@ impl Default for TeamDesign {
         Self {
             provider: first_provider(),
             architect_model: None,
+            architect_effort: None,
             architect_instructions: None,
             workers: Vec::new(),
+            stages: Vec::new(),
         }
     }
 }
@@ -78,7 +87,7 @@ impl TeamDesign {
                 ));
             }
         }
-        None
+        crate::plan::problem(&self.stages, &self.workers)
     }
 }
 
@@ -111,6 +120,11 @@ impl Card {
                 .architect_model
                 .clone()
                 .filter(|m| !m.trim().is_empty()),
+            effort: self
+                .team
+                .architect_effort
+                .clone()
+                .filter(|e| !e.trim().is_empty()),
             permission_mode: self.permission_mode,
             instructions: self
                 .team
@@ -118,6 +132,7 @@ impl Card {
                 .clone()
                 .filter(|text| !text.trim().is_empty()),
             team: self.team.workers.clone(),
+            stages: self.team.stages.clone(),
             ..AgentSpec::new(&self.cwd)
         }
     }
@@ -143,6 +158,17 @@ pub struct CardDraft {
     pub permission_mode: PermissionMode,
 }
 
+/// A second (or third) account of a CLI: the same CLI, signed in as someone else, keeping its
+/// sign-in in a folder of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    /// What cards call it, e.g. "claude-2".
+    pub id: String,
+    /// The CLI it is an account of, by the name of that CLI's usual provider, e.g. "claude".
+    pub kind: String,
+    pub label: String,
+}
+
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
     /// Every card. Cards of one column appear in this order.
@@ -150,6 +176,9 @@ pub struct Board {
     /// Questions put to cards' sessions on a timer.
     #[serde(default)]
     pub schedules: Vec<Schedule>,
+    /// Accounts added beyond each CLI's usual one.
+    #[serde(default)]
+    pub accounts: Vec<Account>,
     #[serde(default)]
     next_id: u64,
     #[serde(default)]
@@ -367,6 +396,7 @@ mod tests {
                     description: "Finds things.".into(),
                     instructions: "Read only.".into(),
                     model: Some("haiku".into()),
+                    effort: None,
                 }],
                 ..TeamDesign::default()
             },
@@ -420,6 +450,7 @@ mod tests {
             description: description.into(),
             instructions: String::new(),
             model: None,
+            effort: None,
         };
         let team = |workers: Vec<Role>| TeamDesign {
             workers,
@@ -450,6 +481,7 @@ mod tests {
                     description: "Finds things.".into(),
                     instructions: "Read only.".into(),
                     model: Some("haiku".into()),
+                    effort: None,
                 }],
                 ..TeamDesign::default()
             },

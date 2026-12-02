@@ -1,6 +1,7 @@
 //! Turning speech into text, on this machine.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
 
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
@@ -9,14 +10,33 @@ use crate::load::Load;
 
 /// Something that can turn speech into text. The real one is [`Whisper`]; tests use their own.
 pub trait Transcriber: Send + Sync + 'static {
-    /// Called when a recording is being wound up, a moment before [`Transcriber::transcribe`]:
-    /// the place to begin anything that is better begun early.
+    /// Called a moment before the first reading of a recording is asked for, and again when
+    /// the recording is being wound up, a moment before [`Transcriber::transcribe`]: the place
+    /// to begin anything that is better begun early.
     fn prepare(&self) {}
 
     /// The words in `audio`, which is one channel at 16 kHz, read with the model at `model`.
     /// `hints` are words likely to be among them, such as names from the project, to help
     /// them come out spelled right.
     fn transcribe(&self, model: &Path, audio: &[f32], hints: &[String]) -> Result<String, String>;
+
+    /// A quick, rougher reading of `audio`, for showing words while they are still being said.
+    /// `before` is what was said just before it in the same recording, if anything was: the
+    /// sound may then begin in the middle of a sentence, and is read as carrying on from that.
+    ///
+    /// It is given up, returning `None`, as soon as `stop` is set. `None` as well from a
+    /// transcriber that has no quick way of reading, or when reading fails:
+    /// [`Transcriber::transcribe`] is the one that says what went wrong.
+    fn glimpse(
+        &self,
+        _model: &Path,
+        _audio: &[f32],
+        _before: &str,
+        _hints: &[String],
+        _stop: &AtomicBool,
+    ) -> Option<String> {
+        None
+    }
 }
 
 /// OpenAI's Whisper, run by `whisper.cpp`. Nothing leaves the machine.
@@ -40,16 +60,77 @@ const BEFORE: &str = "Add a card to the Kanban board in Arbor. The architect han
     endpoint returns JSON over HTTP, the CLI reads a YAML or TOML file, and the SQL runs async in \
     Docker.";
 
+/// The most threads a quick reading gets. They are made over and over while someone is
+/// talking, so they must leave the computer to whatever else it is doing.
+const QUICK_THREADS: usize = 4;
+
+/// The least sound the model is set up to take in for the reading that is kept, in its own
+/// units of a fiftieth of a second: fifteen seconds' worth.
+const FULL_SPAN: usize = 768;
+/// The same for a quick reading: five seconds' worth. Most of a reading's time goes on taking
+/// the sound in, and the less it is set up for, the sooner it is done: on four threads, two
+/// seconds of talk are read in 0.6 s like this and in 1.7 s set up for fifteen, with the same
+/// words coming out.
+const QUICK_SPAN: usize = 256;
+
+/// How a reading is to be made.
+enum Care<'a> {
+    /// The reading that is kept: several candidates searched at once.
+    Full,
+    /// One to show for a moment: the likeliest word each time, and given up when asked. It
+    /// follows `before` in the same recording.
+    Quick {
+        stop: &'a AtomicBool,
+        before: &'a str,
+    },
+}
+
 impl Transcriber for Whisper {
     fn prepare(&self) {
         self.load.mark();
     }
 
     fn transcribe(&self, model: &Path, audio: &[f32], hints: &[String]) -> Result<String, String> {
+        self.read(model, audio, hints, Care::Full)
+    }
+
+    fn glimpse(
+        &self,
+        model: &Path,
+        audio: &[f32],
+        before: &str,
+        hints: &[String],
+        stop: &AtomicBool,
+    ) -> Option<String> {
+        let text = self
+            .read(model, audio, hints, Care::Quick { stop, before })
+            .ok();
+        // From here on the computer's load is someone else's doing again, which is what the
+        // next reading, of either kind, wants to know about.
+        self.load.mark();
+        text.filter(|_| !stop.load(Ordering::Relaxed))
+    }
+}
+
+impl Whisper {
+    fn read(
+        &self,
+        model: &Path,
+        audio: &[f32],
+        hints: &[String],
+        care: Care<'_>,
+    ) -> Result<String, String> {
         quiet();
         // Read before any work of our own is added to it.
         let busy = self.load.busy_cores();
+        // One reading at a time: the model's threads must never have to share cores with
+        // another reading's.
         let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+        if let Care::Quick { stop, .. } = care
+            && stop.load(Ordering::Relaxed)
+        {
+            return Err("Given up.".to_owned());
+        }
         if loaded.as_ref().is_none_or(|(path, _)| path != model) {
             // Drop the old model before reading the new one, so both are never held at once.
             *loaded = None;
@@ -71,15 +152,22 @@ impl Transcriber for Whisper {
             .create_state()
             .map_err(|error| format!("The speech model could not be started: {error}."))?;
 
-        // Searching several readings at once is slower than taking the likeliest word each time
-        // and noticeably better at short, technical sentences.
-        let mut params = FullParams::new(SamplingStrategy::BeamSearch {
-            beam_size: 5,
-            patience: -1.0,
-        });
+        let threads = threads_for(logical_cores(), strong_cores(), busy);
+        let mut params = match care {
+            // Searching several readings at once is slower than taking the likeliest word each
+            // time and noticeably better at short, technical sentences.
+            Care::Full => FullParams::new(SamplingStrategy::BeamSearch {
+                beam_size: 5,
+                patience: -1.0,
+            }),
+            Care::Quick { .. } => FullParams::new(SamplingStrategy::Greedy { best_of: 1 }),
+        };
         let english_only = model.to_string_lossy().contains(".en");
         params.set_language(Some(if english_only { "en" } else { "auto" }));
-        params.set_n_threads(threads_for(logical_cores(), strong_cores(), busy) as std::ffi::c_int);
+        params.set_n_threads(match care {
+            Care::Full => threads,
+            Care::Quick { .. } => threads.min(QUICK_THREADS),
+        } as std::ffi::c_int);
         // Each dictation stands alone: nothing said before should colour it.
         params.set_no_context(true);
         params.set_suppress_blank(true);
@@ -88,9 +176,30 @@ impl Transcriber for Whisper {
         params.set_print_progress(false);
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
-        let prompt = prompt(hints);
+        let prompt = match care {
+            Care::Quick { before, .. } if !before.trim().is_empty() => carrying_on(before, hints),
+            _ => prompt(hints),
+        };
         params.set_initial_prompt(&prompt);
-        params.set_audio_ctx(listening_span(audio.len(), model));
+        params.set_audio_ctx(listening_span(
+            audio.len(),
+            model,
+            match care {
+                Care::Full => FULL_SPAN,
+                Care::Quick { .. } => QUICK_SPAN,
+            },
+        ));
+        if let Care::Quick { stop, .. } = care {
+            // A reading the model is unsure of is tried again with more left to chance, up to
+            // five times over. A glimpse is not worth that.
+            params.set_temperature_inc(0.0);
+            // SAFETY: the model calls this only from inside `state.full` below, which `stop`
+            // is borrowed for the whole of, and `given_up` does no more than read it.
+            unsafe {
+                params.set_abort_callback(Some(given_up));
+                params.set_abort_callback_user_data(std::ptr::from_ref(stop).cast_mut().cast());
+            }
+        }
 
         state
             .full(params, audio)
@@ -109,28 +218,35 @@ impl Transcriber for Whisper {
     }
 }
 
+/// Asked by the model between the steps of a quick reading: whether to give it up.
+unsafe extern "C" fn given_up(stop: *mut std::ffi::c_void) -> bool {
+    // SAFETY: `stop` is the `AtomicBool` handed over in `Whisper::read`, which outlives the
+    // reading that asks.
+    unsafe { &*stop.cast::<AtomicBool>() }.load(Ordering::Relaxed)
+}
+
 /// `whisper.cpp` reports its progress on the terminal unless told where else to. Nowhere, here.
 fn quiet() {
     static ONCE: Once = Once::new();
     ONCE.call_once(whisper_rs::install_logging_hooks);
 }
 
-/// How much sound the model is set up to take in, in its own units of a fiftieth of a second;
-/// 0 leaves it at its usual thirty seconds.
+/// How much sound the model is set up to take in, in its own units of a fiftieth of a second,
+/// and never less than `least`; 0 leaves it at its usual thirty seconds.
 ///
 /// Left alone it prepares for thirty seconds whatever it is given, and most of the time a
 /// short dictation takes goes on the silence it was padded with. Sized to the recording, with
 /// plenty to spare, a sentence comes back about twice as soon. The smallest models lose words
 /// when this is done to them, and are quick anyway, so they are left alone.
-fn listening_span(samples: usize, model: &Path) -> std::ffi::c_int {
+fn listening_span(samples: usize, model: &Path, least: usize) -> std::ffi::c_int {
     const WHOLE: usize = 1500;
     let name = model.file_name().unwrap_or_default().to_string_lossy();
     if name.contains("tiny") || name.contains("base") {
         return 0;
     }
     let needed = samples.div_ceil(320);
-    // A quarter more than the sound itself, and never less than fifteen seconds' worth.
-    let span = (needed + needed / 4 + 64).max(768);
+    // A quarter more than the sound itself.
+    let span = (needed + needed / 4 + 64).max(least);
     if span >= WHOLE {
         0
     } else {
@@ -193,6 +309,44 @@ fn sysctl(name: &str) -> Option<usize> {
 
 /// [`BEFORE`], and then the words of this project that are likely to be said.
 fn prompt(hints: &[String]) -> String {
+    let names = names(hints);
+    if names.is_empty() {
+        BEFORE.to_owned()
+    } else {
+        format!("{BEFORE} Names used here: {names}.")
+    }
+}
+
+/// What the model is shown as having been said before a stretch of a recording that follows
+/// `before`: the project's own words, and then the end of `before` itself.
+///
+/// [`BEFORE`] is left out, and has to be. Sound that begins in the middle of a sentence gives
+/// the model little to go on at first, and with that in front of it, it writes on about APIs
+/// and YAML files and never comes back to what is being said. Shown the speaker's own last
+/// words, it carries on from them.
+fn carrying_on(before: &str, hints: &[String]) -> String {
+    /// About as much as the model keeps in mind once the names have had their share.
+    const MOST: usize = 300;
+    let before = before.trim();
+    let mut from = before.len().saturating_sub(MOST);
+    while !before.is_char_boundary(from) {
+        from += 1;
+    }
+    let mut end = &before[from..];
+    if from > 0 {
+        // From a whole word on.
+        end = end.split_once(' ').map_or(end, |(_, rest)| rest);
+    }
+    let names = names(hints);
+    if names.is_empty() {
+        end.to_owned()
+    } else {
+        format!("Names used here: {names}. {end}")
+    }
+}
+
+/// The words of this project that are likely to be said, as many as there is room for.
+fn names(hints: &[String]) -> String {
     let mut names = String::new();
     // The prompt has a small budget, and what the model reads last weighs most.
     for hint in hints.iter().take(40) {
@@ -204,11 +358,7 @@ fn prompt(hints: &[String]) -> String {
             names.push_str(hint);
         }
     }
-    if names.is_empty() {
-        BEFORE.to_owned()
-    } else {
-        format!("{BEFORE} Names used here: {names}.")
-    }
+    names
 }
 
 /// Text as a person would have typed it: no stage directions, no stray spacing.
@@ -272,22 +422,54 @@ mod tests {
     }
 
     #[test]
+    fn a_stretch_that_follows_another_is_read_as_carrying_on_from_it() {
+        let hints = vec!["pager.py".to_owned()];
+        assert_eq!(
+            carrying_on(" Add a limit to the pager, ", &hints),
+            "Names used here: pager.py. Add a limit to the pager,"
+        );
+        assert_eq!(carrying_on("Add a limit.", &[]), "Add a limit.");
+
+        // Only the end of a long one, from a whole word on, whatever letters it is written in.
+        let long = "début ".repeat(200);
+        let end = carrying_on(&long, &[]);
+        assert!(end.len() <= 300 && end.len() > 280, "{}", end.len());
+        assert!(
+            end.starts_with("début début") && end.ends_with("début"),
+            "{end}"
+        );
+        // What is written about software in general is never put in front of it.
+        assert!(!carrying_on(&long, &hints).contains("Kanban"));
+    }
+
+    #[test]
     fn short_dictations_are_not_treated_as_thirty_seconds_of_sound() {
         let accurate = Path::new("/models/ggml-small.en-q5_1.bin");
         let seconds = |s: usize| s * 16_000;
-        assert_eq!(listening_span(seconds(5), accurate), 768);
-        assert_eq!(listening_span(seconds(15), accurate), 1001);
+        assert_eq!(listening_span(seconds(5), accurate, FULL_SPAN), 768);
+        assert_eq!(listening_span(seconds(15), accurate, FULL_SPAN), 1001);
         // Long enough that there is nothing to save.
-        assert_eq!(listening_span(seconds(25), accurate), 0);
-        // The smallest models get worse when hurried, so they never are.
-        assert_eq!(
-            listening_span(seconds(5), Path::new("/models/ggml-base.en-q5_1.bin")),
-            0
-        );
-        assert_eq!(
-            listening_span(seconds(5), Path::new("/models/ggml-tiny.en.bin")),
-            0
-        );
+        assert_eq!(listening_span(seconds(25), accurate, FULL_SPAN), 0);
+        // A quick reading of a few words is set up for less still, but always for more than
+        // it is given.
+        assert_eq!(listening_span(seconds(2), accurate, QUICK_SPAN), 256);
+        assert_eq!(listening_span(seconds(5), accurate, QUICK_SPAN), 376);
+        assert_eq!(listening_span(seconds(15), accurate, QUICK_SPAN), 1001);
+        // The smallest models get worse when hurried, so they never are, for either reading.
+        for least in [FULL_SPAN, QUICK_SPAN] {
+            assert_eq!(
+                listening_span(
+                    seconds(5),
+                    Path::new("/models/ggml-base.en-q5_1.bin"),
+                    least
+                ),
+                0
+            );
+            assert_eq!(
+                listening_span(seconds(5), Path::new("/models/ggml-tiny.en.bin"), least),
+                0
+            );
+        }
     }
 
     #[test]

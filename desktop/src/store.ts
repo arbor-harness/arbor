@@ -42,6 +42,8 @@ interface State {
   /** Per card, the agent whose terminal is showing. */
   selectedNode: Record<number, number>;
   newFeatureOpen: boolean;
+  /** The dialog for who is signed in to each provider. */
+  accountsOpen: boolean;
   /** A feature was just created to be started: open it as soon as it exists. */
   openNewCard: boolean;
   confirm: Confirm | null;
@@ -52,6 +54,12 @@ interface State {
   open(view: View): void;
   selectNode(card: number, node: number): void;
   setNewFeatureOpen(open: boolean): void;
+  setAccountsOpen(open: boolean): void;
+  /**
+   * Show who is signed in to what and, if nobody is signed in to `provider`, start signing in
+   * to it there and then: the browser opens without anything more being asked.
+   */
+  account(provider: string): void;
   ask(confirm: Confirm | null): void;
   toast(level: Level, text: string): void;
   dismissToast(id: number): void;
@@ -76,6 +84,7 @@ export const useStore = create<State>()((set, get) => ({
   view: { kind: 'board' },
   selectedNode: {},
   newFeatureOpen: false,
+  accountsOpen: false,
   openNewCard: false,
   confirm: null,
   toasts: [],
@@ -117,6 +126,12 @@ export const useStore = create<State>()((set, get) => ({
   open: (view) => set({ view }),
   selectNode: (card, node) => set((state) => ({ selectedNode: { ...state.selectedNode, [card]: node } })),
   setNewFeatureOpen: (open) => set({ newFeatureOpen: open }),
+  setAccountsOpen: (open) => set({ accountsOpen: open }),
+  account(provider) {
+    set({ accountsOpen: true });
+    const known = get().providers.find((p) => p.id === provider);
+    if (known?.needs_sign_in && !known.sign_in && known.status !== 'checking') get().send({ type: 'sign_in', provider });
+  },
   ask: (confirm) => set({ confirm }),
 
   toast(level, text) {
@@ -183,8 +198,12 @@ function applyUpdate(state: State, update: Update): Partial<State> {
       return { seq, schedules: update.schedules };
     case 'usage':
       return { seq, usage: { ...state.usage, [update.provider]: update.rate_limit } };
-    case 'providers':
-      return { seq, providers: update.providers };
+    case 'providers': {
+      // A sign-in that ran out while agents were working: say so where it can be put right,
+      // rather than leaving a failed turn to be puzzled over.
+      const lapsed = update.providers.some((now) => now.needs_sign_in && state.providers.find((was) => was.id === now.id)?.status === 'ready');
+      return { seq, providers: update.providers, ...(lapsed ? { accountsOpen: true } : {}) };
+    }
     case 'notice': {
       const toast = { id: nextToast++, level: update.level, text: update.text };
       setTimeout(() => useStore.getState().dismissToast(toast.id), update.level === 'error' ? 12000 : 6000);

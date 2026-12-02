@@ -47,3 +47,52 @@ export function layoutTree(nodes: TreeNode[], root: string): Record<string, { x:
   place(root, 0, 0);
   return positions;
 }
+
+/** A stage of the plan, drawn as a band with its agents side by side inside it. */
+export interface Lane {
+  id: string;
+  members: string[];
+}
+
+export interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const LANE_PAD_X = 16;
+/** Room at the top of a band for its name. */
+const LANE_PAD_TOP = 36;
+const LANE_PAD_BOTTOM = 16;
+/** How tall a band with nobody in it is. */
+const LANE_EMPTY = 34;
+/** Between the agents stacked in one band. */
+const LANE_GAP_Y = 12;
+/** Between one band and the next, with room for the line that joins them. */
+const LANE_GAP_X = 56;
+
+/**
+ * Where everything goes when a team works in stages: the root on the left, then one band per
+ * stage from left to right in the order they run, each as tall as the agents stacked in it
+ * need. The pane the tree is drawn in is wide and low, which is the shape this makes.
+ */
+export function layoutLanes(root: string, lanes: Lane[]): { nodes: Record<string, { x: number; y: number }>; lanes: Record<string, Box> } {
+  const nodes: Record<string, { x: number; y: number }> = { [root]: { x: 0, y: -NODE_HEIGHT / 2 } };
+  const boxes: Record<string, Box> = {};
+  const width = NODE_WIDTH + 2 * LANE_PAD_X;
+  let x = NODE_WIDTH + LANE_GAP_X;
+  for (const lane of lanes) {
+    const count = lane.members.length;
+    const inner = count ? count * NODE_HEIGHT + (count - 1) * LANE_GAP_Y : LANE_EMPTY;
+    const height = LANE_PAD_TOP + inner + LANE_PAD_BOTTOM;
+    // Every band is centred on the same line as the root, so the joining lines run straight.
+    const y = -height / 2;
+    boxes[lane.id] = { x, y, width, height };
+    lane.members.forEach((member, i) => {
+      nodes[member] = { x: x + LANE_PAD_X, y: y + LANE_PAD_TOP + i * (NODE_HEIGHT + LANE_GAP_Y) };
+    });
+    x += width + LANE_GAP_X;
+  }
+  return { nodes, lanes: boxes };
+}

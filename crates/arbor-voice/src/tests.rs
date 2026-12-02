@@ -2,6 +2,7 @@
 //! path through it can be tried without sound hardware or a download.
 
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 
 use serde_json::json;
 use tempfile::TempDir;
@@ -21,6 +22,17 @@ struct FakeMicrophone {
 
 struct FakeRecording {
     silent: bool,
+    began: Instant,
+}
+
+/// One frame of what the pretend microphone hears: a tone, the same in both ears.
+fn frame(n: usize, silent: bool) -> [f32; 2] {
+    let sample = if silent {
+        0.0
+    } else {
+        0.3 * (n as f32 * 0.05).sin()
+    };
+    [sample, sample]
 }
 
 impl Microphone for FakeMicrophone {
@@ -46,6 +58,7 @@ impl Microphone for FakeMicrophone {
         });
         Ok(Box::new(FakeRecording {
             silent: self.silent,
+            began: Instant::now(),
         }))
     }
 }
@@ -53,21 +66,26 @@ impl Microphone for FakeMicrophone {
 impl Recording for FakeRecording {
     fn finish(self: Box<Self>) -> Recorded {
         // Stereo at 48 kHz, as a real device would give it.
-        let samples = (0..48_000)
-            .flat_map(|n| {
-                let sample = if self.silent {
-                    0.0
-                } else {
-                    0.3 * (n as f32 * 0.05).sin()
-                };
-                [sample, sample]
-            })
-            .collect();
         Recorded {
-            samples,
+            samples: (0..48_000).flat_map(|n| frame(n, self.silent)).collect(),
             channels: 2,
             rate: 48_000,
         }
+    }
+
+    /// Sound has been arriving at the device's rate since the recording began.
+    fn peek(&self) -> Option<mic::Peek> {
+        let (silent, began) = (self.silent, self.began);
+        Some(Box::new(move |from| {
+            let arrived = (began.elapsed().as_secs_f32() * 48_000.0) as usize;
+            Recorded {
+                samples: (from..arrived.max(from))
+                    .flat_map(|n| frame(n, silent))
+                    .collect(),
+                channels: 2,
+                rate: 48_000,
+            }
+        }))
     }
 }
 
@@ -75,6 +93,8 @@ impl Recording for FakeRecording {
 struct FakeTranscriber {
     says: Result<&'static str, &'static str>,
     given: Mutex<Vec<(PathBuf, usize, Vec<String>)>>,
+    /// How much sound each quick reading was given, in samples.
+    glimpsed: Mutex<Vec<usize>>,
 }
 
 impl FakeTranscriber {
@@ -82,6 +102,7 @@ impl FakeTranscriber {
         Arc::new(Self {
             says,
             given: Mutex::default(),
+            glimpsed: Mutex::default(),
         })
     }
 }
@@ -93,6 +114,20 @@ impl Transcriber for FakeTranscriber {
             .unwrap()
             .push((model.to_owned(), audio.len(), hints.to_vec()));
         self.says.map(str::to_owned).map_err(str::to_owned)
+    }
+
+    /// The quick reading makes out the first few words, and says how many times it has looked.
+    fn glimpse(
+        &self,
+        _: &Path,
+        audio: &[f32],
+        _: &str,
+        _: &[String],
+        _: &AtomicBool,
+    ) -> Option<String> {
+        let mut glimpsed = self.glimpsed.lock().unwrap();
+        glimpsed.push(audio.len());
+        Some(format!("Add a page ({})", glimpsed.len()))
     }
 }
 
@@ -177,6 +212,14 @@ impl Fixture {
         .await
     }
 
+    async fn partial(&mut self) -> String {
+        self.next(|update| match update {
+            VoiceUpdate::Partial { text } => Some(text.clone()),
+            _ => None,
+        })
+        .await
+    }
+
     async fn problem(&mut self) -> String {
         self.next(|update| match update {
             VoiceUpdate::Problem { text } => Some(text.clone()),
@@ -223,6 +266,62 @@ async fn dictation_goes_from_talking_to_text() {
     // added to reach the shortest sound the model accepts.
     assert_eq!(*samples, 17_600);
     assert_eq!(*hints, ["pager.py"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_words_so_far_are_shown_while_recording() {
+    let mut f = fixture(FakeMicrophone::default(), true);
+    f.voice.command(VoiceCommand::Start {
+        hints: vec!["pager.py".into()],
+    });
+    f.phase(Phase::Recording).await;
+
+    // As more is said, it is read again, and each reading replaces the one before.
+    assert_eq!(f.partial().await, "Add a page (1)");
+    assert_eq!(f.partial().await, "Add a page (2)");
+    // Each time with more sound than the time before: all of it so far.
+    let glimpsed = f.transcriber.glimpsed.lock().unwrap().clone();
+    assert!(glimpsed[0] >= 9_600, "{glimpsed:?}");
+    assert!(glimpsed[1] > glimpsed[0], "{glimpsed:?}");
+
+    // What is kept is the careful reading of the whole recording, made once, after the quick
+    // ones have stopped.
+    f.voice.command(VoiceCommand::Finish);
+    f.phase(Phase::Transcribing).await;
+    assert_eq!(f.heard().await, "Add a page limit of three hundred.");
+    f.phase(Phase::Idle).await;
+    assert_eq!(f.transcriber.given.lock().unwrap().len(), 1);
+    let looks = f.transcriber.glimpsed.lock().unwrap().len();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(f.transcriber.glimpsed.lock().unwrap().len(), looks);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_more_is_shown_of_a_recording_that_was_thrown_away() {
+    let mut f = fixture(FakeMicrophone::default(), true);
+    f.start();
+    f.phase(Phase::Recording).await;
+    f.partial().await;
+    f.voice.command(VoiceCommand::Cancel);
+    f.phase(Phase::Idle).await;
+
+    // Long enough for two more readings, had they not been stopped.
+    let more = tokio::time::timeout(Duration::from_millis(1_100), f.partial()).await;
+    assert!(more.is_err(), "shown after cancelling: {more:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn silence_shows_no_words() {
+    let microphone = FakeMicrophone {
+        silent: true,
+        ..FakeMicrophone::default()
+    };
+    let mut f = fixture(microphone, true);
+    f.start();
+    f.phase(Phase::Recording).await;
+    let shown = tokio::time::timeout(Duration::from_millis(1_100), f.partial()).await;
+    assert!(shown.is_err(), "{shown:?}");
+    assert!(f.transcriber.glimpsed.lock().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -525,6 +624,10 @@ fn commands_and_updates_have_the_json_shape_the_interface_expects() {
         })
         .unwrap(),
         json!({ "type": "level", "level": 0.5, "elapsed_ms": 1200 })
+    );
+    assert_eq!(
+        serde_json::to_value(VoiceUpdate::Partial { text: "Hi".into() }).unwrap(),
+        json!({ "type": "partial", "text": "Hi" })
     );
     assert_eq!(
         serde_json::to_value(VoiceUpdate::Heard { text: "Hi.".into() }).unwrap(),

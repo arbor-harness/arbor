@@ -12,20 +12,21 @@ Claude and ChatGPT subscriptions. Each feature picks which of the two runs its t
 not connected yet.
 
 You can talk instead of typing. Every box that takes a prompt has a microphone: press it, say
-what you want, press it again, and it is there as text. Your speech is turned into text on your
-own computer and goes nowhere else.
+what you want, press it again, and it is there as text. While you talk, the words made out so
+far are shown beside the box. Your speech is turned into text on your own computer and goes
+nowhere else.
 
 ## Run it
 
 You need:
 
 - Rust 1.88 or newer, and Node 20 or newer.
-- At least one of the two CLIs, logged in:
-  - [Claude Code](https://claude.com/claude-code). Run `claude` once and sign in. Developed
-    against Claude Code 2.1.333; older releases may reject the flags Arbor passes.
-  - Codex. `npm install -g @openai/codex`, then `codex login` and sign in with your ChatGPT
-    account. Developed against Codex CLI 0.172, whose app server Arbor talks to; much older
-    releases will not answer.
+- At least one of the two CLIs installed. Signing in is done from inside Arbor (see
+  [Accounts](#using-it)); there is no command to run.
+  - [Claude Code](https://claude.com/claude-code). Developed against Claude Code 2.1.333; older
+    releases may reject the flags Arbor passes.
+  - Codex. `npm install -g @openai/codex`. Developed against Codex CLI 0.172, whose app server
+    Arbor talks to; much older releases will not answer.
 - On Linux, WebKitGTK for the window:
   `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev libssl-dev`.
   macOS needs only the Xcode command line tools.
@@ -61,19 +62,56 @@ runs sessions and shows the agent tree, but has no board. `--provider codex` run
 
 ## Using it
 
-- **Board.** *New feature* takes a title, a description of what to build, the folder to work in,
-  which CLI it runs on, a team, and what the agents may do without asking. Drag a card into
+- **Accounts.** Arbor asks each CLI who is signed in and shows it in the sidebar. Click a
+  provider there to see your accounts; if nobody is signed in, or the sign-in has run out, that
+  click starts the CLI's own sign-in: your browser opens, and Arbor follows along until it is
+  done. If the page shows a code instead of coming back by itself, paste it into the dialog.
+  Arbor never sees a password or a key. A sign-in that runs out while agents are working is
+  noticed and offered again.
+- **More than one account.** *Add another account* in the same dialog signs a second person
+  (or your second subscription) in to the same CLI, without signing the first out. Each account
+  is a choice under *Runs on*, with its own usage shown in the sidebar, so each feature says
+  which account its agents use; a team runs on one account. An added account is the same CLI
+  given a folder of its own to keep its sign-in in (`CLAUDE_CONFIG_DIR` for Claude Code, which
+  is how its own documentation says to keep accounts apart, and `CODEX_HOME` for Codex), kept
+  beside the board. Your Claude Code settings, skills, agents, commands and plugins are shared
+  with it, so it behaves the same. Removing an account signs it out and deletes that folder.
+  Arbor does not move work between accounts by itself: which subscription a feature uses is
+  always your choice.
+- **Board.** *New feature* takes a description of what to build (the title is written from it
+  unless you type your own), the folder to work in, which CLI it runs on, a team, and what the
+  agents may do without asking. Under the team is a line for each agent with the model it runs
+  on and how much effort it puts in. Drag a card into
   *In progress*, or press *Start*, to begin. A card moves to *Review* by itself when its agents
   have finished and nothing is waiting on you. Dragging it to *Done* stops its agents.
 - **Brief and team.** Open a card to edit its brief and design its team as a tree. Click the
-  architect or a worker to set its model and instructions; *Add a worker* adds one. With no
-  workers, the architect decides for itself what help to bring in. The models offered are the
-  ones that feature's CLI has; Codex's list is read from the CLI itself, so it stays current.
+  architect or a worker to set its model, effort and instructions; *Add a worker* adds one. With
+  no workers, the architect decides for itself what help to bring in. The models and effort
+  levels offered are read from that feature's CLI, so they are the ones your account has today.
+  Each model can be chosen by a name that follows its newest version or held to one fixed
+  version, and *Another model…* takes any name the CLI accepts.
+- **Stages.** A team can be given the order to work in. Each stage has its workers, who work
+  side by side; the stages follow one another; and a stage can send the work back to an earlier
+  one for as long as it finds problems, up to a number of times you set. That is how a team
+  improves its own work: build, review, back to build, review again. The starter team comes as
+  *Explore → Build → Review*, with the review sending work back to the build. Click a stage in
+  the tree, or in the architect's *Stages* list, to rename it, choose its workers, say where it
+  goes back to, or move it; workers in no stage can be used at any time. The tree is drawn in
+  those stages, while designing and while the agents work, with the stage in hand lit and the
+  round it is on. The architect is the one who carries the plan out, so Arbor checks on it:
+  a feature is not moved to *Review* until the last stage has seen the work as it finally
+  stands (the architect is sent back to run it), and an architect that goes back more often
+  than allowed is told to stop and report. Without stages, the architect decides the order.
 - **Agents at work.** Once started, the tree is live. Click an agent to see its terminal below.
   Messages you type go to the architect; workers only hear from the architect.
 - **Approvals.** When an agent wants to do something it needs permission for, the card, the
   sidebar and the agent's box turn purple and the request appears above the message box with
-  exactly what would run. *Allow*, *Deny*, or *Deny and stop the turn*.
+  exactly what would run. *Allow*, *Deny*, or *Deny and stop the turn*. How often that happens
+  is the feature's *Permissions* setting: *Ask first*, *Edit freely* (file edits go ahead,
+  commands are asked about), or *Never ask*, where the architect and its workers edit files and
+  run any command without asking. Nothing stands between agents and your computer in that mode,
+  so keep it to folders you can afford to have changed. A new feature starts on whichever
+  setting the last one was given.
 - **Continue.** A feature whose agents have stopped can be continued: the architect comes back
   with the conversation it had. *Start again* throws that conversation away and begins from the
   brief.
@@ -124,6 +162,13 @@ and talk. Press it again and what you said is written where the caret was. Ctrl+
 a Mac) does the same from the keyboard, and Esc throws a recording away. Nothing is sent to an
 agent until you send it, so you can read it over and fix a word first.
 
+While you talk, the words made out so far appear in a dashed box under the field (above it, for
+the message box). They are a quick first reading, made again every second or two, and they
+change as more is said: a sentence you are halfway through is often finished off wrongly until
+the rest of it arrives. They are there to show that you are being heard, and are never put in
+the field. When you press the microphone again the whole recording is read once more, with
+care, and that reading is the text you get.
+
 Your speech is turned into text on your own computer, by OpenAI's Whisper model run by
 whisper.cpp. No sound and no text leaves the machine, and there is no account, key or charge.
 The first time you press a microphone, Arbor offers to download the model: 190 MB, from the
@@ -146,6 +191,12 @@ Worth knowing:
   are badly slowed by having to share cores, so Arbor looks at how busy the computer is and
   gives it only as many threads as there are idle cores. While agents are running a build it is
   slower, but not the ten times slower it would otherwise be.
+- The words shown while you talk are held to the same rule and to four threads at most, and
+  the computer is left alone for a third of the time between readings. Those readings stop
+  before the careful one begins, so the two never compete. Whenever you pause for a second and
+  a half, the words before the pause are settled and only what follows is read again; if you
+  talk on without pausing, the same is done every ten seconds at the nearest thing to a pause.
+  That keeps a long dictation from falling behind.
 - A recording stops by itself after ten minutes.
 - Served to a browser by `arbor-server`, it is the microphone of the machine running the server
   that records, which is the machine the browser is on.
@@ -162,8 +213,8 @@ bills that API account instead. Arbor hides that variable from the agents it sta
 reports that it is using an API key anyway, the feature's header says so in red.
 
 **Codex** is run as `codex app-server`, the interface OpenAI's own editor extensions use. Before
-any work is asked for, Arbor asks it how it is logged in. Not logged in, it says to run
-`codex login`. Logged in with an API key rather than a ChatGPT account, it refuses to start,
+any work is asked for, Arbor asks it how it is logged in. Not logged in, it says so and offers
+to sign in. Logged in with an API key rather than a ChatGPT account, it refuses to start,
 since that would be billed per token. `arbor-server --allow-api-key` lifts both safeguards.
 
 ### What differs between the two
@@ -174,6 +225,7 @@ They are different programs, and some of that shows:
   and asks before they step outside it. So *Ask first* on Codex means agents read freely and ask
   before changing anything, and the second setting lets them edit and run commands inside the
   folder without asking, while still asking before they reach outside it or onto the network.
+  *Never ask* turns Codex's sandbox off as well as its questions.
 - **Workers.** On Claude Code, workers are defined ahead of time with their model and
   instructions. Codex has no such thing: a sub-agent is whatever the agent starting it says. So
   on Codex the architect is told each worker's model and instructions and asked to pass them on,
@@ -217,6 +269,16 @@ wrong in three of the four. It has not been tried with a real microphone or a hu
 on macOS, where the microphone permission and the choice of which processor cores to use are
 written from documentation and not from experience.
 
+The words shown while talking have been run with the accurate model on synthesised speech
+played at the speed it was spoken, in recordings of 4 to 37 seconds, with and without pauses:
+the first words came after about a second and a half, a new reading every one to two and a half
+seconds after that (four threads of a twelve-core desktop that was also compiling), and every
+sentence was accounted for. Now and then a reading of the first second or two after a pause
+repeats words from before the pause, and is put right by the next one. Stopping them took under
+a quarter of a second. How they look was checked in a browser with made-up words. Not tried: a
+real microphone and a human voice, the fast model, a slow computer, and the desktop window
+while it is actually recording.
+
 ## Layout
 
 ```
@@ -238,7 +300,8 @@ crates/arbor-voice     Dictation, with no interface: commands in, updates out.
   src/mic.rs             Recording from the microphone.
   src/audio.rs           Making a recording fit for the model: one channel, 16 kHz, no silence.
   src/models.rs          The speech models on offer, and downloading one safely.
-  src/transcribe.rs      Speech to text with Whisper.
+  src/transcribe.rs      Speech to text with Whisper: the careful reading, and the quick one.
+  src/live.rs            Words while they are still being said: quick readings of a recording under way.
   src/load.rs            How busy the computer is, which decides how many threads the model gets.
   examples/dictate.rs    Records for a few seconds and prints what was said.
 crates/arbor-server    Serves the interface to a browser over a WebSocket.
@@ -247,6 +310,7 @@ desktop                The interface (React and TypeScript).
   src/api.ts             Reaches the Rust side: Tauri's channel in the app, a WebSocket in a browser.
   src/store.ts           The state the interface draws, kept in step by applying updates.
   src/dictation.ts       Which box is being talked into, and putting the words at its caret.
+  src/title.ts           A feature's title, worked out from its description.
   src/components/        Board, feature page, agent tree, terminal, dialogs.
   src-tauri/             The desktop window (Rust). Starts the hub and passes messages along.
 ```
@@ -289,10 +353,13 @@ scripts, the hub tests use scripted agents, and the dictation tests use a preten
 a pretend speech model, so no test needs a login, a network or a sound card.
 
 To find out whether dictation works on a machine, `cargo run --release -p arbor-voice --example
-dictate` records five seconds from the microphone and prints what it heard (`--list` prints the
-microphones it can see). One test runs the real speech model on a recording of your own when
-told where they are: `ARBOR_TEST_SPEECH_MODEL`, `ARBOR_TEST_SPEECH_WAV` and
-`ARBOR_TEST_SPEECH_WORDS` (words that must appear, separated by commas).
+dictate` records five seconds from the microphone and prints what it heard, and before that
+the words it made out while it was still listening (`--list` prints the microphones it can
+see). One test runs the real speech model on a recording of your own when told where they are:
+`ARBOR_TEST_SPEECH_MODEL`, `ARBOR_TEST_SPEECH_WAV` and `ARBOR_TEST_SPEECH_WORDS` (words that
+must appear, separated by commas). With the first two set, another
+(`real_speech_is_shown_while_it_is_said`) plays the recording at the speed it was made and
+prints the words as they would be shown, with when; add `-- --nocapture` to see them.
 
 To see what an adapter makes of a CLI, `cargo run -p arbor-core --example drive -- codex "List
 the files"` prints every event of one turn; `--wire-log DIR` keeps the CLI's raw output.

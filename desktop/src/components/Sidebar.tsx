@@ -2,6 +2,7 @@ import { CalendarClock, Mic, SquareKanban } from 'lucide-react';
 import { chosenModel, dictationProblem, useDictation } from '../dictation';
 import { useStore } from '../store';
 import type { RateLimit } from '../types';
+import { inOrder } from '../team';
 import { ToneDot, runTone } from './ui';
 
 const WINDOWS: Record<string, string> = { five_hour: '5-hour limit', seven_day: '7-day limit' };
@@ -13,7 +14,7 @@ export function Sidebar() {
   const open = useStore((s) => s.open);
   const usage = useStore((s) => s.usage);
   const providers = useStore((s) => s.providers);
-  const send = useStore((s) => s.send);
+  const account = useStore((s) => s.account);
   const scheduled = useStore((s) => s.schedules.filter((schedule) => schedule.enabled).length);
   // A session that turned out to be billed per token, by provider. Worth knowing at a glance.
   const billed = new Set(cards.filter((card) => runs[card.id]?.info?.auth.kind === 'api_key').map((card) => card.team.provider));
@@ -80,13 +81,13 @@ export function Sidebar() {
 
       <div className="side-foot">
         <DictationRow />
-        {providers.map((provider) => (
+        {inOrder(providers).map((provider) => (
           <div key={provider.id} className="provider-block">
             <button
               type="button"
               className={`provider ${provider.status === 'unavailable' ? 'is-off' : ''}`}
-              title={`${provider.problem ?? provider.account ?? provider.label}${provider.version ? `\nVersion ${provider.version}` : ''}\nClick to check again.`}
-              onClick={() => send({ type: 'check_providers' })}
+              title={`${provider.problem ?? provider.account ?? provider.label}${provider.version ? `\nVersion ${provider.version}` : ''}\n${provider.needs_sign_in ? 'Click to sign in.' : 'Click for your accounts.'}`}
+              onClick={() => account(provider.id)}
             >
               <span className={`dot ${provider.status === 'ready' ? 'dot-waiting' : 'dot-none'}`} />
               <span>{provider.label}</span>
@@ -95,8 +96,16 @@ export function Sidebar() {
                   API key
                 </span>
               ) : (
-                <span className="provider-auth">
-                  {provider.status === 'checking' ? 'checking…' : provider.status === 'unavailable' ? 'not set up' : (provider.account ?? 'ready')}
+                <span className={`provider-auth ${provider.needs_sign_in && !provider.sign_in ? 'tone-red' : ''}`}>
+                  {provider.sign_in
+                    ? 'signing in…'
+                    : provider.status === 'checking'
+                      ? 'checking…'
+                      : provider.needs_sign_in
+                        ? 'sign in'
+                        : provider.status === 'unavailable'
+                          ? 'not set up'
+                          : (provider.account ?? 'ready')}
                 </span>
               )}
             </button>

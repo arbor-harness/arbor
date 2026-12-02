@@ -112,6 +112,16 @@ impl AgentTree {
         &self.nodes[ROOT]
     }
 
+    /// Whether the sub-agent with this id has been heard of before.
+    pub fn knows_subagent(&self, id: &str) -> bool {
+        self.subagents.contains_key(id)
+    }
+
+    /// The node of the sub-agent with this id, if it has been heard of.
+    pub fn subagent(&self, id: &str) -> Option<NodeId> {
+        self.subagents.get(id).copied()
+    }
+
     /// The node waiting on a permission request, for saying who is asking.
     pub fn request_owner(&self, request_id: &str) -> NodeId {
         self.request_owners.get(request_id).copied().unwrap_or(ROOT)
@@ -348,6 +358,7 @@ mod tests {
             description: format!("What {name} is for."),
             instructions: String::new(),
             model: Some(model.into()),
+            effort: None,
         }
     }
 

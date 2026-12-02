@@ -8,7 +8,8 @@ mod decode;
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::pin::Pin;
 use std::process::Stdio;
 use std::time::Duration;
@@ -21,7 +22,7 @@ use tokio::time::timeout;
 
 use crate::agent::{
     AgentCommand, AgentHandle, AgentSpec, ModelChoice, Provider, ProviderInfo, ProviderStatus,
-    Role, SpawnError,
+    Role, SignInCommand, SpawnError, Stage,
 };
 use crate::event::{AgentEvent, NoticeLevel};
 use crate::process::{Io, pump, terminate, write_line};
@@ -47,6 +48,13 @@ pub struct Codex {
     /// Extra settings for the CLI, each as `key=value` in the form its `-c` option takes. They
     /// outrank the person's `~/.codex/config.toml`.
     pub config: Vec<String>,
+    /// What cards call this account of the CLI: "codex" for its usual one.
+    pub name: String,
+    /// What people call it.
+    pub label: String,
+    /// Where the CLI keeps its sign-in and everything else it remembers, for an account other
+    /// than its usual one. `None` is wherever the CLI keeps them by itself.
+    pub home: Option<PathBuf>,
 }
 
 impl Default for Codex {
@@ -57,6 +65,9 @@ impl Default for Codex {
             wire_log_dir: None,
             env: Vec::new(),
             config: Vec::new(),
+            name: "codex".to_owned(),
+            label: "Codex".to_owned(),
+            home: None,
         }
     }
 }
@@ -69,8 +80,8 @@ impl Codex {
         for setting in &self.config {
             command.args(["-c", setting]);
         }
+        self.environment(&mut command);
         command
-            .envs(self.env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -80,6 +91,15 @@ impl Codex {
         #[cfg(unix)]
         command.process_group(0);
         command
+    }
+
+    /// The environment every run of the CLI gets.
+    fn environment(&self, command: &mut Command) {
+        command.envs(self.env.iter().map(|(name, value)| (name, value)));
+        // Another account lives in a home of its own, sign-in and all.
+        if let Some(home) = &self.home {
+            command.env("CODEX_HOME", home);
+        }
     }
 
     fn command(&self, spec: &AgentSpec) -> Command {
@@ -103,6 +123,14 @@ impl Codex {
             ]);
             command.env(variable, &server.token);
         }
+        if let Some(effort) = spec.effort.as_deref().filter(|e| !e.trim().is_empty()) {
+            // As a setting rather than with each turn, so that it holds however the
+            // conversation is opened: new, continued or copied.
+            command.args([
+                "-c",
+                &format!("model_reasoning_effort={}", toml_string(effort.trim())),
+            ]);
+        }
         command.current_dir(&spec.cwd);
         command
     }
@@ -110,7 +138,7 @@ impl Codex {
     fn opening(&self, spec: &AgentSpec) -> Opening {
         Opening::new(
             spec,
-            architect_brief(&spec.team, spec.instructions.as_deref()),
+            architect_brief(&spec.team, &spec.stages, spec.instructions.as_deref()),
             self.subscription_only,
         )
     }
@@ -128,7 +156,7 @@ fn toml_string(text: &str) -> String {
 /// agent starting it says in its first message. So the architect is told each worker's model
 /// and standing instructions and asked to pass them on itself. The task name it is asked to
 /// use is how a sub-agent is matched to its role afterwards.
-pub fn architect_brief(workers: &[Role], extra: Option<&str>) -> Option<String> {
+pub fn architect_brief(workers: &[Role], stages: &[Stage], extra: Option<&str>) -> Option<String> {
     let mut brief = String::new();
     if !workers.is_empty() {
         brief.push_str(
@@ -142,6 +170,7 @@ pub fn architect_brief(workers: &[Role], extra: Option<&str>) -> Option<String> 
              - task_name: the worker's name as written below, then an underscore and two or \
              three words for the task, for example `explorer_find_tests`.\n\
              - model: the model given for that worker, when one is given.\n\
+             - reasoning_effort: the effort given for that worker, when one is given.\n\
              - message: that worker's standing instructions as written below, word for word, \
              then the task. A worker sees nothing but this message, so make it complete.\n\
              Then call wait_agent until its answer arrives.\n\n\
@@ -156,6 +185,9 @@ pub fn architect_brief(workers: &[Role], extra: Option<&str>) -> Option<String> 
             if let Some(model) = role.model.as_deref().filter(|m| !m.trim().is_empty()) {
                 brief.push_str(&format!("  model: `{}`\n", model.trim()));
             }
+            if let Some(effort) = role.effort.as_deref().filter(|e| !e.trim().is_empty()) {
+                brief.push_str(&format!("  reasoning_effort: `{}`\n", effort.trim()));
+            }
             if !role.instructions.trim().is_empty() {
                 brief.push_str(&format!(
                     "  standing instructions: {}\n",
@@ -163,6 +195,15 @@ pub fn architect_brief(workers: &[Role], extra: Option<&str>) -> Option<String> 
                 ));
             }
         }
+    }
+    // Workers go by the names their tasks are given, which is how the plan refers to them.
+    let called = |name: &str| format!("`{}`", task_prefix(name));
+    if let Some(plan) = crate::plan::brief(stages, workers, called) {
+        if !brief.is_empty() {
+            brief.push('\n');
+        }
+        brief.push_str(&plan);
+        brief.push('\n');
     }
     if let Some(extra) = extra.map(str::trim).filter(|extra| !extra.is_empty()) {
         if !brief.is_empty() {
@@ -174,12 +215,26 @@ pub fn architect_brief(workers: &[Role], extra: Option<&str>) -> Option<String> 
 }
 
 impl Provider for Codex {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn label(&self) -> &str {
+        &self.label
+    }
+
+    fn kind(&self) -> &str {
         "codex"
     }
 
-    fn label(&self) -> &'static str {
-        "Codex"
+    fn another(&self, name: &str, label: &str, home: &Path) -> Option<Arc<dyn Provider>> {
+        std::fs::create_dir_all(home).ok()?;
+        Some(Arc::new(Self {
+            name: name.to_owned(),
+            label: label.to_owned(),
+            home: Some(home.to_owned()),
+            ..self.clone()
+        }))
     }
 
     fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError> {
@@ -244,7 +299,7 @@ impl Provider for Codex {
                         &mut info,
                         format!(
                             "The Codex CLI (`{binary}`) was not found. Install it, for example \
-                             with `npm install -g @openai/codex`, and run `codex login` once."
+                             with `npm install -g @openai/codex`, then sign in here."
                         ),
                     );
                     return info;
@@ -290,22 +345,47 @@ impl Provider for Codex {
                 .unwrap_or(false);
             info.status = ProviderStatus::Ready;
             if account.is_none() && needs_login {
-                unavailable(
-                    &mut info,
-                    "Codex is not logged in. Run `codex login` in a terminal and sign in with \
-                     your ChatGPT account."
-                        .to_owned(),
-                );
+                unavailable(&mut info, "Codex is not signed in.".to_owned());
+                info.needs_sign_in = true;
             } else if pays_per_token && subscription_only {
                 unavailable(
                     &mut info,
-                    "Codex is not logged in with a ChatGPT account, so its work would be billed \
-                     per token. Run `codex login` to sign in with ChatGPT."
+                    "Codex is not signed in with a ChatGPT account, so its work would be billed \
+                     per token. Sign in with ChatGPT to use your subscription."
                         .to_owned(),
                 );
+                info.needs_sign_in = true;
             }
             info.account = account;
             info
+        })
+    }
+
+    fn can_have_another(&self) -> bool {
+        true
+    }
+
+    fn sign_out(&self) -> Option<Command> {
+        let mut command = Command::new(&self.binary);
+        command
+            .arg("logout")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        self.environment(&mut command);
+        Some(command)
+    }
+
+    fn sign_in(&self) -> Option<SignInCommand> {
+        // Its sign-in with a ChatGPT account: it opens the browser, which comes back to it by
+        // itself, so there is never a code to carry.
+        let mut command = Command::new(&self.binary);
+        command.arg("login");
+        self.environment(&mut command);
+        Some(SignInCommand {
+            command,
+            accepts_code: false,
         })
     }
 }
@@ -403,6 +483,14 @@ async fn ask_about(mut child: Child) -> Option<Found> {
                 delegates: model["multiAgentVersion"]
                     .as_str()
                     .is_some_and(|version| version != "v1"),
+                resolved: None,
+                efforts: model["supportedReasoningEfforts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|effort| effort["reasoningEffort"].as_str().map(str::to_owned))
+                    .collect(),
+                default_effort: model["defaultReasoningEffort"].as_str().map(str::to_owned),
             });
         }
         cursor = listed["nextCursor"].clone();
@@ -606,15 +694,17 @@ mod tests {
                 description: "Reviews a change.".into(),
                 instructions: "You never edit files.".into(),
                 model: Some("gpt-small".into()),
+                effort: None,
             },
             Role {
                 name: "builder".into(),
                 description: "Makes the change.".into(),
                 instructions: String::new(),
                 model: None,
+                effort: None,
             },
         ];
-        let brief = architect_brief(&workers, Some("  Prefer small changes.  ")).unwrap();
+        let brief = architect_brief(&workers, &[], Some("  Prefer small changes.  ")).unwrap();
         // Task names may only use lowercase letters, digits and underscores.
         assert!(brief.contains(
             "\n- `code_reviewer`: Reviews a change.\n  model: `gpt-small`\n  standing instructions: You never edit files.\n"
@@ -624,11 +714,81 @@ mod tests {
         assert!(brief.contains("fork_turns set to \"none\""));
 
         assert_eq!(
-            architect_brief(&[], Some("Prefer small changes.")).as_deref(),
+            architect_brief(&[], &[], Some("Prefer small changes.")).as_deref(),
             Some("Prefer small changes.")
         );
-        assert_eq!(architect_brief(&[], Some("  ")), None);
-        assert_eq!(architect_brief(&[], None), None);
+        assert_eq!(architect_brief(&[], &[], Some("  ")), None);
+        assert_eq!(architect_brief(&[], &[], None), None);
+    }
+
+    #[test]
+    fn the_effort_chosen_for_each_agent_reaches_codex() {
+        let worker = Role {
+            name: "checker".into(),
+            description: "Checks.".into(),
+            instructions: String::new(),
+            model: Some("gpt-small".into()),
+            effort: Some("low".into()),
+        };
+        // A worker's is passed on by the architect when it starts one.
+        let brief = architect_brief(std::slice::from_ref(&worker), &[], None).unwrap();
+        assert!(brief.contains("- reasoning_effort: the effort given for that worker"));
+        assert!(brief.contains(
+            "\n- `checker`: Checks.\n  model: `gpt-small`\n  reasoning_effort: `low`\n"
+        ));
+
+        // The architect's own is a setting of the CLI it runs in.
+        let spec = AgentSpec {
+            effort: Some("high".into()),
+            ..AgentSpec::new("/work")
+        };
+        let args = |spec: &AgentSpec| -> Vec<String> {
+            Codex::default()
+                .command(spec)
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert!(
+            args(&spec)
+                .windows(2)
+                .any(|pair| pair == ["-c", "model_reasoning_effort=\"high\""])
+        );
+        assert!(
+            args(&AgentSpec::new("/work"))
+                .iter()
+                .all(|arg| !arg.contains("reasoning_effort"))
+        );
+
+        // A plan names workers the way their tasks are named, so the two can be matched up.
+        let stages = [crate::agent::Stage {
+            name: "Check".into(),
+            workers: vec!["checker".into()],
+            back_to: None,
+            max_rounds: 3,
+        }];
+        let brief = architect_brief(std::slice::from_ref(&worker), &stages, None).unwrap();
+        assert!(brief.contains("\n1. Check: `checker`."), "{brief}");
+
+        let sign_in = Codex::default().sign_in().expect("it has one");
+        let args: Vec<_> = sign_in.command.as_std().get_args().collect();
+        assert_eq!(args, ["login"]);
+        assert!(!sign_in.accepts_code);
+
+        // Another account is the same CLI told to keep everything in a home of its own.
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("codex-2");
+        let second = Codex::default().another("codex-2", "Codex 2", &home).unwrap();
+        assert_eq!((second.name(), second.kind()), ("codex-2", "codex"));
+        let sign_in = second.sign_in().unwrap();
+        let at = sign_in
+            .command
+            .as_std()
+            .get_envs()
+            .find(|(name, _)| *name == std::ffi::OsStr::new("CODEX_HOME"))
+            .and_then(|(_, value)| value.map(PathBuf::from));
+        assert_eq!(at.as_deref(), Some(home.as_path()));
     }
 
     #[test]

@@ -8,7 +8,9 @@
 //! - [`tree`]: the agents working on one job, each with its own transcript.
 //! - [`run`]: one session: its tree, whether it is working, what it is blocked on.
 //! - [`board`]: the Kanban board of features and the team designed for each.
+//! - [`plan`]: the order a team works in, and following a team through it.
 //! - [`schedule`]: questions put to a session on a timer.
+//! - `signin`: running a CLI's own sign-in for the person.
 //! - [`hub`]: all of the above as one running application that interfaces send commands to
 //!   and receive updates from.
 //!
@@ -21,9 +23,11 @@ pub mod claude;
 pub mod codex;
 pub mod event;
 pub mod hub;
+pub mod plan;
 mod process;
 pub mod run;
 pub mod schedule;
+mod signin;
 mod tools;
 pub mod transcript;
 pub mod tree;
@@ -31,7 +35,7 @@ mod wire;
 
 pub use agent::{
     AgentCommand, AgentController, AgentHandle, AgentSpec, ModelChoice, PermissionMode, Provider,
-    ProviderInfo, ProviderStatus, Role, SpawnError,
+    ProviderInfo, ProviderStatus, Role, SignIn, SignInCommand, SpawnError, Stage,
 };
 pub use event::AgentEvent;
 pub use transcript::Transcript;

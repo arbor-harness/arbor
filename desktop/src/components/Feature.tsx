@@ -1,18 +1,24 @@
 // One feature: its agents as a tree, and under it either the selected agent's terminal or the
 // feature's brief and team design.
 
-import { ArrowLeft, Folder, FolderOpen, Play, SendHorizontal, Square, Trash2, UserMinus } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Folder, FolderOpen, Play, Plus, SendHorizontal, Square, Trash2, UserMinus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { count, duration, shortModel } from '../format';
+import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
 import { useStore } from '../store';
-import { moveTeam, newWorker, permissionChoices, teamProblem } from '../team';
-import { COLUMNS, type ApprovalView, type Card, type CardDraft, type ModelChoice, type NodeView, type Role, type RunView } from '../types';
-import { AgentTree, type TreeItem } from './AgentTree';
+import { addStage, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, removeStage, renameInStages, stageOf, teamProblem, times } from '../team';
+import { COLUMNS, type ApprovalView, type Card, type CardDraft, type NodeView, type Role, type RunView } from '../types';
+import { ProviderProblem } from './Accounts';
+import { AgentTree, type TreeItem, type TreeLane } from './AgentTree';
 import { SpeechArea } from './Dictation';
+import { EffortPicker, ModelPicker } from './Models';
 import { Terminal } from './Terminal';
 import { Button, Chip, Field, NodeMark, ToneDot, runTone, toneLabel } from './ui';
 
 type Tab = 'activity' | 'design';
+
+/** The part of a team being edited: the architect, a worker by position, or a stage by position. */
+type Part = 'architect' | number | { stage: number };
 
 export function Feature({ card }: { card: Card }) {
   const run = useStore((s) => s.runs[card.id]);
@@ -23,7 +29,7 @@ export function Feature({ card }: { card: Card }) {
   const { draft, change, flush } = useDraft(card);
   const [tab, setTab] = useState<Tab>(run ? 'activity' : 'design');
   /** Which part of the team is being edited: the architect or a worker by position. */
-  const [designing, setDesigning] = useState<'architect' | number>('architect');
+  const [designing, setDesigning] = useState<Part>('architect');
 
   // The moment agents start, show what they are doing.
   const hasRun = run !== undefined;
@@ -177,10 +183,37 @@ function Activity({ card, run }: { card: Card; run: RunView }) {
   }));
   const approval = run.approvals[0];
 
+  // A team that works in stages is drawn in them, with where it is now and how often it has
+  // been round. The stages are the ones it was started with, as far as the card still has them.
+  const plan = run.plan;
+  const stages = plan ? card.team.stages.slice(0, plan.begun.length) : [];
+  const lanes: TreeLane[] = stages.map((stage, at) => {
+    const went = plan?.went_back[at] ?? 0;
+    return {
+      id: `stage:${at}`,
+      title: `${at + 1} · ${stage.name}`,
+      note: (plan?.begun[at] ?? 0) > 1 ? `round ${plan!.begun[at]}` : undefined,
+      members: run.nodes.filter((n) => n.id !== 0 && n.stage === at).map((n) => String(n.id)),
+      empty: 'The architect does this stage itself',
+      backTo: stage.back_to !== null ? `stage:${stage.back_to}` : undefined,
+      backNote: went > 0 ? `sent back ${times(went)} of ${stage.max_rounds}` : `back if problems · up to ${times(stage.max_rounds)}`,
+      active: plan?.current === at && run.status === 'working',
+    };
+  });
+  const loose = run.nodes.filter((n) => n.id !== 0 && (n.stage === null || n.stage >= stages.length)).map((n) => String(n.id));
+  if (lanes.length > 0 && loose.length > 0) lanes.push({ id: 'loose', title: 'Any time', note: 'not in a stage', members: loose, loose: true });
+
   return (
     <div className="feature-body">
       <section className="tree-pane" aria-label="Agents">
-        <AgentTree items={items} root="0" selected={String(node.id)} onSelect={(id) => selectNode(card.id, Number(id))} />
+        <AgentTree
+          items={items}
+          root="0"
+          lanes={lanes}
+          selected={String(node.id)}
+          // A stage is not an agent: only agents have a terminal to show.
+          onSelect={(id) => /^\d+$/.test(id) && selectNode(card.id, Number(id))}
+        />
       </section>
 
       <section className="terminal-pane" aria-label={`Terminal of ${node.title}`}>
@@ -273,7 +306,7 @@ function Approval({ card, approval, asker, waiting }: { card: number; approval: 
 function Composer({ card, run, viewingWorker }: { card: number; run: RunView; viewingWorker: boolean }) {
   const send = useStore((s) => s.send);
   // Codex takes a message into the turn under way; Claude Code holds it until the turn ends.
-  const joinsTurn = useStore((s) => s.cards.find((c) => c.id === card)?.team.provider === 'codex');
+  const joinsTurn = useStore((s) => kindOf(s.providers, s.cards.find((c) => c.id === card)?.team.provider ?? '') === 'codex');
   const [text, setText] = useState('');
   const box = useRef<HTMLTextAreaElement>(null);
 
@@ -337,24 +370,26 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
 interface DesignProps {
   draft: CardDraft;
   change(patch: Partial<CardDraft>): void;
-  selected: 'architect' | number;
-  select(part: 'architect' | number): void;
+  selected: Part;
+  select(part: Part): void;
   /** The feature as saved, for what changing its provider would leave behind. */
   card: Card;
 }
 
 function Design({ card, draft, change, selected, select }: DesignProps) {
   const backend = useStore((s) => s.backend);
+  const run = useStore((s) => s.runs[card.id]);
   const providers = useStore((s) => s.providers);
-  const send = useStore((s) => s.send);
   const { team } = draft;
   const workers = team.workers;
   const editing = typeof selected === 'number' ? workers[selected] : undefined;
+  const stageAt = typeof selected === 'object' ? selected.stage : -1;
+  const staging = team.stages[stageAt];
   const provider = providers.find((p) => p.id === team.provider);
   const models = provider?.models ?? [];
-  const usual = models.find((model) => model.default);
+  const usual = usualModel(models);
   // The model the architect would run on, when it is one the provider has told us about.
-  const leading = team.architect_model ? models.find((model) => model.id === team.architect_model) : usual;
+  const leading = team.architect_model ? findModel(models, team.architect_model) : usual;
 
   const items: TreeItem[] = [
     {
@@ -363,7 +398,7 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
       children: [...workers.map((_, i) => `w${i}`), 'add'],
       title: 'architect',
       role: null,
-      model: team.architect_model || (usual ? `${usual.id} (default)` : 'default model'),
+      model: runsOn(team.architect_model, team.architect_effort, defaultLine(usual).toLowerCase()),
       state: 'idle',
       status: workers.length ? 'Plans the work and delegates it' : 'Decides what help it needs',
     },
@@ -373,32 +408,60 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
       children: [],
       title: worker.name || 'unnamed',
       role: null,
-      model: worker.model || 'same as architect',
+      model: runsOn(worker.model, worker.effort, 'same as architect'),
       state: 'planned' as const,
       status: worker.description || 'Needs a description',
     })),
     { id: 'add', parent: 'architect', children: [], title: 'Add a worker', role: null, model: null, state: 'add', status: '' },
   ];
 
-  const setWorkers = (next: Role[]) => change({ team: { ...team, workers: next } });
+  // With stages, each worker is drawn in its stage, and those in none are kept together.
+  const inStage = (stage: number | null) => workers.flatMap((worker, i) => (stageOf(team, worker.name) === stage ? [`w${i}`] : []));
+  const lanes: TreeLane[] =
+    team.stages.length === 0
+      ? []
+      : [
+          ...team.stages.map((stage, at) => ({
+            id: `stage:${at}`,
+            title: `${at + 1} · ${stage.name || 'unnamed'}`,
+            members: inStage(at),
+            empty: 'The architect does this stage itself',
+            backTo: stage.back_to !== null ? `stage:${stage.back_to}` : undefined,
+            backNote: `back if problems · up to ${times(stage.max_rounds)}`,
+          })),
+          { id: 'loose', title: 'Any time', note: 'not in a stage', members: [...inStage(null), 'add'], loose: true },
+        ];
+
+  const setTeam = (next: typeof team) => change({ team: next });
+  const setWorkers = (next: Role[]) => setTeam({ ...team, workers: next });
   const onSelect = (id: string) => {
     if (id === 'add') {
-      setWorkers([...workers, newWorker(workers, team.provider)]);
+      setWorkers([...workers, newWorker(workers, kindOf(providers, team.provider))]);
       select(workers.length);
-    } else {
+    } else if (id.startsWith('stage:')) {
+      select({ stage: Number(id.slice(6)) });
+    } else if (id !== 'loose') {
       select(id === 'architect' ? 'architect' : Number(id.slice(1)));
     }
   };
   const editWorker = (patch: Partial<Role>) => {
-    if (typeof selected !== 'number') return;
-    setWorkers(workers.map((worker, i) => (i === selected ? { ...worker, ...patch } : worker)));
+    if (typeof selected !== 'number' || !editing) return;
+    const next = { ...team, workers: workers.map((worker, i) => (i === selected ? { ...worker, ...patch } : worker)) };
+    // Its stage knows it by name, so the name there changes with it.
+    setTeam(patch.name !== undefined && patch.name !== editing.name ? renameInStages(next, editing.name, patch.name) : next);
   };
   const problem = teamProblem(team);
 
   return (
     <div className="feature-body">
       <section className="tree-pane" aria-label="Team">
-        <AgentTree items={items} root="architect" selected={editing ? `w${selected}` : 'architect'} onSelect={onSelect} />
+        <AgentTree
+          items={items}
+          root="architect"
+          lanes={lanes}
+          selected={editing ? `w${selected}` : staging ? `stage:${stageAt}` : 'architect'}
+          onSelect={onSelect}
+        />
       </section>
 
       <section className="design-pane">
@@ -426,9 +489,9 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
               )}
             </div>
           </Field>
-          <Field label="Permissions">
+          <Field label="Permissions" hint={run?.live ? 'A change here applies the next time this feature is stopped and continued.' : undefined}>
             <select value={draft.permission_mode} onChange={(e) => change({ permission_mode: e.target.value as CardDraft['permission_mode'] })}>
-              {permissionChoices(team.provider).map((choice) => (
+              {permissionChoices(kindOf(providers, team.provider)).map((choice) => (
                 <option key={choice.mode} value={choice.mode}>
                   {choice.line}
                 </option>
@@ -447,7 +510,7 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                   variant="ghost"
                   icon={<UserMinus size={13} />}
                   onClick={() => {
-                    setWorkers(workers.filter((_, i) => i !== selected));
+                    setTeam({ ...placeWorker(team, editing.name, null), workers: workers.filter((_, i) => i !== selected) });
                     select('architect');
                   }}
                 >
@@ -458,8 +521,33 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                 <Field label="Name">
                   <input className="mono" spellCheck={false} value={editing.name} onChange={(e) => editWorker({ name: e.target.value })} />
                 </Field>
+                {team.stages.length > 0 && (
+                  <Field label="Stage">
+                    <select
+                      value={stageOf(team, editing.name) ?? ''}
+                      onChange={(e) => setTeam(placeWorker(team, editing.name, e.target.value === '' ? null : Number(e.target.value)))}
+                    >
+                      <option value="">Any time (not in a stage)</option>
+                      {team.stages.map((stage, at) => (
+                        <option key={at} value={at}>
+                          {at + 1} · {stage.name}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
+              </div>
+              <div className="row row-top">
                 <Field label="Model">
-                  <ModelInput models={models} value={editing.model} placeholder="same as architect" onChange={(model) => editWorker({ model })} />
+                  <ModelPicker
+                    models={models}
+                    value={editing.model}
+                    unset="Same as architect"
+                    onChange={(model) => editWorker({ model, effort: effortOn(models, model, editing.effort, leading) })}
+                  />
+                </Field>
+                <Field label="Effort" hint="How hard it thinks. More is slower and uses more of your limits.">
+                  <EffortPicker models={models} model={editing.model} inherited={leading} value={editing.effort} onChange={(effort) => editWorker({ effort })} />
                 </Field>
               </div>
               <Field label="When to use it" hint="The architect reads this to decide what to hand over.">
@@ -468,6 +556,74 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
               <Field label="Its instructions" hint="Standing instructions for this worker. It sees these and the architect's brief, nothing else.">
                 <SpeechArea rows={5} value={editing.instructions} onValue={(instructions) => editWorker({ instructions })} />
               </Field>
+            </>
+          ) : staging ? (
+            <>
+              <div className="design-col-head">
+                <h2>Stage {stageAt + 1}</h2>
+                <span className="design-col-tools">
+                  <Button small variant="ghost" icon={<ArrowUp size={13} />} disabled={stageAt === 0} title="Move this stage earlier" onClick={() => { setTeam(moveStage(team, stageAt, -1)); select({ stage: stageAt - 1 }); }} />
+                  <Button small variant="ghost" icon={<ArrowDown size={13} />} disabled={stageAt === team.stages.length - 1} title="Move this stage later" onClick={() => { setTeam(moveStage(team, stageAt, 1)); select({ stage: stageAt + 1 }); }} />
+                  <Button
+                    small
+                    variant="ghost"
+                    icon={<Trash2 size={13} />}
+                    onClick={() => {
+                      setTeam(removeStage(team, stageAt));
+                      select('architect');
+                    }}
+                  >
+                    Remove
+                  </Button>
+                </span>
+              </div>
+              <Field label="Name">
+                <input value={staging.name} onChange={(e) => setTeam(editStage(team, stageAt, { name: e.target.value }))} />
+              </Field>
+              <div className="field">
+                <span className="field-label">Workers in this stage</span>
+                {workers.length === 0 && <span className="field-hint">The team has no workers yet. Add one from the tree above.</span>}
+                <div className="checks">
+                  {workers.map((worker) => {
+                    const where = stageOf(team, worker.name);
+                    return (
+                      <label key={worker.name} className="check">
+                        <input type="checkbox" checked={where === stageAt} onChange={(e) => setTeam(placeWorker(team, worker.name, e.target.checked ? stageAt : null))} />
+                        <span className="mono">{worker.name || 'unnamed'}</span>
+                        {where !== null && where !== stageAt && <span className="check-note">now in {team.stages[where].name}</span>}
+                      </label>
+                    );
+                  })}
+                </div>
+                <span className="field-hint">They work side by side. With none ticked, the architect does this stage itself.</span>
+              </div>
+              <div className="row row-top">
+                <Field label="If it finds problems" hint="Going back is how a team improves its own work: review, fix, review again.">
+                  <select
+                    value={staging.back_to ?? ''}
+                    disabled={stageAt === 0}
+                    onChange={(e) => setTeam(editStage(team, stageAt, { back_to: e.target.value === '' ? null : Number(e.target.value) }))}
+                  >
+                    <option value="">{stageAt === 0 ? 'Nothing before it to go back to' : 'Carry on to the next stage'}</option>
+                    {team.stages.slice(0, stageAt).map((stage, at) => (
+                      <option key={at} value={at}>
+                        Go back to {at + 1} · {stage.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                {staging.back_to !== null && (
+                  <Field label="At most" hint="Times it may send the work back.">
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={staging.max_rounds}
+                      onChange={(e) => setTeam(editStage(team, stageAt, { max_rounds: Math.min(20, Math.max(1, Math.round(Number(e.target.value)) || 1)) }))}
+                    />
+                  </Field>
+                )}
+              </div>
             </>
           ) : (
             <>
@@ -480,25 +636,21 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                 <div className="field">
                   <label className="field">
                     <span className="field-label">Runs on</span>
-                    <select value={team.provider} onChange={(e) => change({ team: moveTeam(team, e.target.value) })}>
-                      {providers.map((p) => (
+                    <select
+                      value={team.provider}
+                      onChange={(e) => change({ team: moveTeam(team, e.target.value, kindOf(providers, e.target.value) === kindOf(providers, team.provider)) })}
+                    >
+                      {inOrder(providers).map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.label}
-                          {p.status === 'unavailable' ? ' (not set up)' : p.account ? `: ${p.account}` : ''}
+                          {p.needs_sign_in ? ' (not signed in)' : p.status === 'unavailable' ? ' (not set up)' : p.account ? `: ${p.account}` : ''}
                         </option>
                       ))}
                       {!provider && <option value={team.provider}>{team.provider} (not available)</option>}
                     </select>
-                    <span className="field-hint">The whole team runs on this CLI: the workers are its own sub-agents.</span>
+                    <span className="field-hint">The whole team runs on this account: the workers are its own sub-agents.</span>
                   </label>
-                  {provider?.status === 'unavailable' && provider.problem && (
-                    <span className="field-problem">
-                      {provider.problem}{' '}
-                      <button type="button" className="link" onClick={() => send({ type: 'check_providers' })}>
-                        Check again
-                      </button>
-                    </span>
-                  )}
+                  <ProviderProblem provider={provider} />
                   {card.session && team.provider !== card.team.provider && (
                     <span className="field-problem">
                       This feature’s conversation so far belongs to the provider it was on. On {provider?.label ?? team.provider} it starts a new one.
@@ -506,14 +658,28 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                   )}
                 </div>
               )}
-              <Field label="Model" hint="Use your most capable model here; workers can run on cheaper ones.">
-                <ModelInput
-                  models={models}
-                  value={team.architect_model}
-                  placeholder={usual ? `${usual.id} (default)` : 'default model'}
-                  onChange={(model) => change({ team: { ...team, architect_model: model } })}
-                />
-              </Field>
+              <div className="row row-top">
+                <Field label="Model">
+                  <ModelPicker
+                    models={models}
+                    value={team.architect_model}
+                    unset={defaultLine(usual)}
+                    onChange={(model) =>
+                      change({ team: { ...team, architect_model: model, architect_effort: effortOn(models, model, team.architect_effort, usual) } })
+                    }
+                  />
+                </Field>
+                <Field label="Effort" hint="How hard it thinks. More is slower and uses more of your limits.">
+                  <EffortPicker
+                    models={models}
+                    model={team.architect_model}
+                    inherited={usual}
+                    value={team.architect_effort}
+                    onChange={(effort) => change({ team: { ...team, architect_effort: effort } })}
+                  />
+                </Field>
+              </div>
+              <p className="design-note">Use your most capable model here; workers can run on cheaper ones.</p>
               {workers.length > 0 && leading && !leading.delegates && (
                 <p className="field-problem">
                   {leading.label} cannot start workers, so on it the architect would do everything itself. Pick another model for the architect, or remove the workers.
@@ -528,34 +694,33 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
               </Field>
             </>
           )}
+          {!editing && !staging && (
+            <div className="field stages">
+              <span className="field-label">Stages</span>
+              {team.stages.map((stage, at) => (
+                <button type="button" key={at} className="stage-row" onClick={() => select({ stage: at })}>
+                  <span className="stage-row-name">
+                    {at + 1} · {stage.name || 'unnamed'}
+                  </span>
+                  <span className="stage-row-who">{stage.workers.join(', ') || 'architect'}</span>
+                  {stage.back_to !== null && team.stages[stage.back_to] && <span className="stage-row-back">↺ {team.stages[stage.back_to].name}</span>}
+                </button>
+              ))}
+              <span>
+                <Button small icon={<Plus size={13} />} onClick={() => { setTeam(addStage(team)); select({ stage: team.stages.length }); }}>
+                  Add a stage
+                </Button>
+              </span>
+              <span className="field-hint">
+                {team.stages.length > 0
+                  ? 'Stages run in this order, and the workers in a stage run side by side. A stage can send the work back to an earlier one. Arbor holds the feature back from Review until the last stage has seen the finished work.'
+                  : 'Without stages the architect decides who works when. Add stages to set the order yourself, such as build, then review, then back to build while the review finds problems.'}
+              </span>
+            </div>
+          )}
           {problem && <p className="design-problem">{problem}</p>}
         </div>
       </section>
     </div>
-  );
-}
-
-interface ModelInputProps {
-  /** What the feature's provider offers. Any other name its CLI accepts can still be typed. */
-  models: ModelChoice[];
-  value: string | null;
-  placeholder: string;
-  onChange(model: string | null): void;
-}
-
-function ModelInput({ models, value, placeholder, onChange }: ModelInputProps) {
-  // One list per set of models: a worker's input and the architect's can be on screen in turn.
-  const list = `arbor-models-${models.map((model) => model.id).join('-') || 'none'}`;
-  const known = models.find((model) => model.id === value);
-  return (
-    <>
-      <input className="mono" spellCheck={false} list={list} value={value ?? ''} placeholder={placeholder} onChange={(e) => onChange(e.target.value.trim() || null)} />
-      <datalist id={list}>
-        {models.map((model) => (
-          <option key={model.id} value={model.id} label={model.note ? `${model.label}: ${model.note}` : model.label} />
-        ))}
-      </datalist>
-      {known?.note && <span className="field-hint">{known.note}</span>}
-    </>
   );
 }

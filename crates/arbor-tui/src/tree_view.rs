@@ -375,6 +375,7 @@ mod tests {
             description: format!("{name} things"),
             instructions: String::new(),
             model: Some("haiku".into()),
+            effort: None,
         }
     }
 

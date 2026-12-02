@@ -9,6 +9,7 @@
 //! ([`mic`], [`audio`], [`models`], [`transcribe`]) can each be used and tested alone.
 
 pub mod audio;
+pub mod live;
 pub mod load;
 pub mod mic;
 pub mod models;
@@ -111,6 +112,11 @@ pub enum VoiceUpdate {
         level: f32,
         elapsed_ms: u64,
     },
+    /// While recording: the words so far, as well as they can be made out yet. Each one
+    /// replaces the one before, and all of them are only for showing: `Heard` is what was said.
+    Partial {
+        text: String,
+    },
     /// What was said, as text.
     Heard {
         text: String,
@@ -201,6 +207,7 @@ impl Voice {
             config,
             phase: Phase::Idle,
             recording: None,
+            preview: None,
             started: None,
             hints: Vec::new(),
             take: 0,
@@ -270,6 +277,11 @@ enum Message {
         outcome: Result<Box<dyn Recording>, String>,
     },
     Level(f32),
+    /// The words so far, from the readings made while recording.
+    Partial {
+        take: u64,
+        text: String,
+    },
     TooLong {
         take: u64,
     },
@@ -290,6 +302,8 @@ struct State {
     settings: Settings,
     phase: Phase,
     recording: Option<Box<dyn Recording>>,
+    /// The readings being made of the recording while it is under way.
+    preview: Option<live::Preview>,
     started: Option<Instant>,
     hints: Vec<String>,
     /// Counts recordings, so that what arrives late from one that was cancelled is ignored.
@@ -320,6 +334,11 @@ impl State {
                 }
                 Message::Opened { take, outcome } => self.opened(take, outcome),
                 Message::Level(level) => self.level(level),
+                Message::Partial { take, text } => {
+                    if take == self.take && self.phase == Phase::Recording {
+                        let _ = self.updates.send(VoiceUpdate::Partial { text });
+                    }
+                }
                 Message::TooLong { take } => {
                     if take == self.take && self.phase == Phase::Recording {
                         self.problem(
@@ -356,6 +375,7 @@ impl State {
                     // Whatever the cancelled take still has on its way is no longer wanted.
                     self.take += 1;
                     self.recording = None;
+                    self.preview = None;
                     self.started = None;
                     self.phase = Phase::Idle;
                     self.tell_status();
@@ -433,6 +453,7 @@ impl State {
         }
         match outcome {
             Ok(recording) => {
+                self.preview = self.show_words_early(take, recording.as_ref());
                 self.recording = Some(recording);
                 self.started = Some(Instant::now());
                 self.loudest = 0.0;
@@ -453,6 +474,23 @@ impl State {
             }
         }
         self.tell_status();
+    }
+
+    /// Start reading `recording` while it is being made, where it can be listened in on.
+    fn show_words_early(&self, take: u64, recording: &dyn Recording) -> Option<live::Preview> {
+        let (peek, model) = (recording.peek()?, self.model()?);
+        let messages = self.messages.clone();
+        Some(live::Preview::start(
+            peek,
+            self.config.transcriber.clone(),
+            model.path(&self.config.dir),
+            self.hints.clone(),
+            move |text| {
+                if let Some(messages) = messages.upgrade() {
+                    let _ = messages.send(Message::Partial { take, text });
+                }
+            },
+        ))
     }
 
     fn level(&mut self, level: f32) {
@@ -484,7 +522,14 @@ impl State {
         let (take, hints) = (self.take, std::mem::take(&mut self.hints));
         let transcriber = self.config.transcriber.clone();
         let messages = self.messages.clone();
+        let preview = self.preview.take();
         tokio::task::spawn_blocking(move || {
+            // The readings made while recording end first. The one that is kept must have the
+            // speech model to itself, and their work must not be taken for the computer being
+            // busy with something else.
+            if let Some(preview) = preview {
+                preview.stop();
+            }
             // Winding the recording up takes a moment, which is long enough to see how busy
             // the computer is.
             transcriber.prepare();

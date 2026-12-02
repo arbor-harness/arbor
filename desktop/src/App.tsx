@@ -1,4 +1,5 @@
 import { TriangleAlert } from 'lucide-react';
+import { AccountsDialog } from './components/Accounts';
 import { Board } from './components/Board';
 import { ConfirmDialog, Toasts } from './components/Dialogs';
 import { DictationKeys, DictationSettings, DictationSetup } from './components/Dictation';
@@ -38,6 +39,7 @@ export function App() {
         {view.kind === 'feature' && card ? <Feature key={card.id} card={card} /> : view.kind === 'schedules' ? <Schedules /> : <Board />}
       </main>
       <NewFeatureDialog />
+      <AccountsDialog />
       <DictationSetup />
       <DictationSettings />
       <DictationKeys />

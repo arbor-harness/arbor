@@ -212,7 +212,7 @@ fn draw_tree(frame: &mut Frame, app: &mut App, area: Rect) {
 
 /// The terminal of the agent chosen in the chart: the root agent unless a worker is picked.
 fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
-    let provider = app.provider_name();
+    let provider = app.provider_name().to_owned();
     let spec_cwd = app.spec.cwd.display().to_string();
     let spec_model = app.spec.model.clone();
     let spinner = SPINNER[app.frame % SPINNER.len()];

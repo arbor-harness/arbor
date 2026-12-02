@@ -262,12 +262,14 @@ fn a_captured_delegation_reports_the_sub_agents_life() {
                 description: "Finds things.".into(),
                 instructions: "You investigate and report.".into(),
                 model: Some("gpt-6-luna".into()),
+                effort: None,
             },
             Role {
                 name: "implementer".into(),
                 description: "Makes the change.".into(),
                 instructions: String::new(),
                 model: None,
+                effort: None,
             },
         ],
         ..spec()
@@ -496,7 +498,7 @@ fn not_being_logged_in_ends_the_session_with_what_to_do() {
     assert!(out.close);
     assert_eq!(notices(&out).len(), 1);
     assert_eq!(notices(&out)[0].0, NoticeLevel::Error);
-    assert!(notices(&out)[0].1.contains("Run `codex login`"));
+    assert!(notices(&out)[0].1.contains("Codex is not signed in"));
     assert!(!methods(&out).contains(&"thread/start"));
 
     // Nothing more is said or sent once it is over.
@@ -1631,6 +1633,7 @@ fn a_sub_agent_given_more_work_is_working_again() {
             description: "Reviews.".into(),
             instructions: String::new(),
             model: None,
+            effort: None,
         }],
         ..spec()
     };
@@ -1802,6 +1805,7 @@ fn task_names_are_matched_to_the_longest_role_that_fits() {
                 description: "x".into(),
                 instructions: String::new(),
                 model: None,
+                effort: None,
             })
             .collect(),
         ..spec()

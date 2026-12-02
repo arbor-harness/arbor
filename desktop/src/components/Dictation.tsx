@@ -19,7 +19,10 @@ interface SpeechAreaProps extends Omit<TextareaHTMLAttributes<HTMLTextAreaElemen
   children?: ReactNode;
 }
 
-/** A text area you can talk into: a microphone sits in its corner. */
+/**
+ * A text area you can talk into: a microphone sits in its corner, and while it is being talked
+ * into, the words made out so far are shown beside it.
+ */
 export function SpeechArea({ value, onValue, ref, children, className = '', onKeyDown, ...rest }: SpeechAreaProps) {
   const id = useId();
   const box = useRef<HTMLTextAreaElement | null>(null);
@@ -48,27 +51,54 @@ export function SpeechArea({ value, onValue, ref, children, className = '', onKe
 
   return (
     <div className={`speech ${className}`}>
-      <textarea
-        {...rest}
-        ref={(element) => {
-          box.current = element;
-          if (typeof ref === 'function') ref(element);
-          else if (ref) ref.current = element;
-        }}
-        value={value}
-        onChange={(event) => onValue(event.target.value)}
-        onKeyDown={(event) => {
-          if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'd') {
-            event.preventDefault();
-            useDictation.getState().toggle(id);
-            return;
-          }
-          onKeyDown?.(event);
-        }}
-      />
-      <div className="speech-tools">
-        <MicButton field={id} />
-        {children}
+      <div className="speech-box">
+        <textarea
+          {...rest}
+          ref={(element) => {
+            box.current = element;
+            if (typeof ref === 'function') ref(element);
+            else if (ref) ref.current = element;
+          }}
+          value={value}
+          onChange={(event) => onValue(event.target.value)}
+          onKeyDown={(event) => {
+            if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'd') {
+              event.preventDefault();
+              useDictation.getState().toggle(id);
+              return;
+            }
+            onKeyDown?.(event);
+          }}
+        />
+        <div className="speech-tools">
+          <MicButton field={id} />
+          {children}
+        </div>
+      </div>
+      <LiveWords field={id} />
+    </div>
+  );
+}
+
+/**
+ * What has been made out so far of what is being said into one field. It is rewritten as more
+ * is said, so it stays out of the field itself: only the finished text goes in there.
+ */
+function LiveWords({ field }: { field: string }) {
+  const listening = useDictation((s) => s.field === field && (s.status?.phase === 'recording' || s.status?.phase === 'transcribing'));
+  const words = useDictation((s) => (s.field === field ? s.partial : ''));
+  const lines = useRef<HTMLDivElement | null>(null);
+  // When there is more than fits, it is the newest words that are wanted.
+  useEffect(() => {
+    if (lines.current) lines.current.scrollTop = lines.current.scrollHeight;
+  }, [words]);
+
+  if (!listening) return null;
+  return (
+    // Not announced as it changes: it changes several times a sentence.
+    <div className={`speech-live ${words ? '' : 'is-waiting'}`} aria-live="off">
+      <div ref={lines} className="speech-live-words">
+        {words || 'Listening…'}
       </div>
     </div>
   );

@@ -44,7 +44,17 @@ pub trait Microphone: Send + Sync + 'static {
 pub trait Recording: Send {
     /// Stop, and hand over what was recorded.
     fn finish(self: Box<Self>) -> Recorded;
+
+    /// A way to listen in while the recording carries on, for showing words as they are said.
+    /// `None` for a recording that can only be heard once it is finished.
+    fn peek(&self) -> Option<Peek> {
+        None
+    }
 }
+
+/// Reads a recording that is still under way: given a number of frames, what has been recorded
+/// after that many, which is nothing once the recording is finished or dropped.
+pub type Peek = Box<dyn Fn(usize) -> Recorded + Send>;
 
 /// The computer's own microphones.
 #[derive(Debug, Default, Clone, Copy)]
@@ -254,6 +264,19 @@ struct SystemRecording {
 }
 
 impl Recording for SystemRecording {
+    fn peek(&self) -> Option<Peek> {
+        let (buffer, channels, rate) = (self.buffer.clone(), self.channels, self.rate);
+        Some(Box::new(move |frames| {
+            let recorded = buffer.lock().unwrap_or_else(|e| e.into_inner());
+            let from = (frames * usize::from(channels)).min(recorded.len());
+            Recorded {
+                samples: recorded[from..].to_vec(),
+                channels,
+                rate,
+            }
+        }))
+    }
+
     fn finish(mut self: Box<Self>) -> Recorded {
         std::thread::sleep(TAIL);
         let _ = self.stop.send(());

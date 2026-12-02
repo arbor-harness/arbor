@@ -11,8 +11,9 @@ use crate::agent::{AgentController, AgentSpec, Provider};
 use crate::event::{
     AgentEvent, NoticeLevel, PermissionRequest, RateLimit, SessionInfo, TurnSummary,
 };
+use crate::plan::{self, Progress};
 use crate::transcript::Sender;
-use crate::tree::AgentTree;
+use crate::tree::{AgentTree, NodeId, ROOT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +37,8 @@ pub struct Run {
     pub rate_limit: Option<RateLimit>,
     pub last_turn: Option<TurnSummary>,
     pub working_since: Option<Instant>,
+    /// Where the team is in the stages it was given to work in.
+    pub plan: Progress,
     control: Option<AgentController>,
 }
 
@@ -61,6 +64,7 @@ impl Run {
             rate_limit: None,
             last_turn: None,
             working_since: None,
+            plan: Progress::new(&spec.stages),
             control: None,
         };
         match provider.spawn(spec) {
@@ -78,16 +82,47 @@ impl Run {
         }
     }
 
+    /// The stage of the plan the agent at `node` belongs to: its own role's, or failing that
+    /// the stage of the worker it works for. The root belongs to none.
+    pub fn stage_of(&self, node: NodeId) -> Option<usize> {
+        let mut at = Some(node);
+        while let Some(id) = at.filter(|id| *id != ROOT) {
+            let node = self.tree.node(id);
+            if let Some(stage) = self.plan.stage_of(node.role.as_deref()) {
+                return Some(stage);
+            }
+            at = node.parent;
+        }
+        None
+    }
+
     /// Whether there is an agent process to talk to.
     pub fn is_live(&self) -> bool {
         self.control.is_some()
     }
 
     pub fn apply(&mut self, event: AgentEvent) {
+        // A worker being started, as against more news of one already going.
+        if let AgentEvent::SubagentStarted { id, role, .. } = &event
+            && !self.tree.knows_subagent(id)
+        {
+            self.plan.worker_started(role.as_deref());
+        }
+        // Work the plan's last stage will have to look at, whoever did it.
+        if let AgentEvent::ToolCall { name, parent, .. } = &event
+            && plan::changes_files(name)
+        {
+            let by = parent
+                .as_deref()
+                .and_then(|id| self.tree.subagent(id))
+                .and_then(|node| self.stage_of(node));
+            self.plan.files_changed(by);
+        }
         self.tree.apply(&event);
         match event {
             AgentEvent::SessionStarted(info) => self.info = Some(info),
             AgentEvent::TurnStarted => {
+                self.plan.turn_started();
                 self.status = RunStatus::Working;
                 self.working_since = Some(Instant::now());
                 self.headline = None;
@@ -118,6 +153,18 @@ impl Run {
         };
         control.prompt(text);
         self.tree.push_user(text);
+        self.plan.person_spoke();
+        true
+    }
+
+    /// Tell the root agent something on the application's own account, such as that the plan
+    /// it was given has a stage left to run. The person sees that it was said, as a notice.
+    pub fn remind(&mut self, text: &str, shown: &str) -> bool {
+        let Some(control) = &self.control else {
+            return false;
+        };
+        control.prompt(text);
+        self.tree.push_notice(NoticeLevel::Info, shown);
         true
     }
 

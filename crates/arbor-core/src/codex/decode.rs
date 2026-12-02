@@ -476,8 +476,8 @@ impl Decoder {
         self.auth = auth;
         if account.is_null() && result["requiresOpenaiAuth"].as_bool().unwrap_or(false) {
             return self.fatal(
-                "Codex is not logged in. Run `codex login` in a terminal, sign in with your \
-                 ChatGPT account, then start this again.",
+                "Codex is not signed in. Click Codex in the sidebar to sign in with your ChatGPT \
+                 account, then start this again.",
                 out,
             );
         }
@@ -487,8 +487,8 @@ impl Decoder {
             return self.fatal(
                 format!(
                     "{how}, which is billed per token instead of using a ChatGPT subscription. \
-                     Run `codex login` to sign in with ChatGPT, or allow API keys when starting \
-                     Arbor."
+                     Click Codex in the sidebar to sign in with ChatGPT, or allow API keys when \
+                     starting Arbor."
                 ),
                 out,
             );

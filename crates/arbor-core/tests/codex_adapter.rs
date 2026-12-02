@@ -29,7 +29,7 @@ while IFS= read -r line; do
     *'"method":"account/read"'*)
       echo "{\"id\":$id,\"result\":{\"account\":$account,\"requiresOpenaiAuth\":true}}" ;;
     *'"method":"model/list"'*)
-      echo "{\"id\":$id,\"result\":{\"data\":[{\"id\":\"gpt-big\",\"displayName\":\"GPT Big\",\"description\":\"Most capable.\",\"hidden\":false,\"isDefault\":true,\"multiAgentVersion\":\"v2\"},{\"id\":\"gpt-old\",\"displayName\":\"GPT Old\",\"description\":\"Legacy.\",\"hidden\":false,\"isDefault\":false,\"multiAgentVersion\":\"v1\"},{\"id\":\"gpt-internal\",\"displayName\":\"Internal\",\"description\":\"\",\"hidden\":true,\"isDefault\":false}],\"nextCursor\":null}}" ;;
+      echo "{\"id\":$id,\"result\":{\"data\":[{\"id\":\"gpt-big\",\"displayName\":\"GPT Big\",\"description\":\"Most capable.\",\"hidden\":false,\"isDefault\":true,\"multiAgentVersion\":\"v2\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\",\"description\":\"Quick\"},{\"reasoningEffort\":\"high\",\"description\":\"Thorough\"}],\"defaultReasoningEffort\":\"low\"},{\"id\":\"gpt-old\",\"displayName\":\"GPT Old\",\"description\":\"Legacy.\",\"hidden\":false,\"isDefault\":false,\"multiAgentVersion\":\"v1\"},{\"id\":\"gpt-internal\",\"displayName\":\"Internal\",\"description\":\"\",\"hidden\":true,\"isDefault\":false}],\"nextCursor\":null}}" ;;
     *'"method":"thread/start"'*)
       echo "{\"id\":$id,\"result\":{\"thread\":{\"id\":\"th1\"},\"model\":\"gpt-big\",\"cwd\":\"/x\"}}" ;;
     *'"method":"turn/start"'*)
@@ -314,13 +314,19 @@ async fn describing_reports_the_login_and_the_models() {
         ]
     );
     assert_eq!(info.models[0].note.as_deref(), Some("Most capable."));
+    // The effort levels each model can be asked for come from the CLI too.
+    assert_eq!(info.models[0].efforts, ["low", "high"]);
+    assert_eq!(info.models[0].default_effort.as_deref(), Some("low"));
+    assert!(info.models[1].efforts.is_empty());
+    assert!(!info.needs_sign_in);
 }
 
 #[tokio::test]
 async fn describing_says_when_work_would_not_go_to_a_subscription() {
     let not_logged_in = describe(APP_SERVER, Some("null"), true).await;
     assert_eq!(not_logged_in.status, ProviderStatus::Unavailable);
-    assert!(not_logged_in.problem.unwrap().contains("Run `codex login`"));
+    assert!(not_logged_in.problem.unwrap().contains("not signed in"));
+    assert!(not_logged_in.needs_sign_in, "which signing in would fix");
     assert_eq!(
         not_logged_in.models.len(),
         2,
