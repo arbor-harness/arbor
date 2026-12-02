@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useStore } from '../store';
 import { emptyTeam, firstProvider, permissionChoices, starterTeam } from '../team';
 import type { PermissionMode, ProviderInfo } from '../types';
+import { SpeechArea } from './Dictation';
 import { Modal } from './Dialogs';
 import { Button, Field } from './ui';
 
@@ -66,10 +67,10 @@ function NewFeatureForm() {
         <input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Clear completed to-dos" />
       </Field>
       <Field label="What should be built" hint="This is what the architect is asked to do. Say what done looks like.">
-        <textarea
+        <SpeechArea
           rows={5}
           value={description}
-          onChange={(e) => setDescription(e.target.value)}
+          onValue={setDescription}
           placeholder="Add a clear_completed() method that removes finished items and returns how many it removed, with a test."
         />
       </Field>

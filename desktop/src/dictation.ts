@@ -1,0 +1,156 @@
+// Dictation as the interface sees it: which field is being talked into, what the engine is
+// doing, and putting the words where the caret was. The recording and the speech model live on
+// the Rust side (`arbor-voice`); this only asks and listens.
+
+import { create } from 'zustand';
+import type { Backend } from './api';
+import { useStore } from './store';
+import type { VoiceCommand, VoiceStatus, VoiceUpdate } from './types';
+
+interface DictationState {
+  /** `null` until the engine has answered. */
+  status: VoiceStatus | null;
+  /** The field being talked into, from pressing its microphone until the words arrive. */
+  field: string | null;
+  /** While recording: how loud it is, 0 to 1, and for how long it has run. */
+  level: number;
+  elapsedMs: number;
+  /** A field whose microphone was pressed before there was a speech model to use. */
+  waiting: string | null;
+  setupOpen: boolean;
+  settingsOpen: boolean;
+
+  boot(backend: Backend): void;
+  send(command: VoiceCommand): void;
+  /** Start talking into `field`, or finish if it is the one being talked into. */
+  toggle(field: string): void;
+  cancel(): void;
+  closeSetup(): void;
+  setSettingsOpen(open: boolean): void;
+}
+
+/** How each field on screen takes dictated words, by the field's id. */
+const fields = new Map<string, (spoken: string) => void>();
+let backend: Backend | null = null;
+
+/** Make a field able to receive dictation. Returns how to take it away again. */
+export function registerField(id: string, insert: (spoken: string) => void): () => void {
+  fields.set(id, insert);
+  return () => {
+    if (fields.get(id) === insert) fields.delete(id);
+    // A field that goes away mid-sentence takes its recording with it.
+    if (useDictation.getState().field === id) useDictation.getState().cancel();
+  };
+}
+
+/** The model dictation would use right now, if there is one. */
+export function chosenModel(status: VoiceStatus | null) {
+  return status?.models.find((model) => model.id === status.model);
+}
+
+/** Why dictation cannot be used at all, or `null` if it can. */
+export function dictationProblem(status: VoiceStatus | null): string | null {
+  if (!status) return 'Dictation is still starting.';
+  if (status.unavailable) return status.unavailable;
+  return null;
+}
+
+/** Words likely to be said, so that the project's own names come out spelled right. */
+function hints(): string[] {
+  const names = new Set<string>();
+  for (const card of useStore.getState().cards) {
+    names.add(card.title);
+    for (const worker of card.team.workers) names.add(worker.name);
+  }
+  return [...names].filter((name) => name.trim() !== '').slice(0, 40);
+}
+
+export const useDictation = create<DictationState>()((set, get) => ({
+  status: null,
+  field: null,
+  level: 0,
+  elapsedMs: 0,
+  waiting: null,
+  setupOpen: false,
+  settingsOpen: false,
+
+  boot(connected) {
+    backend = connected;
+    connected.subscribeVoice((update) => heard(update));
+    connected
+      .voiceStatus()
+      .then((status) => set({ status }))
+      .catch(() => set({ status: { phase: 'idle', models: [], model: '', download: null, microphones: [], microphone: null, unavailable: 'Dictation could not be reached.' } }));
+  },
+
+  send(command) {
+    backend?.voice(command).catch((error: unknown) => useStore.getState().toast('error', error instanceof Error ? error.message : String(error)));
+  },
+
+  toggle(field) {
+    const { status, field: current } = get();
+    const problem = dictationProblem(status);
+    if (problem || !status) return useStore.getState().toast('warn', problem ?? 'Dictation is not ready.');
+    if (status.phase === 'recording' && current === field) return get().send({ type: 'finish' });
+    if (status.phase !== 'idle') return;
+    if (!chosenModel(status)?.installed) return set({ waiting: field, setupOpen: true });
+    set({ field, level: 0, elapsedMs: 0 });
+    get().send({ type: 'start', hints: hints() });
+  },
+
+  cancel() {
+    if (get().field) get().send({ type: 'cancel' });
+    set({ field: null, level: 0, elapsedMs: 0 });
+  },
+
+  closeSetup: () => set({ setupOpen: false, waiting: null }),
+  setSettingsOpen: (open) => set({ settingsOpen: open }),
+}));
+
+function heard(update: VoiceUpdate): void {
+  const state = useDictation.getState();
+  switch (update.type) {
+    case 'status': {
+      const status = update.status;
+      useDictation.setState({ status });
+      // The model that was being waited for has arrived: start what was asked for.
+      if (state.waiting && state.setupOpen && status.phase === 'idle' && !status.download && chosenModel(status)?.installed) {
+        const field = state.waiting;
+        useDictation.setState({ waiting: null, setupOpen: false });
+        if (fields.has(field)) useDictation.getState().toggle(field);
+      }
+      break;
+    }
+    case 'level':
+      useDictation.setState({ level: update.level, elapsedMs: update.elapsed_ms });
+      break;
+    case 'heard':
+      if (state.field) fields.get(state.field)?.(update.text);
+      useDictation.setState({ field: null, level: 0, elapsedMs: 0 });
+      break;
+    case 'problem':
+      useStore.getState().toast('warn', update.text);
+      useDictation.setState({ field: null, level: 0, elapsedMs: 0 });
+      break;
+  }
+}
+
+/**
+ * `spoken` put into `value` where the selection `start`..`end` was, with a space either side
+ * where one is needed. Returns the new text and where the caret belongs after it.
+ */
+export function insertSpoken(value: string, spoken: string, start: number, end: number): { value: string; caret: number } {
+  const before = value.slice(0, start);
+  const after = value.slice(end);
+  const words = spoken.trim();
+  if (!words) return { value, caret: start };
+  const lead = before !== '' && !/\s$/.test(before) && !/^[.,;:!?)]/.test(words) ? ' ' : '';
+  const trail = after !== '' && !/^[\s.,;:!?)]/.test(after) ? ' ' : '';
+  const inserted = lead + words + trail;
+  return { value: before + inserted + after, caret: before.length + inserted.length };
+}
+
+/** 12_400_000 as "12 MB". */
+export function megabytes(bytes: number): string {
+  return `${Math.round(bytes / 1e6)} MB`;
+}

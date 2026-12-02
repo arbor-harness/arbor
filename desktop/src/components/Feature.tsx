@@ -8,6 +8,7 @@ import { useStore } from '../store';
 import { moveTeam, newWorker, permissionChoices, teamProblem } from '../team';
 import { COLUMNS, type ApprovalView, type Card, type CardDraft, type ModelChoice, type NodeView, type Role, type RunView } from '../types';
 import { AgentTree, type TreeItem } from './AgentTree';
+import { SpeechArea } from './Dictation';
 import { Terminal } from './Terminal';
 import { Button, Chip, Field, NodeMark, ToneDot, runTone, toneLabel } from './ui';
 
@@ -281,7 +282,11 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
     const element = box.current;
     if (!element) return;
     element.style.height = 'auto';
-    element.style.height = `${Math.min(element.scrollHeight, 160)}px`;
+    // What the text needs leaves the border out. Without it the box is two pixels short of its
+    // text, which some windows answer with a scroll bar on a one-line box.
+    const wanted = element.scrollHeight + (element.offsetHeight - element.clientHeight);
+    element.style.height = `${Math.min(wanted, 160)}px`;
+    element.style.overflowY = wanted > 160 ? 'auto' : 'hidden';
   }, [text]);
 
   if (!run.live) {
@@ -295,7 +300,7 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
   const working = run.status === 'working';
   return (
     <div className="composer">
-      <textarea
+      <SpeechArea
         ref={box}
         rows={1}
         value={text}
@@ -308,7 +313,7 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
                 : 'Queue a message for when this turn ends…'
               : 'Message the architect…'
         }
-        onChange={(event) => setText(event.target.value)}
+        onValue={setText}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
@@ -403,7 +408,7 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
             <input value={draft.title} onChange={(e) => change({ title: e.target.value })} />
           </Field>
           <Field label="What should be built" hint="Sent to the architect when the feature starts.">
-            <textarea rows={6} value={draft.description} onChange={(e) => change({ description: e.target.value })} />
+            <SpeechArea rows={6} value={draft.description} onValue={(description) => change({ description })} />
           </Field>
           <Field label="Folder">
             <div className="row">
@@ -458,10 +463,10 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                 </Field>
               </div>
               <Field label="When to use it" hint="The architect reads this to decide what to hand over.">
-                <textarea rows={3} value={editing.description} onChange={(e) => editWorker({ description: e.target.value })} />
+                <SpeechArea rows={3} value={editing.description} onValue={(description) => editWorker({ description })} />
               </Field>
               <Field label="Its instructions" hint="Standing instructions for this worker. It sees these and the architect's brief, nothing else.">
-                <textarea rows={5} value={editing.instructions} onChange={(e) => editWorker({ instructions: e.target.value })} />
+                <SpeechArea rows={5} value={editing.instructions} onValue={(instructions) => editWorker({ instructions })} />
               </Field>
             </>
           ) : (
@@ -515,10 +520,10 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                 </p>
               )}
               <Field label="Extra instructions" hint="Optional. Added to what the architect is told about leading its team.">
-                <textarea
+                <SpeechArea
                   rows={5}
                   value={team.architect_instructions ?? ''}
-                  onChange={(e) => change({ team: { ...team, architect_instructions: e.target.value || null } })}
+                  onValue={(instructions) => change({ team: { ...team, architect_instructions: instructions || null } })}
                 />
               </Field>
             </>

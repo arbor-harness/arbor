@@ -1,4 +1,5 @@
-import { CalendarClock, SquareKanban } from 'lucide-react';
+import { CalendarClock, Mic, SquareKanban } from 'lucide-react';
+import { chosenModel, dictationProblem, useDictation } from '../dictation';
 import { useStore } from '../store';
 import type { RateLimit } from '../types';
 import { ToneDot, runTone } from './ui';
@@ -78,6 +79,7 @@ export function Sidebar() {
       </div>
 
       <div className="side-foot">
+        <DictationRow />
         {providers.map((provider) => (
           <div key={provider.id} className="provider-block">
             <button
@@ -103,6 +105,33 @@ export function Sidebar() {
         ))}
       </div>
     </aside>
+  );
+}
+
+/** Where dictation stands, and the way into its settings. */
+function DictationRow() {
+  const status = useDictation((s) => s.status);
+  const talking = useDictation((s) => s.field !== null);
+  const open = useDictation((s) => s.setSettingsOpen);
+  const problem = dictationProblem(status);
+  const model = chosenModel(status);
+  const detail = problem
+    ? 'not available'
+    : talking
+      ? status?.phase === 'transcribing'
+        ? 'writing it out…'
+        : 'listening…'
+      : status?.download
+        ? 'downloading…'
+        : model?.installed
+          ? model.label
+          : 'set up';
+  return (
+    <button type="button" className={`provider ${problem ? 'is-off' : ''}`} title={problem ?? 'Dictation settings'} onClick={() => open(true)}>
+      <Mic size={12} className={talking ? 'tone-red' : ''} />
+      <span>Dictation</span>
+      <span className="provider-auth">{detail}</span>
+    </button>
   );
 }
 

@@ -2,6 +2,7 @@
 
 import { create } from 'zustand';
 import { type Backend, connect } from './api';
+import { useDictation } from './dictation';
 import type { Card, Column, Command, Entry, Level, ProviderInfo, RateLimit, RunView, Schedule, Snapshot, Update } from './types';
 
 export type View = { kind: 'board' } | { kind: 'schedules' } | { kind: 'feature'; card: number };
@@ -99,6 +100,7 @@ export const useStore = create<State>()((set, get) => ({
       loaded = true;
       for (const update of early) set((state) => applyUpdate(state, update));
       set({ backend, ready: true });
+      useDictation.getState().boot(backend);
     } catch (error) {
       set({ problem: error instanceof Error ? error.message : String(error) });
     }

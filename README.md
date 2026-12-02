@@ -11,6 +11,10 @@ Agents run through the Claude Code and Codex CLIs you are already logged into, s
 Claude and ChatGPT subscriptions. Each feature picks which of the two runs its team. Gemini is
 not connected yet.
 
+You can talk instead of typing. Every box that takes a prompt has a microphone: press it, say
+what you want, press it again, and it is there as text. Your speech is turned into text on your
+own computer and goes nowhere else.
+
 ## Run it
 
 You need:
@@ -25,6 +29,10 @@ You need:
 - On Linux, WebKitGTK for the window:
   `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev libssl-dev`.
   macOS needs only the Xcode command line tools.
+- For dictation, CMake and a C++ compiler, which build the speech engine:
+  `sudo apt install cmake build-essential libclang-dev libasound2-dev` on Linux,
+  `brew install cmake` on macOS. Arbor can also be built without dictation; see
+  [Settings for unusual setups](#settings-for-unusual-setups).
 
 ```sh
 cd desktop
@@ -71,6 +79,7 @@ runs sessions and shows the agent tree, but has no board. `--provider codex` run
   brief.
 - **Providers.** The foot of the sidebar shows each CLI, whether it is set up, and how much of
   its subscription limits is used. Click one to check it again, as after logging in.
+- **Dictation.** The microphone in the corner of every prompt box. See [Dictation](#dictation).
 
 Closing the app stops every agent. The board, the schedules and each feature's conversation are
 kept, so after a restart a feature can be continued. What its terminals showed before the
@@ -106,6 +115,41 @@ session's agents are stopped, they are brought back first. *Ask now* delivers it
 
 Schedules only run while Arbor is open. Runs that came due while it was closed are skipped, not
 made up for.
+
+### Dictation
+
+Wherever a prompt is typed (a feature's description and brief, the message box, a worker's
+instructions, a schedule's question) there is a microphone in the corner of the box. Press it
+and talk. Press it again and what you said is written where the caret was. Ctrl+Shift+D (⌘⇧D on
+a Mac) does the same from the keyboard, and Esc throws a recording away. Nothing is sent to an
+agent until you send it, so you can read it over and fix a word first.
+
+Your speech is turned into text on your own computer, by OpenAI's Whisper model run by
+whisper.cpp. No sound and no text leaves the machine, and there is no account, key or charge.
+The first time you press a microphone, Arbor offers to download the model: 190 MB, from the
+whisper.cpp project's files on Hugging Face, checked against a known fingerprint before it is
+used. Recording starts by itself when it has arrived.
+
+*Dictation* at the foot of the sidebar opens the settings: which microphone to use, and which
+of two models. *Accurate* is the default. *Fast* is a third of the size and quicker, and gets
+technical words wrong noticeably more often; it is there for computers the accurate one is too
+slow on. Both understand English only. For another language, get a multilingual model in
+whisper.cpp's format and point `ARBOR_SPEECH_MODEL` at it.
+
+Worth knowing:
+
+- **Wait for the button to turn red before you talk.** Opening a microphone takes a moment, and
+  what is said before then is not recorded.
+- The names of your features and workers are given to the model as words to expect, so they
+  come out spelled your way. A file or function name it has never seen, it can only guess at.
+- A sentence takes a few seconds to write out. The model runs on the processor, and its threads
+  are badly slowed by having to share cores, so Arbor looks at how busy the computer is and
+  gives it only as many threads as there are idle cores. While agents are running a build it is
+  slower, but not the ten times slower it would otherwise be.
+- A recording stops by itself after ten minutes.
+- Served to a browser by `arbor-server`, it is the microphone of the machine running the server
+  that records, which is the machine the browser is on.
+- On macOS the system asks once whether Arbor may use the microphone.
 
 ## How your subscriptions are used
 
@@ -164,6 +208,15 @@ sessions asking each other. It does not cover two things, which are the first to
 real login: that a logged-in account is reported the way the protocol's own description says,
 and how well a real model follows the instructions about leading its team.
 
+Dictation has been run end to end on Linux, in the browser interface and in the desktop window,
+with a virtual microphone and synthesised speech: the download, recording through PulseAudio,
+the words arriving at the caret, the keyboard shortcut, throwing a recording away, and a spoken
+message being answered by an agent. The accurate model wrote out all four test sentences without
+a mistake, in about three and a half seconds each on four slow cores; the fast one got a word
+wrong in three of the four. It has not been tried with a real microphone or a human voice. Nor
+on macOS, where the microphone permission and the choice of which processor cores to use are
+written from documentation and not from experience.
+
 ## Layout
 
 ```
@@ -181,11 +234,19 @@ crates/arbor-core      Everything the app does, with no interface.
   src/tools.rs           The tool server agents use to reach the application.
   src/hub.rs             All of it as one running application: commands in, updates out.
   examples/drive.rs      Runs one agent from the command line and prints its events.
+crates/arbor-voice     Dictation, with no interface: commands in, updates out.
+  src/mic.rs             Recording from the microphone.
+  src/audio.rs           Making a recording fit for the model: one channel, 16 kHz, no silence.
+  src/models.rs          The speech models on offer, and downloading one safely.
+  src/transcribe.rs      Speech to text with Whisper.
+  src/load.rs            How busy the computer is, which decides how many threads the model gets.
+  examples/dictate.rs    Records for a few seconds and prints what was said.
 crates/arbor-server    Serves the interface to a browser over a WebSocket.
 crates/arbor-tui       The terminal interface.
 desktop                The interface (React and TypeScript).
   src/api.ts             Reaches the Rust side: Tauri's channel in the app, a WebSocket in a browser.
   src/store.ts           The state the interface draws, kept in step by applying updates.
+  src/dictation.ts       Which box is being talked into, and putting the words at its caret.
   src/components/        Board, feature page, agent tree, terminal, dialogs.
   src-tauri/             The desktop window (Rust). Starts the hub and passes messages along.
 ```
@@ -202,6 +263,17 @@ crates in `Cargo.lock`. Tauri refuses to build when they differ, so upgrade both
 - `arbor-server --codex-config key=value` (repeatable), or `ARBOR_CODEX_CONFIG` for the desktop
   app with one setting per line, passes extra settings to Codex the way its own `-c` option
   takes them. This is how a Codex set up for another model provider is used.
+- `ARBOR_SPEECH_MODEL=/path/to/model.bin` makes dictation use a speech model of your own, in
+  the format whisper.cpp reads, instead of the ones it offers to download.
+- Speech models and dictation's settings are kept in the app's data folder
+  (`~/.local/share/dev.arbor.desktop/speech` on Linux,
+  `~/Library/Application Support/dev.arbor.desktop/speech` on macOS), or wherever
+  `ARBOR_SPEECH_DIR` says. `arbor-server` keeps them in `~/.local/share/arbor/speech` or
+  `~/Library/Application Support/arbor/speech`, or wherever `--speech-dir` says.
+- To build without dictation, and so without CMake and a C++ compiler:
+  `npm run tauri build -- -- --no-default-features` for the app, and
+  `cargo run -p arbor-server --no-default-features` for the server. The microphones then say
+  that this copy was built without it.
 
 ## Tests
 
@@ -213,7 +285,14 @@ cd desktop && npm run typecheck
 
 The protocol tests replay sessions captured from the real CLIs
 (`crates/arbor-core/tests/fixtures`). The process tests run stand-in `claude` and `codex`
-scripts, and the hub tests use scripted agents, so no test needs a login or a network.
+scripts, the hub tests use scripted agents, and the dictation tests use a pretend microphone and
+a pretend speech model, so no test needs a login, a network or a sound card.
+
+To find out whether dictation works on a machine, `cargo run --release -p arbor-voice --example
+dictate` records five seconds from the microphone and prints what it heard (`--list` prints the
+microphones it can see). One test runs the real speech model on a recording of your own when
+told where they are: `ARBOR_TEST_SPEECH_MODEL`, `ARBOR_TEST_SPEECH_WAV` and
+`ARBOR_TEST_SPEECH_WORDS` (words that must appear, separated by commas).
 
 To see what an adapter makes of a CLI, `cargo run -p arbor-core --example drive -- codex "List
 the files"` prints every event of one turn; `--wire-log DIR` keeps the CLI's raw output.

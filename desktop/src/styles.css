@@ -1474,8 +1474,9 @@ select:focus {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(4, 6, 9, 0.66);
-  backdrop-filter: blur(3px);
+  /* Dimmed, not blurred: where the window is drawn without a graphics card, a blur behind a
+     dialog is redone for every frame of anything that moves in it, and costs a whole core. */
+  background: rgba(4, 6, 9, 0.74);
 }
 .modal {
   width: 100%;
@@ -1780,4 +1781,177 @@ select:focus {
   gap: 8px;
   color: var(--text-3);
   font: 12px var(--sans);
+}
+
+/* ---------------------------------------------------------------- dictation */
+
+/* A text area with a microphone in its corner. */
+.speech {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+.speech > textarea {
+  flex: 1;
+  /* Room for the microphone, so text never runs under it. */
+  padding-right: 42px;
+}
+.speech-tools {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mic-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.mic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition:
+    box-shadow 80ms linear,
+    color 120ms,
+    background 120ms;
+}
+.mic:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--bg-raised, rgba(255, 255, 255, 0.06));
+}
+.mic:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.mic.is-off {
+  opacity: 0.45;
+}
+/* Red whether or not the pointer is still resting on it from the press that started it. */
+.mic.is-recording,
+.mic.is-recording:hover:not(:disabled) {
+  color: #fff;
+  background: var(--red);
+  border-color: var(--red);
+}
+.mic-time {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The message box at the foot of a feature: the microphone sits inside it, on the right. */
+.composer .speech {
+  flex: 1;
+}
+
+.models {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.modal-text + .models {
+  margin-top: 14px;
+}
+.model {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-right: 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-sunken);
+}
+.model.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.model-pick {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  background: none;
+  border: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.model-pick:disabled {
+  cursor: default;
+}
+.model-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-weight: 600;
+}
+.model-size {
+  color: var(--text-3);
+  font-weight: 400;
+  font-size: 12px;
+}
+.model-here {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--green);
+  font-weight: 400;
+  font-size: 12px;
+}
+.model-note {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+.progress-bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  overflow: hidden;
+}
+.progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 200ms linear;
+}
+.progress-text {
+  color: var(--text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.progress-note {
+  margin-top: 6px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.composer .speech-tools {
+  bottom: 3px;
 }

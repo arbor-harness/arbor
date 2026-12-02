@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import type { Schedule } from '../types';
 import { Modal } from './Dialogs';
+import { SpeechArea } from './Dictation';
 import { Button, Field } from './ui';
 
 const PRESETS: { label: string; cron: string }[] = [
@@ -155,7 +156,7 @@ function NewSchedule({ onClose }: { onClose(): void }) {
         </select>
       </Field>
       <Field label="Question" hint="Delivered to the session's architect as a message. If its agents are stopped, the session is reopened first.">
-        <textarea autoFocus rows={3} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Summarise what changed since yesterday and anything that is blocked." />
+        <SpeechArea autoFocus rows={3} value={question} onValue={setQuestion} placeholder="Summarise what changed since yesterday and anything that is blocked." />
       </Field>
       <div className="field">
         <span className="field-label">When</span>

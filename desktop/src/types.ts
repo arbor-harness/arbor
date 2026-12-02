@@ -213,6 +213,45 @@ export type Command =
   | { type: 'run_schedule'; id: number }
   | { type: 'check_providers' };
 
+/** A speech model dictation can use. */
+export interface VoiceModel {
+  id: string;
+  label: string;
+  note: string;
+  bytes: number;
+  installed: boolean;
+}
+
+/** Everything needed to offer dictation. Mirrors `arbor-voice`. */
+export interface VoiceStatus {
+  phase: 'idle' | 'starting' | 'recording' | 'transcribing';
+  models: VoiceModel[];
+  /** The id of the model in use. */
+  model: string;
+  /** A model being fetched right now. */
+  download: { model: string; received: number; total: number } | null;
+  microphones: string[];
+  /** The chosen microphone; null is the system's default. */
+  microphone: string | null;
+  /** Set instead of everything else when this copy of Arbor has no dictation. */
+  unavailable?: string;
+}
+
+export type VoiceUpdate =
+  | { type: 'status'; status: VoiceStatus }
+  | { type: 'level'; level: number; elapsed_ms: number }
+  | { type: 'heard'; text: string }
+  | { type: 'problem'; text: string };
+
+export type VoiceCommand =
+  | { type: 'start'; hints: string[] }
+  | { type: 'finish' }
+  | { type: 'cancel' }
+  | { type: 'download'; model: string | null }
+  | { type: 'choose_model'; model: string }
+  | { type: 'choose_microphone'; name: string | null }
+  | { type: 'refresh' };
+
 export const COLUMNS: { id: Column; label: string; hint: string }[] = [
   { id: 'backlog', label: 'Backlog', hint: 'Described, not started' },
   { id: 'in_progress', label: 'In progress', hint: 'Agents are working' },

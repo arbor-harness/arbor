@@ -1,14 +1,29 @@
 import { X } from 'lucide-react';
-import { type ReactNode, useEffect } from 'react';
+import { type ReactNode, useEffect, useRef } from 'react';
 import { useStore } from '../store';
 import { Button } from './ui';
 
+/** The dialogs on screen, the newest last. Esc closes only that one. */
+const onScreen: symbol[] = [];
+
 export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer: ReactNode; wide?: boolean }) {
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose();
+    const me = Symbol(title);
+    onScreen.push(me);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || onScreen[onScreen.length - 1] !== me) return;
+      // One press closes one dialog: the one beneath must not hear it too.
+      event.stopImmediatePropagation();
+      close.current();
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      onScreen.splice(onScreen.indexOf(me), 1);
+    };
+  }, [title]);
   return (
     <div className="scrim" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <div className={`modal ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>

@@ -86,6 +86,12 @@ struct Cli {
     /// e.g. http://localhost:5173.
     #[arg(long, value_name = "ORIGIN")]
     dev_origin: Option<String>,
+
+    /// Where dictation keeps its speech model and settings. Dictation records from this
+    /// machine's microphone, which is the machine the browser is on.
+    #[cfg(feature = "dictation")]
+    #[arg(long, value_name = "DIR")]
+    speech_dir: Option<PathBuf>,
 }
 
 struct App {
@@ -93,6 +99,8 @@ struct App {
     token: String,
     /// Origins a browser may connect from.
     origins: Vec<String>,
+    #[cfg(feature = "dictation")]
+    voice: arbor_voice::Voice,
 }
 
 #[tokio::main]
@@ -136,6 +144,10 @@ async fn main() -> anyhow::Result<()> {
         hub: hub.clone(),
         token: token.clone(),
         origins,
+        #[cfg(feature = "dictation")]
+        voice: arbor_voice::Voice::start(arbor_voice::VoiceConfig::on_this_machine(
+            cli.speech_dir.unwrap_or_else(arbor_voice::default_dir),
+        )),
     });
 
     let index = cli.ui.join("index.html");
@@ -219,7 +231,15 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 /// One interface's connection: answer its requests and pass on every update.
 async fn serve(mut socket: WebSocket, app: Arc<App>) {
     let mut updates = app.hub.subscribe();
+    #[cfg(feature = "dictation")]
+    let mut heard = app.voice.subscribe();
     loop {
+        // Without dictation there is nothing to hear, ever.
+        #[cfg(feature = "dictation")]
+        let dictation = heard.recv();
+        #[cfg(not(feature = "dictation"))]
+        let dictation = std::future::pending::<Result<Value, RecvError>>();
+
         let reply = tokio::select! {
             update = updates.recv() => match update {
                 Ok(update) => update_message(&update),
@@ -227,8 +247,14 @@ async fn serve(mut socket: WebSocket, app: Arc<App>) {
                 Err(RecvError::Lagged(_)) => json!({ "resync": true }),
                 Err(RecvError::Closed) => break,
             },
+            update = dictation => match update {
+                Ok(update) => json!({ "voice": update }),
+                // A missed loudness reading or two is of no consequence.
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            },
             incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Text(text))) => match request(&app.hub, text.as_str()).await {
+                Some(Ok(Message::Text(text))) => match request(&app, text.as_str()).await {
                     Some(reply) => reply,
                     None => continue,
                 },
@@ -250,11 +276,44 @@ fn update_message(update: &Update) -> Value {
     json!({ "update": update })
 }
 
-/// Handle `{"id": n, "method": "snapshot"}` or `{"id": n, "method": "command", "command": …}`.
-async fn request(hub: &Hub, text: &str) -> Option<Value> {
+/// What dictation is doing, or why there is none.
+async fn voice_status(app: &App) -> Result<Value, String> {
+    #[cfg(feature = "dictation")]
+    return match app.voice.status().await {
+        Some(status) => Ok(serde_json::to_value(status).unwrap_or(Value::Null)),
+        None => Err("Arbor is shutting down".to_owned()),
+    };
+    #[cfg(not(feature = "dictation"))]
+    {
+        let _ = app;
+        Ok(json!({ "unavailable": "This copy of Arbor was built without dictation." }))
+    }
+}
+
+fn voice_command(app: &App, command: Value) -> Result<Value, String> {
+    #[cfg(feature = "dictation")]
+    return serde_json::from_value::<arbor_voice::VoiceCommand>(command)
+        .map(|command| {
+            app.voice.command(command);
+            Value::Null
+        })
+        .map_err(|error| format!("not a dictation command: {error}"));
+    #[cfg(not(feature = "dictation"))]
+    {
+        let _ = (app, command);
+        Err("This copy of Arbor was built without dictation.".to_owned())
+    }
+}
+
+/// Handle `{"id": n, "method": "snapshot"}`, `{"id": n, "method": "command", "command": …}`,
+/// and the same pair for dictation: `voice_status` and `voice`.
+async fn request(app: &App, text: &str) -> Option<Value> {
+    let hub = &app.hub;
     let request: Value = serde_json::from_str(text).ok()?;
     let id = request.get("id")?.clone();
     let result = match request.get("method").and_then(Value::as_str) {
+        Some("voice_status") => voice_status(app).await,
+        Some("voice") => voice_command(app, request.get("command").cloned().unwrap_or(Value::Null)),
         Some("snapshot") => match hub.snapshot().await {
             Some(snapshot) => Ok(serde_json::to_value(snapshot).unwrap_or(Value::Null)),
             None => Err("Arbor is shutting down".to_owned()),

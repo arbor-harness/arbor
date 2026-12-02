@@ -30,6 +30,37 @@ fn command(hub: tauri::State<'_, Hub>, command: Command) {
     hub.command(command);
 }
 
+/// What dictation is doing, or why there is none.
+#[cfg(feature = "dictation")]
+#[tauri::command]
+async fn voice_status(
+    voice: tauri::State<'_, arbor_voice::Voice>,
+) -> Result<arbor_voice::VoiceStatus, String> {
+    voice
+        .status()
+        .await
+        .ok_or_else(|| "Arbor is shutting down.".to_owned())
+}
+
+/// Something the person asked of dictation.
+#[cfg(feature = "dictation")]
+#[tauri::command]
+fn voice(voice: tauri::State<'_, arbor_voice::Voice>, command: arbor_voice::VoiceCommand) {
+    voice.command(command);
+}
+
+#[cfg(not(feature = "dictation"))]
+#[tauri::command]
+fn voice_status() -> serde_json::Value {
+    serde_json::json!({ "unavailable": "This copy of Arbor was built without dictation." })
+}
+
+#[cfg(not(feature = "dictation"))]
+#[tauri::command]
+fn voice(command: serde_json::Value) {
+    let _ = command;
+}
+
 fn main() {
     // Before the window opens: where the CLIs are, and the PATH their agents should see.
     let path = shell_env::agent_path(&["claude", "codex"]);
@@ -104,6 +135,35 @@ fn main() {
             });
             app.manage(hub);
 
+            // Dictation keeps its speech model beside the board, and reports as it goes.
+            #[cfg(feature = "dictation")]
+            {
+                let speech = match std::env::var_os("ARBOR_SPEECH_DIR") {
+                    Some(dir) => PathBuf::from(dir),
+                    None => paths.app_data_dir()?.join("speech"),
+                };
+                let voice = tauri::async_runtime::block_on(async {
+                    arbor_voice::Voice::start(arbor_voice::VoiceConfig::on_this_machine(speech))
+                });
+                let mut heard = voice.subscribe();
+                let window = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        match heard.recv().await {
+                            Ok(update) => {
+                                if window.emit("arbor://voice", &update).is_err() {
+                                    break;
+                                }
+                            }
+                            // A missed loudness reading or two is of no consequence.
+                            Err(RecvError::Lagged(_)) => {}
+                            Err(RecvError::Closed) => break,
+                        }
+                    }
+                });
+                app.manage(voice);
+            }
+
             // Being told to quit from outside (logging out, `kill`) goes through the same exit
             // as closing the window, so the agents are stopped either way.
             #[cfg(unix)]
@@ -128,7 +188,12 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![snapshot, command])
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            command,
+            voice_status,
+            voice
+        ])
         .build(tauri::generate_context!())
         .expect("Arbor could not start");
 

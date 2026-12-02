@@ -1,7 +1,7 @@
 // How the interface reaches the Rust side. In the desktop app that is Tauri's own channel; in a
 // browser tab (the `arbor-server` binary) it is a WebSocket. Both carry the same messages.
 
-import type { Command, Snapshot, Update } from './types';
+import type { Command, Snapshot, Update, VoiceCommand, VoiceStatus, VoiceUpdate } from './types';
 
 export interface Backend {
   kind: 'desktop' | 'browser';
@@ -14,6 +14,10 @@ export interface Backend {
   subscribe(onUpdate: (update: Update) => void, onResync: () => void): () => void;
   /** The system's folder picker, where there is one. */
   pickFolder?(): Promise<string | null>;
+  /** Dictation: what it is doing, asking something of it, and hearing what it reports. */
+  voiceStatus(): Promise<VoiceStatus>;
+  voice(command: VoiceCommand): Promise<void>;
+  subscribeVoice(onUpdate: (update: VoiceUpdate) => void): () => void;
 }
 
 export function connect(): Promise<Backend> {
@@ -39,6 +43,12 @@ async function desktop(): Promise<Backend> {
       const picked = await open({ directory: true, multiple: false, title: 'Choose a folder' });
       return typeof picked === 'string' ? picked : null;
     },
+    voiceStatus: () => invoke<VoiceStatus>('voice_status'),
+    voice: (command) => invoke('voice', { command }),
+    subscribeVoice(onUpdate) {
+      const stop = listen<VoiceUpdate>('arbor://voice', (event) => onUpdate(event.payload));
+      return () => void stop.then((unlisten) => unlisten());
+    },
   };
 }
 
@@ -60,6 +70,7 @@ function browser(): Promise<Backend> {
   type Pending = { resolve: (value: unknown) => void; reject: (reason: Error) => void };
   const pending = new Map<number, Pending>();
   const listeners = new Set<{ onUpdate: (u: Update) => void; onResync: () => void }>();
+  const voiceListeners = new Set<(update: VoiceUpdate) => void>();
   let socket: WebSocket;
   let nextId = 1;
   let opened: Promise<void>;
@@ -77,6 +88,7 @@ function browser(): Promise<Backend> {
       socket.onmessage = (message) => {
         const data = JSON.parse(message.data as string);
         if (data.update) listeners.forEach((l) => l.onUpdate(data.update as Update));
+        else if (data.voice) voiceListeners.forEach((heard) => heard(data.voice as VoiceUpdate));
         else if (data.resync) listeners.forEach((l) => l.onResync());
         else if (pending.has(data.id)) {
           const { resolve, reject } = pending.get(data.id)!;
@@ -114,6 +126,12 @@ function browser(): Promise<Backend> {
       const listener = { onUpdate, onResync };
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    voiceStatus: () => call<VoiceStatus>('voice_status'),
+    voice: (command) => call<void>('voice', { command }),
+    subscribeVoice(onUpdate) {
+      voiceListeners.add(onUpdate);
+      return () => voiceListeners.delete(onUpdate);
     },
   };
   return opened!.then(() => backend);

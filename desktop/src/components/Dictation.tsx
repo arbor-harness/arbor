@@ -1,0 +1,284 @@
+// Talking instead of typing: the microphone on every prompt field, the dialog that fetches the
+// speech model the first time, and the settings.
+
+import { Check, Download, Mic, RefreshCw, Square } from 'lucide-react';
+import { type ReactNode, type Ref, type TextareaHTMLAttributes, useEffect, useId, useRef } from 'react';
+import { chosenModel, dictationProblem, insertSpoken, megabytes, registerField, useDictation } from '../dictation';
+import type { VoiceModel } from '../types';
+import { Modal } from './Dialogs';
+import { Button, Spinner } from './ui';
+
+const SHORTCUT = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘⇧D' : 'Ctrl+Shift+D';
+
+interface SpeechAreaProps extends Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'value' | 'onChange'> {
+  value: string;
+  /** Called with the whole new text, whether it was typed or spoken. */
+  onValue(value: string): void;
+  ref?: Ref<HTMLTextAreaElement>;
+  /** Shown beside the microphone, such as a send button. */
+  children?: ReactNode;
+}
+
+/** A text area you can talk into: a microphone sits in its corner. */
+export function SpeechArea({ value, onValue, ref, children, className = '', onKeyDown, ...rest }: SpeechAreaProps) {
+  const id = useId();
+  const box = useRef<HTMLTextAreaElement | null>(null);
+  const latest = useRef({ value, onValue });
+  latest.current = { value, onValue };
+
+  useEffect(
+    () =>
+      registerField(id, (spoken) => {
+        const element = box.current;
+        const text = latest.current.value;
+        // Where the caret was; at the end if the field was never clicked into.
+        const focused = element && document.activeElement === element;
+        const start = focused ? element.selectionStart : text.length;
+        const end = focused ? element.selectionEnd : text.length;
+        const next = insertSpoken(text, spoken, start, end);
+        latest.current.onValue(next.value);
+        // After React has put the new text in, leave the caret after what was said.
+        requestAnimationFrame(() => {
+          element?.focus();
+          element?.setSelectionRange(next.caret, next.caret);
+        });
+      }),
+    [id],
+  );
+
+  return (
+    <div className={`speech ${className}`}>
+      <textarea
+        {...rest}
+        ref={(element) => {
+          box.current = element;
+          if (typeof ref === 'function') ref(element);
+          else if (ref) ref.current = element;
+        }}
+        value={value}
+        onChange={(event) => onValue(event.target.value)}
+        onKeyDown={(event) => {
+          if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'd') {
+            event.preventDefault();
+            useDictation.getState().toggle(id);
+            return;
+          }
+          onKeyDown?.(event);
+        }}
+      />
+      <div className="speech-tools">
+        <MicButton field={id} />
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** The microphone for one field: press to talk, press again when done. */
+function MicButton({ field }: { field: string }) {
+  const status = useDictation((s) => s.status);
+  const active = useDictation((s) => s.field === field);
+  const busyElsewhere = useDictation((s) => s.field !== null && s.field !== field);
+  const level = useDictation((s) => (s.field === field ? s.level : 0));
+  const elapsedMs = useDictation((s) => (s.field === field ? s.elapsedMs : 0));
+  const toggle = useDictation((s) => s.toggle);
+
+  const problem = dictationProblem(status);
+  const phase = active ? (status?.phase ?? 'starting') : 'idle';
+  const recording = active && phase === 'recording';
+  // Pressed, and the engine has not said it is recording yet; or it is working out the words.
+  const waiting = active && !recording;
+
+  const seconds = Math.floor(elapsedMs / 1000);
+  const title = problem
+    ? problem
+    : recording
+      ? 'Finish (Esc to throw it away)'
+      : waiting
+        ? phase === 'transcribing'
+          ? 'Turning what you said into text…'
+          : 'Starting the microphone…'
+        : `Dictate (${SHORTCUT})`;
+
+  return (
+    <span className="mic-wrap">
+      {recording && (
+        <span className="mic-time" aria-live="off">
+          {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
+        </span>
+      )}
+      {waiting && phase === 'transcribing' && <span className="mic-time">Writing it out…</span>}
+      <button
+        type="button"
+        className={`mic ${recording ? 'is-recording' : ''} ${problem ? 'is-off' : ''}`}
+        // How loud it is, as a ring around the button: proof that it can hear you.
+        style={recording ? { boxShadow: `0 0 0 ${2 + Math.round(level * 7)}px rgba(239, 107, 115, 0.28)` } : undefined}
+        title={title}
+        aria-label={recording ? 'Finish dictating' : 'Dictate'}
+        aria-pressed={recording}
+        disabled={busyElsewhere || waiting}
+        // Keep the caret where it is: the words go there.
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => toggle(field)}
+      >
+        {waiting ? <Spinner size={13} /> : recording ? <Square size={11} fill="currentColor" /> : <Mic size={15} />}
+      </button>
+    </span>
+  );
+}
+
+/** Esc throws away a recording, before anything else on screen gets to act on the key. */
+export function DictationKeys() {
+  const dictating = useDictation((s) => s.field !== null);
+  useEffect(() => {
+    if (!dictating) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      useDictation.getState().cancel();
+    };
+    window.addEventListener('keydown', onKey, { capture: true });
+    return () => window.removeEventListener('keydown', onKey, { capture: true });
+  }, [dictating]);
+  return null;
+}
+
+const PRIVATE = 'Your speech is turned into text on this computer. Nothing you say is sent anywhere, and there is nothing to sign up or pay for.';
+
+/** Shown the first time a microphone is pressed: dictation needs its speech model fetched. */
+export function DictationSetup() {
+  const open = useDictation((s) => s.setupOpen);
+  const status = useDictation((s) => s.status);
+  const send = useDictation((s) => s.send);
+  const close = useDictation((s) => s.closeSetup);
+  if (!open || !status) return null;
+
+  const model = chosenModel(status);
+  const fetching = status.download;
+  return (
+    <Modal
+      title="Set up dictation"
+      onClose={close}
+      footer={
+        <>
+          <Button onClick={close}>{fetching ? 'Hide' : 'Not now'}</Button>
+          <Button
+            variant="primary"
+            icon={fetching ? <Spinner size={13} /> : <Download size={14} />}
+            disabled={!model || fetching !== null}
+            onClick={() => send({ type: 'download', model: model?.id ?? null })}
+          >
+            {fetching ? 'Downloading…' : model ? `Download (${megabytes(model.bytes)}) and start` : 'Download'}
+          </Button>
+        </>
+      }
+    >
+      <p className="modal-text">{PRIVATE} It needs a speech model first, which is downloaded once and kept.</p>
+      <ModelChoices disabled={fetching !== null} />
+      {fetching && (
+        <>
+          <Progress received={fetching.received} total={fetching.total} />
+          <p className="progress-note">Recording starts by itself as soon as it has arrived.</p>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+function Progress({ received, total }: { received: number; total: number }) {
+  const part = total > 0 ? Math.min(received / total, 1) : 0;
+  return (
+    <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(part * 100)}>
+      <span className="progress-bar">
+        <span className="progress-fill" style={{ width: `${part * 100}%` }} />
+      </span>
+      <span className="progress-text">
+        {megabytes(received)} of {megabytes(total)}
+      </span>
+    </div>
+  );
+}
+
+/** The speech models there are, to pick between. */
+function ModelChoices({ disabled, withDownload }: { disabled?: boolean; withDownload?: boolean }) {
+  const status = useDictation((s) => s.status);
+  const send = useDictation((s) => s.send);
+  if (!status) return null;
+  return (
+    <div className="models">
+      {status.models.map((model: VoiceModel) => {
+        const chosen = model.id === status.model;
+        const fetching = status.download?.model === model.id;
+        return (
+          <div key={model.id} className={`model ${chosen ? 'is-selected' : ''}`}>
+            <button type="button" className="model-pick" disabled={disabled} aria-pressed={chosen} onClick={() => send({ type: 'choose_model', model: model.id })}>
+              <span className="model-title">
+                {model.label}
+                <span className="model-size">{megabytes(model.bytes)}</span>
+                {model.installed && (
+                  <span className="model-here">
+                    <Check size={12} strokeWidth={3} /> downloaded
+                  </span>
+                )}
+              </span>
+              <span className="model-note">{model.note}</span>
+            </button>
+            {withDownload && !model.installed && (
+              <Button small disabled={status.download !== null} icon={fetching ? <Spinner size={12} /> : <Download size={13} />} onClick={() => send({ type: 'download', model: model.id })}>
+                {fetching ? 'Downloading' : 'Download'}
+              </Button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Which model and which microphone dictation uses. Opened from the sidebar. */
+export function DictationSettings() {
+  const open = useDictation((s) => s.settingsOpen);
+  const status = useDictation((s) => s.status);
+  const send = useDictation((s) => s.send);
+  const close = () => useDictation.getState().setSettingsOpen(false);
+  if (!open) return null;
+
+  const problem = dictationProblem(status);
+  return (
+    <Modal title="Dictation" onClose={close} footer={<Button onClick={close}>Done</Button>}>
+      {problem || !status ? (
+        <p className="modal-text">{problem}</p>
+      ) : (
+        <>
+          <p className="modal-text">
+            Press the microphone in any text field and talk, then press it again. {SHORTCUT} does the same from the keyboard, and Esc throws a recording away. {PRIVATE}
+          </p>
+          <div className="field">
+            <span className="field-label">Microphone</span>
+            <div className="row">
+              <select value={status.microphone ?? ''} onChange={(event) => send({ type: 'choose_microphone', name: event.target.value || null })}>
+                <option value="">The system’s default</option>
+                {status.microphones.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+                {status.microphone && !status.microphones.includes(status.microphone) && <option value={status.microphone}>{status.microphone} (not connected)</option>}
+              </select>
+              <Button icon={<RefreshCw size={13} />} onClick={() => send({ type: 'refresh' })}>
+                Look again
+              </Button>
+            </div>
+            {status.microphones.length === 0 && <span className="field-problem">No microphone was found. Connect one, or check that this app is allowed to use it.</span>}
+          </div>
+          <div className="field">
+            <span className="field-label">Speech model</span>
+            <ModelChoices withDownload />
+            {status.download && <Progress received={status.download.received} total={status.download.total} />}
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
