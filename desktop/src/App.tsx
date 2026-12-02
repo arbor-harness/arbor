@@ -18,6 +18,7 @@ export function App() {
   const ready = useStore((s) => s.ready);
   const problem = useStore((s) => s.problem);
   const view = useStore((s) => s.view);
+  const disk = useStore((s) => s.disk);
   const card = useStore((s) => (s.view.kind === 'feature' ? s.cards.find((c) => c.id === (s.view as { card: number }).card) : undefined));
 
   if (problem) {
@@ -40,6 +41,14 @@ export function App() {
     <div className="app">
       <Sidebar />
       <main className="main">
+        {disk.low && (
+          <div className="disk-low" role="alert">
+            <TriangleAlert size={14} />
+            <span>
+              The disk is almost full{disk.free_bytes !== null && `: ${(disk.free_bytes / 1024 ** 3).toFixed(1)} GB left`}. Agents and Arbor itself fail in odd ways without room to write. Free some space before starting more work.
+            </span>
+          </div>
+        )}
         {view.kind === 'feature' && card ? <Feature key={card.id} card={card} /> : view.kind === 'schedules' ? <Schedules /> : view.kind === 'agents' ? <Agents /> : <Board />}
       </main>
       <NewFeatureDialog />

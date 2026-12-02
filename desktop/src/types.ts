@@ -91,10 +91,31 @@ export interface CardDraft {
   permission_mode: PermissionMode;
   /** The ticket it is for in a tracker outside Arbor, such as Linear: its web address, or its id there. */
   ticket?: string | null;
+  /** Whether its agents work in a copy of the project of their own, rather than in the folder itself. */
+  own_copy?: boolean;
+}
+
+/** A feature's own copy of its project: a git worktree on a branch made for it. */
+export interface OwnCopy {
+  /** The project's own checkout. */
+  repo: string;
+  /** The top of the copy. */
+  root: string;
+  /** Where in the copy the agents work. */
+  place: string;
+  branch: string;
+}
+
+/** The room left on the disk Arbor keeps its work on. */
+export interface Disk {
+  free_bytes: number | null;
+  low: boolean;
 }
 
 export interface Card extends CardDraft {
   id: number;
+  /** Its own copy of the project, once made. */
+  copy?: OwnCopy | null;
   column: Column;
   /** Set once the card has a conversation, which can then be continued or asked questions. */
   session: string | null;
@@ -427,6 +448,7 @@ export interface Snapshot {
   /** The agents designed to use in any feature. */
   agents: LibraryAgent[];
   warnings: string[];
+  disk: Disk;
 }
 
 /** Arbor's own tools as a program other than its agents reaches them, if any is let in. */
@@ -457,6 +479,7 @@ export type Update = { seq: number } & (
   | { type: 'agents'; agents: LibraryAgent[] }
   /** Whether a library agent sent to be saved was: null, or why not. */
   | { type: 'agent_saved'; request: number; problem: string | null }
+  | { type: 'disk'; disk: Disk }
   | { type: 'notice'; level: Level; text: string }
 );
 
@@ -465,6 +488,8 @@ export type Command =
   | { type: 'edit_card'; id: number; draft: CardDraft }
   | { type: 'move_card'; id: number; column: Column; position: number | null }
   | { type: 'delete_card'; id: number }
+  | { type: 'merge_copy'; id: number }
+  | { type: 'discard_copy'; id: number }
   | { type: 'start_card'; id: number }
   | { type: 'continue_card'; id: number }
   | { type: 'stop_card'; id: number }

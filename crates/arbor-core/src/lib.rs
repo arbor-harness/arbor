@@ -41,6 +41,7 @@ pub mod hub;
 pub mod library;
 mod oauth;
 pub mod outside;
+pub mod own_copy;
 pub mod plan;
 mod process;
 pub mod raise;

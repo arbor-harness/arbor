@@ -1,7 +1,7 @@
 // One feature: its agents as a tree with the selected agent's terminal under it, what it has
 // changed in its folder, or its brief and team design.
 
-import { ArrowDown, ArrowLeft, ArrowUp, Bot, CircleCheck, ExternalLink, Folder, FolderOpen, Play, Plus, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Bot, CircleCheck, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ago, count, duration, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
@@ -120,6 +120,12 @@ export function Feature({ card }: { card: Card }) {
               <Folder size={11} />
               <span className="mono">{card.cwd}</span>
             </Chip>
+            {card.copy && (
+              <Chip title={`Its agents work in a copy of the project of their own, at ${card.copy.root}. Merge or remove it from the Changes tab.`}>
+                <GitBranch size={11} />
+                <span className="mono">{card.copy.branch}</span>
+              </Chip>
+            )}
             {card.ticket &&
               (/^https?:\/\//.test(card.ticket) ? (
                 <button type="button" className="chip-link" title={`Open the ticket: ${card.ticket}`} onClick={() => openExternal(card.ticket!)}>
@@ -285,6 +291,7 @@ function useDraft(card: Card) {
     team: card.team,
     permission_mode: card.permission_mode,
     ticket: card.ticket ?? null,
+    own_copy: card.own_copy ?? false,
   }));
   const latest = useRef(draft);
   const timer = useRef<number | undefined>(undefined);
@@ -399,7 +406,7 @@ function Activity({ card, run, onSwitch }: { card: Card; run: RunView; onSwitch(
           </span>
         </header>
         {/* A fresh terminal per agent, so each remembers its own scroll position rules. */}
-        <Terminal key={`${card.id}:${node.id}`} entries={entries ?? EMPTY} empty={emptyTerminal(node)} folder={card.cwd} />
+        <Terminal key={`${card.id}:${node.id}`} entries={entries ?? EMPTY} empty={emptyTerminal(node)} folder={card.copy?.place ?? card.cwd} />
         {approval && <Approval card={card.id} approval={approval} asker={run.nodes[approval.node]} waiting={run.approvals.length - 1} />}
         <Composer card={card.id} run={run} viewingWorker={node.id !== 0} />
       </section>
@@ -716,6 +723,17 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                 </Button>
               )}
             </div>
+            {card.copy ? (
+              <span className="check-note">
+                Its agents work in a copy of their own at <span className="mono">{card.copy.root}</span>, on the branch <span className="mono">{card.copy.branch}</span>.
+              </span>
+            ) : (
+              <label className="check" title="Arbor makes a git worktree beside the project, on a branch made for this feature, and removes it once the feature is done and its work is merged.">
+                <input type="checkbox" checked={draft.own_copy ?? false} onChange={(e) => change({ own_copy: e.target.checked })} />
+                <span>Work in a copy of its own</span>
+                <span className="check-note">made when the feature starts. Needs git.</span>
+              </label>
+            )}
           </Field>
           <Field label="Ticket" hint="The ticket this is for in a tracker such as Linear, by its web address. Agents with that tracker’s tools use it to keep the two in step.">
             <input className="mono" spellCheck={false} placeholder="https://linear.app/…" value={draft.ticket ?? ''} onChange={(e) => change({ ticket: e.target.value.trim() || null })} />

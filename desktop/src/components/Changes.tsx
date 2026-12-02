@@ -1,7 +1,7 @@
 // What a feature has changed in its folder, read the way a pull request is: file by file, the
 // lines taken out and the lines put in.
 
-import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronRight, GitMerge, RefreshCw, Trash2 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../store';
 import type { Card, ChangeScope, Changes as ChangesRead, FileChange, RunView } from '../types';
@@ -41,6 +41,28 @@ type Loaded = { status: 'loading' } | { status: 'shown'; changes: ChangesRead } 
 
 export function Changes({ card, run, footer }: { card: Card; run: RunView | undefined; footer?: ReactNode }) {
   const backend = useStore((s) => s.backend);
+  const send = useStore((s) => s.send);
+  const ask = useStore((s) => s.ask);
+  // Where the work is: the feature's own copy of the project if it has one.
+  const folder = card.copy?.place ?? card.cwd;
+  const copy = card.copy ?? null;
+  const merge = () =>
+    copy &&
+    ask({
+      title: 'Merge into the project?',
+      body: `What is committed on ${copy.branch} is merged into the branch checked out in ${copy.repo}. If it does not merge cleanly, the project is left as it was.`,
+      action: 'Merge',
+      run: () => send({ type: 'merge_copy', id: card.id }),
+    });
+  const discard = () =>
+    copy &&
+    ask({
+      title: 'Remove this copy?',
+      body: `The folder ${copy.root} and the branch ${copy.branch} are deleted, with everything in them that was not merged into the project. This cannot be undone.`,
+      action: 'Remove copy',
+      danger: true,
+      run: () => send({ type: 'discard_copy', id: card.id }),
+    });
   const choices = useMemo(() => choicesFor(card), [card]);
   const [picked, setPicked] = useState<string | null>(null);
   const choice = choices.find((c) => c.key === picked) ?? choices[0];
@@ -58,7 +80,7 @@ export function Changes({ card, run, footer }: { card: Card; run: RunView | unde
     setLoaded({ status: 'loading' });
     setFolded({});
     shown.current = '';
-  }, [card.cwd, choice.key]);
+  }, [folder, choice.key]);
 
   const scope = JSON.stringify(choice.scope);
   useEffect(() => {
@@ -66,7 +88,7 @@ export function Changes({ card, run, footer }: { card: Card; run: RunView | unde
     let current = true;
     setReading(true);
     backend
-      .readChanges(card.cwd, JSON.parse(scope) as ChangeScope)
+      .readChanges(folder, JSON.parse(scope) as ChangeScope)
       .then((changes) => {
         if (!current) return;
         // The same again must not redraw a long page under whoever is reading it.
@@ -85,7 +107,7 @@ export function Changes({ card, run, footer }: { card: Card; run: RunView | unde
     return () => {
       current = false;
     };
-  }, [backend, card.cwd, scope, reloads]);
+  }, [backend, folder, scope, reloads]);
 
   // While agents work the folder keeps changing, and what a commit changed never does.
   const working = run?.live === true && (run.status === 'working' || run.nodes.some((node) => node.state === 'working'));
@@ -132,6 +154,16 @@ export function Changes({ card, run, footer }: { card: Card; run: RunView | unde
         )}
         <span className="changes-tools">
           {reading && <Spinner size={12} />}
+          {copy && (
+            <>
+              <Button small icon={<GitMerge size={13} />} onClick={merge} title={`Merge what is committed on ${copy.branch} into the project`}>
+                Merge into project
+              </Button>
+              <Button small icon={<Trash2 size={13} />} onClick={discard} disabled={run?.live === true} title={run?.live ? 'Stop the agents first' : `Delete ${copy.root} and its branch`}>
+                Remove copy
+              </Button>
+            </>
+          )}
           <Button small icon={<RefreshCw size={13} />} onClick={() => setReloads(reloads + 1)} title="Read the changes again">
             Refresh
           </Button>

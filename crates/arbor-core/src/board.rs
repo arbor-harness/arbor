@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{AgentSpec, PermissionMode, Role, Stage};
 use crate::library::{self, LibraryAgent};
+use crate::own_copy::OwnCopy;
 use crate::schedule::{Schedule, ScheduleDraft};
 use crate::servers::Server;
 use crate::shipped::Shipped;
@@ -158,6 +159,13 @@ pub struct Card {
     /// brings tickets in or reports back on them.
     #[serde(default)]
     pub ticket: Option<String>,
+    /// Whether its agents are to work in a copy of the project of their own, rather than in
+    /// its folder beside whatever else is at work there.
+    #[serde(default)]
+    pub own_copy: bool,
+    /// That copy, once it has been made: from the feature's first start until it is taken away.
+    #[serde(default)]
+    pub copy: Option<OwnCopy>,
 }
 
 /// A card arriving in a column: made (in the backlog), or moved there.
@@ -263,7 +271,16 @@ impl Card {
                 .cloned()
                 .collect(),
             stages: self.team.stages.clone(),
-            ..AgentSpec::new(&self.cwd)
+            ..AgentSpec::new(self.place())
+        }
+    }
+
+    /// Where its agents work: its own copy of the project if it has one, and its folder
+    /// otherwise.
+    pub fn place(&self) -> &str {
+        match &self.copy {
+            Some(copy) => &copy.place,
+            None => &self.cwd,
         }
     }
 
@@ -289,6 +306,9 @@ pub struct CardDraft {
     /// The ticket it is for in a tracker outside Arbor, if any: see [`Card::ticket`].
     #[serde(default)]
     pub ticket: Option<String>,
+    /// Whether its agents work in a copy of the project of their own: see [`Card::own_copy`].
+    #[serde(default)]
+    pub own_copy: bool,
 }
 
 /// A ticket as it is kept: without the space around it, and not at all when nothing is left.
@@ -411,6 +431,8 @@ impl Board {
             }],
             started_from: None,
             ticket: tidy_ticket(draft.ticket),
+            own_copy: draft.own_copy,
+            copy: None,
         });
         id
     }
@@ -430,6 +452,7 @@ impl Board {
         card.team = draft.team;
         card.permission_mode = draft.permission_mode;
         card.ticket = tidy_ticket(draft.ticket);
+        card.own_copy = draft.own_copy;
         true
     }
 
@@ -603,6 +626,7 @@ mod tests {
             team: TeamDesign::default(),
             permission_mode: PermissionMode::Default,
             ticket: None,
+            own_copy: false,
         }
     }
 

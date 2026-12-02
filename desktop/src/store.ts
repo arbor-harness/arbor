@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import { type Backend, connect } from './api';
 import { useDictation } from './dictation';
 import { projectOf, rememberProject, rememberProjects, rememberedProject, rememberedProjects } from './projects';
-import type { Card, Column, Command, Entry, Level, LibraryAgent, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamSuggestion, Update } from './types';
+import type { Card, Column, Command, Disk, Entry, Level, LibraryAgent, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamSuggestion, Update } from './types';
 
 export type View = { kind: 'board' } | { kind: 'schedules' } | { kind: 'agents' } | { kind: 'feature'; card: number };
 
@@ -59,6 +59,8 @@ interface State {
   defaultCwd: string;
   /** The CLIs that can run agents. The first is offered by default. */
   providers: ProviderInfo[];
+  /** The room left on the disk Arbor keeps its work on. */
+  disk: Disk;
   /** What every session is told from its start. */
   sessionPrompt: SessionPrompt;
   /** The tool servers set up for every agent to use. */
@@ -139,6 +141,7 @@ export const useStore = create<State>()((set, get) => ({
   usage: {},
   defaultCwd: '',
   providers: [],
+  disk: { free_bytes: null, low: false },
   sessionPrompt: { text: '', usual: '', changed: false },
   servers: [],
   ownServer: { enabled: false, url: null, token: null, problem: null },
@@ -274,6 +277,7 @@ function fromSnapshot(snapshot: Snapshot): Partial<State> {
     usage: Object.fromEntries(snapshot.usage.map(({ provider, rate_limit }) => [provider, rate_limit])),
     defaultCwd: snapshot.default_cwd,
     providers: snapshot.providers,
+    disk: snapshot.disk,
     sessionPrompt: snapshot.session_prompt,
     servers: snapshot.servers,
     ownServer: snapshot.own_server,
@@ -329,6 +333,8 @@ function applyUpdate(state: State, update: Update): Partial<State> {
       return { seq, servers: update.servers };
     case 'own_server':
       return { seq, ownServer: update.own_server };
+    case 'disk':
+      return { seq, disk: update.disk };
     case 'server_saved':
       return { seq, serverSaved: { ...state.serverSaved, [update.request]: update.problem } };
     case 'agents':

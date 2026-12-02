@@ -45,7 +45,7 @@ export function NotesTab({ card }: { card: Card }) {
                 {ago(note.at_ms)}
               </span>
             </header>
-            <NoteBody note={note} folder={card.cwd} />
+            <NoteBody note={note} folder={card.copy?.place ?? card.cwd} />
           </article>
         )}
         {earlier.map(({ entry, index }) => (
@@ -55,7 +55,7 @@ export function NotesTab({ card }: { card: Card }) {
                 {when(entry.at_ms)}
               </span>
             </header>
-            <NoteBody note={entry} folder={card.cwd} />
+            <NoteBody note={entry} folder={card.copy?.place ?? card.cwd} />
           </article>
         ))}
       </div>

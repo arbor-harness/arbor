@@ -28,6 +28,7 @@ use crate::shipped::{self, Shipped};
 use crate::history::History;
 use crate::library::{AgentDraft, LibraryAgent};
 use crate::outside;
+use crate::own_copy;
 use crate::plan::{Gate, PlanView};
 use crate::event::{
     AgentEvent, NoticeLevel, RateLimit, SessionInfo, SubagentOutcome, TextKind, TurnOutcome,
@@ -91,6 +92,15 @@ pub enum Command {
         position: Option<usize>,
     },
     DeleteCard {
+        id: u64,
+    },
+    /// Bring what a feature committed in its own copy of the project into the project, by
+    /// merging the copy's branch into the branch checked out there.
+    MergeCopy {
+        id: u64,
+    },
+    /// Take a feature's own copy of the project away, with whatever is in it.
+    DiscardCopy {
         id: u64,
     },
     /// Start the card's agents on its description, in a new conversation.
@@ -337,6 +347,10 @@ pub enum Change {
         request: u64,
         problem: Option<String>,
     },
+    /// How much room is left on the disk Arbor keeps its work on.
+    Disk {
+        disk: DiskView,
+    },
     /// Something to tell the person that belongs to no card.
     Notice {
         level: NoticeLevel,
@@ -517,6 +531,36 @@ pub struct Snapshot {
     pub agents: Vec<LibraryAgent>,
     /// Problems found while starting up, such as a board file that could not be read.
     pub warnings: Vec<String>,
+    /// How much room is left on the disk Arbor keeps its work on.
+    pub disk: DiskView,
+}
+
+/// The room left on the disk the board and the agents' history are kept on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct DiskView {
+    /// Bytes free, where that could be found out.
+    pub free_bytes: Option<u64>,
+    /// Whether that is little enough to say so: agents and Arbor itself fail in odd ways on a
+    /// full disk.
+    pub low: bool,
+}
+
+/// Less room than this is worth telling the person about.
+const DISK_LOW: u64 = 2 * 1024 * 1024 * 1024;
+/// How often the room left is looked at.
+const DISK_CHECK: Duration = Duration::from_secs(30);
+
+/// The room left on the disk that holds `path`.
+fn disk_at(path: &Path) -> DiskView {
+    // The counts are narrower than this on some systems, though not on all.
+    #[allow(clippy::unnecessary_cast)]
+    let free_bytes = nix::sys::statvfs::statvfs(path).ok().map(|disk| {
+        (disk.blocks_available() as u64).saturating_mul(disk.fragment_size() as u64)
+    });
+    DiskView {
+        free_bytes,
+        low: free_bytes.is_some_and(|free| free < DISK_LOW),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -700,6 +744,7 @@ impl Hub {
             updates: updates.clone(),
             messages: messages.downgrade(),
             board_dirty: false,
+            disk: DiskView::default(),
             usage_dirty: Vec::new(),
             schedules_dirty: false,
             outbox: Vec::new(),
@@ -1232,6 +1277,8 @@ struct State {
     /// For the tasks that report back. Weak, so the hub stops when its handles go.
     messages: mpsc::WeakUnboundedSender<Message>,
     board_dirty: bool,
+    /// The room left on the disk, as last looked at.
+    disk: DiskView,
     /// Providers whose usage changed since the last flush.
     usage_dirty: Vec<String>,
     schedules_dirty: bool,
@@ -1315,6 +1362,8 @@ impl State {
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut schedule_checks = tokio::time::interval(SCHEDULE_CHECK);
         schedule_checks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut disk_checks = tokio::time::interval(DISK_CHECK);
+        disk_checks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 message = inbox.recv() => match message {
@@ -1371,6 +1420,7 @@ impl State {
                     self.flush();
                 }
                 _ = schedule_checks.tick() => self.run_due_schedules(),
+                _ = disk_checks.tick() => self.check_disk(),
             }
         }
     }
@@ -1410,12 +1460,18 @@ impl State {
                 match column {
                     // Pulling a card out of the backlog is how work on it begins.
                     Column::InProgress if from == Column::Backlog && !live => self.start_card(id),
-                    Column::Done => self.stop_card(id),
+                    Column::Done => {
+                        self.stop_card(id);
+                        self.tidy_copy(id);
+                    }
                     _ => {}
                 }
             }
+            Command::MergeCopy { id } => self.merge_copy(id),
+            Command::DiscardCopy { id } => self.discard_copy(id),
             Command::DeleteCard { id } => {
                 self.stop_card(id);
+                self.tidy_copy(id);
                 if let Some(tracked) = self.runs.remove(&id) {
                     self.forget_callers(id, tracked.generation);
                     self.outbox.push(Change::RunRemoved { card: id });
@@ -2041,6 +2097,60 @@ impl State {
                 card.title, card.cwd
             ));
         }
+        // Its own copy of the project, made now if it is to have one and has none, or if the
+        // one it had is gone.
+        let mut card = card;
+        let mut said = Vec::new();
+        let gone = card
+            .copy
+            .as_ref()
+            .is_some_and(|copy| !Path::new(&copy.place).is_dir());
+        if gone || (card.copy.is_none() && card.own_copy) {
+            let folder = Path::new(&card.cwd);
+            card.copy = None;
+            if !own_copy::possible(folder) {
+                said.push((
+                    NoticeLevel::Warn,
+                    "This feature was to have its own copy of the project, but its folder is \
+                     not in a git repository, so its agents work in the folder itself."
+                        .to_owned(),
+                ));
+            } else {
+                let unsaved = own_copy::uncommitted(folder);
+                match own_copy::make(folder, id, &card.title) {
+                    Ok(copy) => {
+                        said.push((
+                            NoticeLevel::Info,
+                            format!(
+                                "Working in this feature's own copy of the project, at {} on \
+                                 the branch {}.",
+                                copy.root, copy.branch
+                            ),
+                        ));
+                        if unsaved {
+                            said.push((
+                                NoticeLevel::Warn,
+                                "The project has changes that are not committed. The copy was \
+                                 made from the last commit, so it is without them."
+                                    .to_owned(),
+                            ));
+                        }
+                        card.copy = Some(copy);
+                    }
+                    Err(error) => {
+                        return Err(format!(
+                            "Cannot start \"{}\": its own copy of the project could not be \
+                             made. {error}",
+                            card.title
+                        ));
+                    }
+                }
+            }
+            if let Some(saved) = self.board.card_mut(id) {
+                saved.copy = card.copy.clone();
+                self.board_dirty = true;
+            }
+        }
         let mut spec = card.spec();
         // What a worker could be moved to, should one say its task needs more than it has.
         spec.models = self
@@ -2111,7 +2221,8 @@ impl State {
         };
         let own = spec.instructions.take().unwrap_or_default();
         let elsewhere = outside::brief(&elsewhere).unwrap_or_default();
-        let told = [standing, elsewhere.as_str(), own.as_str()]
+        let copied = card.copy.as_ref().map(own_copy::brief).unwrap_or_default();
+        let told = [standing, copied.as_str(), elsewhere.as_str(), own.as_str()]
             .iter()
             .map(|part| part.trim())
             .filter(|part| !part.is_empty())
@@ -2185,13 +2296,16 @@ impl State {
                     {
                         self.board_dirty = true;
                     }
-                    self.note_start(id, generation, &card.cwd);
+                    self.note_start(id, generation, card.place());
                     run.send(&card.brief());
                 }
             }
         }
         for why in without {
             run.notice(NoticeLevel::Warn, &why);
+        }
+        for (level, text) in said {
+            run.notice(level, &text);
         }
         if let (Some(pid), Some(history)) = (run.pid, &mut self.history) {
             history.agent_started(id, pid, &provider.executable());
@@ -2219,6 +2333,99 @@ impl State {
             self.back_in_progress(id);
         }
         Ok(())
+    }
+
+    /// Take away a finished feature's own copy of the project, if nothing in it would be lost,
+    /// and say so either way.
+    fn tidy_copy(&mut self, id: u64) {
+        let Some(card) = self.board.card(id) else {
+            return;
+        };
+        let Some(copy) = card.copy.clone() else {
+            return;
+        };
+        let title = card.title.clone();
+        match own_copy::remove(&copy) {
+            Ok(()) => {
+                if let Some(saved) = self.board.card_mut(id) {
+                    saved.copy = None;
+                    // A conversation had there cannot be picked up anywhere else.
+                    saved.session = None;
+                    self.board_dirty = true;
+                }
+                self.notify(
+                    NoticeLevel::Info,
+                    &format!(
+                        "\"{title}\" no longer needs its own copy of the project, so it was \
+                         removed. Nothing was lost: all its work is in the project."
+                    ),
+                );
+            }
+            Err(kept) => self.notify(
+                NoticeLevel::Warn,
+                &format!(
+                    "The copy of the project made for \"{title}\" was kept, at {} on the \
+                     branch {}: {}.",
+                    copy.root,
+                    copy.branch,
+                    kept.why()
+                ),
+            ),
+        }
+    }
+
+    /// Bring what a feature committed in its own copy into the project.
+    fn merge_copy(&mut self, id: u64) {
+        let Some(card) = self.board.card(id) else {
+            return;
+        };
+        let Some(copy) = card.copy.clone() else {
+            return self.notify(NoticeLevel::Error, "That feature has no copy of its own.");
+        };
+        let (title, done) = (card.title.clone(), card.column == Column::Done);
+        match own_copy::merge(&copy) {
+            Ok(into) => {
+                self.notify(
+                    NoticeLevel::Info,
+                    &format!("The work of \"{title}\" was merged into {into}."),
+                );
+                // A finished feature was only keeping its copy for this.
+                if done {
+                    self.tidy_copy(id);
+                }
+            }
+            Err(problem) => self.notify(NoticeLevel::Error, &problem),
+        }
+    }
+
+    /// Take a feature's own copy away with whatever is in it, at the person's word.
+    fn discard_copy(&mut self, id: u64) {
+        let Some(card) = self.board.card(id) else {
+            return;
+        };
+        let Some(copy) = card.copy.clone() else {
+            return;
+        };
+        if self.runs.get(&id).is_some_and(|t| t.run.is_live()) {
+            return self.notify(
+                NoticeLevel::Error,
+                "Stop this feature's agents before removing the copy they work in.",
+            );
+        }
+        match own_copy::discard(&copy) {
+            Ok(()) => {
+                if let Some(saved) = self.board.card_mut(id) {
+                    saved.copy = None;
+                    // A conversation had there cannot be picked up anywhere else.
+                    saved.session = None;
+                    self.board_dirty = true;
+                }
+            }
+            Err(problem) => self.notify(
+                NoticeLevel::Error,
+                &format!("The copy could not be removed: {problem}"),
+            ),
+        }
     }
 
     fn stop_card(&mut self, id: u64) {
@@ -3202,6 +3409,8 @@ impl State {
             },
             permission_mode: from.map(|from| from.permission_mode).unwrap_or_default(),
             ticket: ticket.map(str::to_owned),
+            // A feature added by one that has a copy of its own gets one too.
+            own_copy: from.is_some_and(|from| from.own_copy),
         };
         let id = self.board.add(draft);
         self.board_dirty = true;
@@ -3245,6 +3454,7 @@ impl State {
             permission_mode: card.permission_mode,
             // An empty one takes the ticket off.
             ticket: ticket.map(str::to_owned).or(card.ticket),
+            own_copy: card.own_copy,
         };
         self.board.edit(card.id, draft);
         self.board_dirty = true;
@@ -3444,7 +3654,7 @@ impl State {
             permission_mode: card.permission_mode,
             instructions: Some(standing),
             ephemeral: true,
-            ..AgentSpec::new(&card.cwd)
+            ..AgentSpec::new(card.place())
         };
         let agent = match provider.spawn(&spec) {
             Ok(agent) => agent,
@@ -3619,7 +3829,7 @@ impl State {
             ));
             return;
         }
-        let Some(cwd) = self.board.card(card).map(|card| PathBuf::from(&card.cwd)) else {
+        let Some(cwd) = self.board.card(card).map(|card| PathBuf::from(card.place())) else {
             let _ = reply.send(ToolReply::error("That feature no longer exists.".to_owned()));
             return;
         };
@@ -3787,7 +3997,7 @@ impl State {
                 ),
             );
         };
-        if !Path::new(&target.cwd).is_dir() {
+        if !Path::new(target.place()).is_dir() {
             return refuse(
                 reply,
                 format!("\"{}\" cannot answer: its folder is gone.", target.title),
@@ -4299,6 +4509,27 @@ impl State {
             own_server: self.own_server_view(),
             agents: self.board.agents.clone(),
             warnings: self.warnings.clone(),
+            disk: self.disk,
+        }
+    }
+
+    /// Look at the room left on the disk, and say so when there being little of it changes.
+    fn check_disk(&mut self) {
+        let folder = match self.config.store.parent() {
+            Some(folder) if !folder.as_os_str().is_empty() => folder.to_owned(),
+            _ => PathBuf::from("."),
+        };
+        let disk = disk_at(&folder);
+        // Told as it crosses the line either way, and while low as it goes on changing.
+        let moved = match (self.disk.free_bytes, disk.free_bytes) {
+            (Some(before), Some(now)) => before.abs_diff(now) >= 64 * 1024 * 1024,
+            (before, now) => before != now,
+        };
+        if disk.low != self.disk.low || (disk.low && moved) {
+            self.disk = disk;
+            self.outbox.push(Change::Disk { disk });
+        } else if !disk.low {
+            self.disk = disk;
         }
     }
 
@@ -4952,6 +5183,7 @@ mod tests {
             team: TeamDesign::default(),
             permission_mode: PermissionMode::Default,
             ticket: None,
+            own_copy: false,
         }
     }
 
@@ -5076,6 +5308,75 @@ mod tests {
         });
         f.card_in(Column::InProgress).await;
         f.card_in(Column::Review).await;
+    }
+
+    #[test]
+    fn the_room_left_on_a_disk_is_found_and_little_of_it_is_called_low() {
+        let here = disk_at(Path::new("."));
+        let free = here.free_bytes.expect("the room left here");
+        assert_eq!(here.low, free < DISK_LOW);
+        assert_eq!(disk_at(Path::new("/no/such/folder")), DiskView::default());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_feature_with_its_own_copy_works_there_and_the_copy_goes_when_it_is_done() {
+        let mut f = fixture();
+        let project = f.dir.path().join("shop");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("a.txt"), "one\n").unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@t"],
+            &["add", "."],
+            &["commit", "-q", "-m", "first"],
+        ] {
+            let done = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&project)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}");
+        }
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                cwd: project.display().to_string(),
+                own_copy: true,
+                ..draft("Add search")
+            },
+            start: true,
+        });
+        f.card_in(Column::Review).await;
+
+        let card = f.hub.snapshot().await.unwrap().cards[0].clone();
+        let copy = card.copy.clone().expect("a copy of its own");
+        assert_eq!(copy.branch, "arbor/1-add-search");
+        assert_eq!(card.cwd, project.display().to_string(), "still the project's feature");
+        assert!(Path::new(&copy.place).join("a.txt").is_file());
+        assert_eq!(
+            f.spawned.lock().unwrap().last().unwrap().cwd,
+            PathBuf::from(&copy.place),
+            "its agents work in the copy"
+        );
+
+        // Work left in the copy keeps it when the feature is done.
+        std::fs::write(Path::new(&copy.root).join("new.txt"), "x").unwrap();
+        f.hub.command(Command::MoveCard {
+            id: card.id,
+            column: Column::Done,
+            position: None,
+        });
+        let kept = f.notice().await;
+        assert!(kept.contains("was kept") && kept.contains("never committed"), "{kept}");
+        assert!(Path::new(&copy.root).is_dir());
+
+        // With nothing to lose, it goes.
+        std::fs::remove_file(Path::new(&copy.root).join("new.txt")).unwrap();
+        f.hub.command(Command::DeleteCard { id: card.id });
+        let removed = f.notice().await;
+        assert!(removed.contains("Nothing was lost"), "{removed}");
+        assert!(!Path::new(&copy.root).exists());
     }
 
     #[tokio::test(start_paused = true)]

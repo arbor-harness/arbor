@@ -305,6 +305,32 @@ task at the end of a feature, an agent set to Claude run as one of the architect
 and an architect asked to suggest a team choosing agents from the library. With a Codex or
 Gemini architect it is covered by tests with stand-in agents only.
 
+### A copy of the project for each feature
+
+Two features started in one folder edit the same files at once. Tick **Work in a copy of its
+own** when you make a feature and Arbor gives it a git worktree beside the project instead, in
+`<project>-arbor/`, on a branch named `arbor/<number>-<title>` cut from where the project stands.
+Its agents work there and are told to commit there. The project's own folder is not touched.
+
+- **Changes** shows the copy's work, and has **Merge into project**: what is committed on the
+  feature's branch is merged into whatever branch the project has checked out. A merge that does
+  not go through cleanly is undone and the project left as it was.
+- When the feature is marked done or deleted, Arbor removes the copy and its branch, build
+  output and all, but only if nothing would be lost: no changes left uncommitted, and nothing
+  on the branch that the project is without. Otherwise the copy is kept and Arbor says where it
+  is and why. **Remove copy** deletes it regardless, after asking.
+- The copy starts from the project's last commit. Changes not committed there are not in it, and
+  neither is anything git ignores: installed packages, build output, `.env` files. The agents
+  have to make those again, so a first build in a copy is a slow one.
+- Once a copy is removed, the conversation that was had in it cannot be continued; the feature
+  can be started again, which makes a new copy.
+- The folder has to be in a git repository. Where it is not, the agents work in the folder
+  itself and the feature says so.
+
+Arbor also watches the room left on the disk it keeps its work on, and says so across the top
+of the window when less than 2 GB is left: agents, and Arbor's own history, fail in odd ways on
+a full disk.
+
 ### Workers on another provider
 
 A team runs on one provider, and its workers are normally that provider's own sub-agents. Any
@@ -586,6 +612,12 @@ edits, approvals, sub-agents on other models, interrupts, Arbor's tools, and bot
 sessions asking each other. It does not cover two things, which are the first to check with a
 real login: that a logged-in account is reported the way the protocol's own description says,
 and how well a real model follows the instructions about leading its team.
+
+A feature's own copy has been run for real once, through the interface: a Claude architect
+fixing and committing in its copy, the merge into the project, and the copy being removed when
+the feature was marked done. A merge that conflicts, a copy kept for unmerged work, and the
+low-disk warning are covered by tests only; the warning has not been seen on a disk that was
+actually full.
 
 Workers on another provider have been run for real one way round: a Claude architect handing a
 review to a Codex worker on a ChatGPT account, through the interface, including the worker
