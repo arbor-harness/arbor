@@ -433,6 +433,10 @@ pub enum SpawnError {
 }
 
 /// A vendor CLI that can run agents.
+/// The effort each model runs at when none is asked for, on its way: see
+/// [`Provider::usual_efforts`].
+pub type UsualEfforts = Pin<Box<dyn Future<Output = Vec<(String, Option<String>)>> + Send>>;
+
 pub trait Provider: Send + Sync {
     /// Short lowercase name, e.g. "claude". Cards refer to their provider by it. A second
     /// account of the same CLI has a name of its own, e.g. "claude-2".
@@ -506,6 +510,15 @@ pub trait Provider: Send + Sync {
     /// installed and logged in, and which models it has. This runs the CLI, so it takes a
     /// moment. Must be called from within a Tokio runtime.
     fn describe(&self) -> Pin<Box<dyn Future<Output = ProviderInfo> + Send>>;
+
+    /// Find out the effort each of `models` runs at when none is asked for, for a CLI that
+    /// does not say so in [`Provider::describe`] and takes longer to ask than describing
+    /// should wait for. Each model with the level the CLI named: none for one it runs with no
+    /// level. Models it did not answer for are left out. `None` if this CLI has no way to
+    /// say. Must be called from within a Tokio runtime.
+    fn usual_efforts(&self, _models: Vec<String>) -> Option<UsualEfforts> {
+        None
+    }
 
     /// Whether this CLI's agents can be given the tool servers the person set up: ones run as
     /// a command as well as ones at a web address, with what each needs kept out of sight.

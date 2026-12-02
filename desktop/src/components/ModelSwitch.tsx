@@ -110,7 +110,13 @@ export function ModelSwitch({ card, run, node, onSwitch }: ModelSwitchProps) {
             aria-haspopup="menu"
             aria-expanded={open === 'effort'}
           >
-            <span>{chosen.effort ? `${effortName(chosen.effort)} effort` : 'Default effort'}</span>
+            <span>
+              {chosen.effort
+                ? `${effortName(chosen.effort)} effort`
+                : usualEffort
+                  ? `Default effort (${effortName(usualEffort).toLowerCase()})`
+                  : 'Default effort'}
+            </span>
             <ChevronDown size={12} />
           </button>
           {open === 'effort' && (

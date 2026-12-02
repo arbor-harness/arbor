@@ -14,14 +14,15 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::agent::{
     AgentCommand, AgentHandle, AgentSpec, ModelChoice, PermissionMode, Provider, ProviderInfo,
     ProviderStatus, Role, ServerReport, SignInCommand, SpawnError, Stage, ToolServer, Transport,
+    UsualEfforts,
 };
 use crate::event::{AgentEvent, NoticeLevel};
 use crate::process::{Io, PrivateFile, pump, terminate, write_line};
@@ -195,6 +196,24 @@ impl ClaudeCode {
         set("CLAUDE_CONFIG_DIR")
             .map(PathBuf::from)
             .or_else(|| set("HOME").map(|home| PathBuf::from(home).join(".claude")))
+    }
+
+    /// The CLI started as an agent would be, to be asked about itself over its input and
+    /// given nothing to do.
+    fn session(&self) -> Command {
+        let mut session = self.asking(&[
+            "--print",
+            "--output-format",
+            "stream-json",
+            "--input-format",
+            "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+        ]);
+        session.stdin(Stdio::piped());
+        #[cfg(unix)]
+        session.process_group(0);
+        session
     }
 
     /// The CLI run for an answer on its output rather than as an agent.
@@ -489,6 +508,67 @@ async fn ask_about(mut child: Child) -> Option<Value> {
     answer
 }
 
+/// How long the CLI gets to answer each question about the effort a model runs at. Switching
+/// to a model it names by its full version can take it a second or two.
+const EFFORT_PATIENCE: Duration = Duration::from_secs(10);
+
+/// Ask the CLI, one model at a time, what effort it would run each of `models` at with none
+/// asked for, and let it go. It works that out from the model and the person's settings, so
+/// it is asked rather than guessed: it switches to the model and says what it would send. The
+/// questions go one after another, since it answers them in no particular order. Stops at the
+/// first it does not answer in time; what it said before that is kept.
+async fn ask_efforts(mut child: Child, models: &[String]) -> Vec<(String, Option<String>)> {
+    let mut found = Vec::new();
+    if let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) {
+        let mut lines = BufReader::new(stdout).lines();
+        for (at, model) in models.iter().enumerate() {
+            let id = format!("arbor-model-{at}");
+            let switch = serde_json::json!({ "subtype": "set_model", "model": model });
+            let switched = timeout(EFFORT_PATIENCE, ask(&mut stdin, &mut lines, &id, switch));
+            let Some(switched) = switched.await.ok().flatten() else {
+                break;
+            };
+            if switched["subtype"] != "success" {
+                continue;
+            }
+            let id = format!("arbor-effort-{at}");
+            let look = serde_json::json!({ "subtype": "get_settings" });
+            let settings = timeout(EFFORT_PATIENCE, ask(&mut stdin, &mut lines, &id, look));
+            let Some(settings) = settings.await.ok().flatten() else {
+                break;
+            };
+            if settings["subtype"] == "success" {
+                let applied = &settings["response"]["applied"];
+                found.push((model.clone(), applied["effort"].as_str().map(str::to_owned)));
+            }
+        }
+    }
+    terminate(&mut child).await;
+    found
+}
+
+/// Put `request` to the CLI as `id`, and wait for its answer: the whole response, so that
+/// whether it succeeded can be seen. `None` if it stopped talking first.
+async fn ask(
+    stdin: &mut ChildStdin,
+    lines: &mut Lines<BufReader<ChildStdout>>,
+    id: &str,
+    request: Value,
+) -> Option<Value> {
+    let message =
+        serde_json::json!({ "type": "control_request", "request_id": id, "request": request });
+    write_line(stdin, &message).await.ok()?;
+    while let Some(line) = lines.next_line().await.ok()? {
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if message["type"] == "control_response" && message["response"]["request_id"] == id {
+            return Some(message["response"].clone());
+        }
+    }
+    None
+}
+
 /// How long a running CLI gets to say what its servers' tools are before the requests waiting
 /// on that are put to the person instead.
 const LISTING_PATIENCE: Duration = Duration::from_secs(10);
@@ -599,18 +679,7 @@ impl Provider for ClaudeCode {
     fn describe(&self) -> Pin<Box<dyn Future<Output = ProviderInfo> + Send>> {
         let mut version = self.asking(&["--version"]);
         let status = self.asking(&["auth", "status", "--json"]);
-        let mut session = self.asking(&[
-            "--print",
-            "--output-format",
-            "stream-json",
-            "--input-format",
-            "stream-json",
-            "--verbose",
-            "--no-session-persistence",
-        ]);
-        session.stdin(Stdio::piped());
-        #[cfg(unix)]
-        session.process_group(0);
+        let mut session = self.session();
         let binary = self.binary.display().to_string();
         let mut info = ProviderInfo::checking(self);
         Box::pin(async move {
@@ -671,6 +740,16 @@ impl Provider for ClaudeCode {
             }
             info
         })
+    }
+
+    fn usual_efforts(&self, models: Vec<String>) -> Option<UsualEfforts> {
+        let mut session = self.session();
+        Some(Box::pin(async move {
+            match session.spawn() {
+                Ok(child) => ask_efforts(child, &models).await,
+                Err(_) => Vec::new(),
+            }
+        }))
     }
 
     fn can_have_another(&self) -> bool {

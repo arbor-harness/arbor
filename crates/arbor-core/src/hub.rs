@@ -1010,6 +1010,11 @@ enum Message {
     },
     /// A provider's CLI has said what it offers.
     Described(ProviderInfo),
+    /// A provider's CLI has said what effort some of its models run at when none is asked for.
+    UsualEfforts {
+        provider: String,
+        efforts: Vec<(String, Option<String>)>,
+    },
     /// A provider's CLI has tried the tool servers it was asked to, as the `attempt`-th try.
     ServersTried {
         attempt: u64,
@@ -1237,15 +1242,9 @@ impl State {
                     Some(Message::Suggested { request, provider, outcome }) => {
                         self.suggested(request, provider, outcome);
                     }
-                    Some(Message::Described(info)) => {
-                        if let Some(known) = self.providers.iter_mut().find(|p| p.id == info.id) {
-                            // Looking again says nothing about a sign-in that is under way.
-                            let (sign_in, can_add) = (known.sign_in.take(), known.can_add);
-                            *known = info;
-                            known.sign_in = sign_in;
-                            known.can_add = can_add;
-                            self.providers_dirty = true;
-                        }
+                    Some(Message::Described(info)) => self.described(info),
+                    Some(Message::UsualEfforts { provider, efforts }) => {
+                        self.usual_efforts(&provider, efforts);
                     }
                     Some(Message::SignIn { provider, attempt, progress }) => {
                         self.sign_in_progress(&provider, attempt, progress);
@@ -1708,6 +1707,66 @@ impl State {
             }
             let _ = tokio::fs::remove_dir_all(&home).await;
         });
+    }
+
+    /// What a provider's CLI said it offers, in place of what it said before.
+    fn described(&mut self, mut info: ProviderInfo) {
+        let Some(known) = self.providers.iter_mut().find(|p| p.id == info.id) else {
+            return;
+        };
+        // Looking again says nothing about a sign-in that is under way.
+        let (sign_in, can_add) = (known.sign_in.take(), known.can_add);
+        // The efforts its models run at, found out before, stand until they are asked again.
+        for model in &mut info.models {
+            if model.default_effort.is_none()
+                && let Some(before) = known.models.iter().find(|before| before.id == model.id)
+            {
+                model.default_effort = before.default_effort.clone();
+            }
+        }
+        *known = info;
+        known.sign_in = sign_in;
+        known.can_add = can_add;
+        self.providers_dirty = true;
+
+        // Some CLIs say the effort each model runs at only when asked model by model.
+        if known.status != ProviderStatus::Ready {
+            return;
+        }
+        let name = known.id.clone();
+        let models: Vec<String> = known
+            .models
+            .iter()
+            .filter(|model| !model.efforts.is_empty())
+            .map(|model| model.id.clone())
+            .collect();
+        if models.is_empty() {
+            return;
+        }
+        let (Some(provider), Some(messages)) = (self.provider(&name), self.messages.upgrade())
+        else {
+            return;
+        };
+        let Some(asking) = provider.usual_efforts(models) else {
+            return;
+        };
+        tokio::spawn(async move {
+            let efforts = asking.await;
+            let _ = messages.send(Message::UsualEfforts { provider: name, efforts });
+        });
+    }
+
+    /// What effort a provider's models run at when none is asked for, as its CLI said.
+    fn usual_efforts(&mut self, provider: &str, efforts: Vec<(String, Option<String>)>) {
+        let Some(known) = self.providers.iter_mut().find(|p| p.id == provider) else {
+            return;
+        };
+        for (id, effort) in efforts {
+            if let Some(model) = known.models.iter_mut().find(|model| model.id == id) {
+                model.default_effort = effort;
+                self.providers_dirty = true;
+            }
+        }
     }
 
     /// Ask one provider's CLI what it offers.

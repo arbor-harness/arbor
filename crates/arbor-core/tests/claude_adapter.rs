@@ -62,6 +62,33 @@ while IFS= read -r line; do
 done
 "#;
 
+/// Switches between models as asked and says what effort it would run each at: "big" at
+/// medium, "small" at none, and "gone" it does not have.
+const EFFORTS: &str = r#"#!/bin/sh
+model=default
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+  case "$line" in
+    *'"subtype":"set_model"'*)
+      model=$(printf '%s' "$line" | sed 's/.*"model":"\([^"]*\)".*/\1/')
+      if [ "$model" = gone ]; then
+        echo '{"type":"control_response","response":{"subtype":"error","request_id":"'"$id"'","error":"no such model"}}'
+      else
+        echo '{"type":"system","subtype":"status"}'
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$id"'","response":{}}}'
+      fi
+      ;;
+    *'"subtype":"get_settings"'*)
+      case "$model" in
+        big) effort='"medium"' ;;
+        *) effort=null ;;
+      esac
+      echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$id"'","response":{"applied":{"model":"'"$model"'","effort":'"$effort"'}}}}'
+      ;;
+  esac
+done
+"#;
+
 /// A CLI from before it could say who is signed in or what it offers.
 const OLD: &str = r#"#!/bin/sh
 case "$1" in
@@ -278,6 +305,26 @@ async fn describing_reports_who_is_signed_in_and_the_models_on_offer() {
             ("default", Some("claude-big-9"), 3),
             ("small", Some("claude-small-9"), 0)
         ]
+    );
+}
+
+#[tokio::test]
+async fn the_effort_each_model_runs_at_by_default_is_asked_of_the_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = {
+        let _guard = SPAWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let binary = dir.path().join("claude");
+        std::fs::write(&binary, EFFORTS).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ClaudeCode { binary, ..ClaudeCode::default() }
+    };
+    let models = ["big", "gone", "small"].map(str::to_owned).to_vec();
+    let asking = claude.usual_efforts(models).expect("Claude Code can say");
+    let efforts = timeout(Duration::from_secs(10), asking).await.unwrap();
+    assert_eq!(
+        efforts,
+        [("big".to_owned(), Some("medium".to_owned())), ("small".to_owned(), None)],
+        "a model it does not have is left out"
     );
 }
 
