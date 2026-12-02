@@ -17,7 +17,34 @@ what you want, press it again, and it is there as text. While you talk, the word
 far are shown beside the box. Your speech is turned into text on your own computer and goes
 nowhere else.
 
-## Run it
+## Install it
+
+Installers are on the repository's [Releases](../../releases) page. Download the one for your
+computer:
+
+| Computer | File | How |
+| --- | --- | --- |
+| Ubuntu, Debian | `Arbor_…_amd64.deb` | Open it, or `sudo apt install ./Arbor_*_amd64.deb`. Arbor then shows among your applications. |
+| Other Linux | `Arbor_…_amd64.AppImage` | Make it executable (`chmod +x`) and open it. Nothing is installed. |
+| Mac, Apple silicon (M1 and later) | `Arbor_…_aarch64.dmg` | Open it and drag Arbor to Applications. |
+| Mac, Intel | `Arbor_…_x64.dmg` | The same. |
+
+On a Mac, a build that was not signed with an Apple developer certificate is stopped the first
+time: macOS says it cannot check the app, or that it is damaged. Open *System Settings → Privacy
+& Security* and press *Open Anyway*, or run `xattr -cr /Applications/Arbor.app` once. Signed
+builds open like any other app.
+
+The installed app does not update itself: install the next release over it. It keeps its board,
+history and accounts in the same place a copy run from source does, so the two share them.
+
+You still need at least one of the CLIs below, installed and on your `PATH`.
+
+Releases are made by `.github/workflows/release.yml`: push a tag such as `v0.2.0`, or run the
+workflow by hand, and it builds every platform and attaches the installers to a draft release
+for you to publish. To have Mac builds signed, add the `APPLE_…` secrets the workflow names to
+the repository.
+
+## Run it from source
 
 You need:
 
