@@ -20,7 +20,8 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::agent::{
     AgentSpec, PermissionMode, Provider, ProviderInfo, ProviderStatus, SignIn, ToolServer,
 };
-use crate::board::{Account, Board, Card, CardDraft, Column};
+use crate::board::{Account, Board, Card, CardDraft, Column, ProgressNote};
+use crate::history::History;
 use crate::plan::{Gate, PlanView};
 use crate::event::{
     AgentEvent, NoticeLevel, RateLimit, SessionInfo, TextKind, TurnOutcome, TurnSummary,
@@ -205,6 +206,9 @@ pub struct RunView {
     pub nodes: Vec<NodeView>,
     /// Where the team is in the stages it was given, if it was given any.
     pub plan: Option<PlanView>,
+    /// The agents were stopped in the middle of work without the person having asked: the
+    /// application was closed, or died. Continuing picks the work up where it stopped.
+    pub interrupted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -342,19 +346,71 @@ impl Hub {
             .iter()
             .map(|provider| unchecked(provider.as_ref()))
             .collect();
+
+        // What the sessions did before the application was last closed, beside the board.
+        let kept = config.store.with_file_name("arbor.db");
+        let mut history = match History::open(&kept) {
+            Ok(history) => Some(history),
+            Err(error) => {
+                warnings.push(format!(
+                    "What agents do will not be kept when Arbor closes: its history at {} could \
+                     not be opened ({error}).",
+                    kept.display()
+                ));
+                None
+            }
+        };
+        let mut runs = HashMap::new();
+        let mut generation = 0;
+        if let Some(history) = &mut history {
+            // Agents the last run of the application started and never saw go: it died first.
+            // They are still working with nobody watching, and are stopped here, so that what
+            // is on screen is what is true and continuing does not make a second of each.
+            let leftover = history.take_agents();
+            if !leftover.is_empty() {
+                std::thread::spawn(move || {
+                    for (pid, binary) in leftover {
+                        crate::process::stop_leftover(pid, &binary);
+                    }
+                });
+            }
+            for card in history.cards() {
+                let Some(saved) = board.card(card) else {
+                    // The feature is gone, and what its agents did goes with it.
+                    history.forget(card);
+                    continue;
+                };
+                if let Some(run) = Run::restored(ROOT_TITLE, history.of(card)) {
+                    generation += 1;
+                    runs.insert(
+                        card,
+                        Tracked {
+                            run,
+                            provider: saved.team.provider.clone(),
+                            generation,
+                            working_since_ms: None,
+                            dirty: true,
+                            sent: None,
+                            sent_revisions: Vec::new(),
+                        },
+                    );
+                }
+            }
+        }
         let mut state = State {
             config,
             board,
-            runs: HashMap::new(),
+            runs,
             providers,
             providers_dirty: false,
             homes,
+            history,
             sign_ins: HashMap::new(),
             next_sign_in: 0,
             usage: Vec::new(),
             warnings,
             seq: 0,
-            generation: 0,
+            generation,
             updates: updates.clone(),
             messages: messages.downgrade(),
             board_dirty: false,
@@ -432,6 +488,24 @@ fn tool_specs() -> Vec<ToolSpec> {
                     "question": { "type": "string", "description": "The question, complete in itself." },
                 },
                 "required": ["session", "question"],
+                "additionalProperties": false,
+            }),
+        },
+        ToolSpec {
+            name: "note_progress",
+            description: "Note where the work stands, for the person and for yourself. Arbor \
+                          keeps the note with the feature, shows it to the person, and hands it \
+                          back to you if the application is closed and the work has to be picked \
+                          up again, so write it for someone who has not read the conversation. \
+                          Each note replaces the one before. Make one whenever a stage or any \
+                          substantial piece of the work is finished, and before you stop.",
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "done": { "type": "string", "description": "What is finished and checked, in a few lines: the decisions made and the files changed, not the story of how." },
+                    "left": { "type": "string", "description": "What is still to do, in the order you would do it, and anything unresolved. \"Nothing\" when the work is complete." },
+                },
+                "required": ["done", "left"],
                 "additionalProperties": false,
             }),
         },
@@ -538,6 +612,8 @@ struct State {
     providers_dirty: bool,
     /// Where accounts added beyond a CLI's usual one keep their sign-in, each in a folder.
     homes: PathBuf,
+    /// What every session's agents did, kept as it happens. `None` if it cannot be kept.
+    history: Option<History>,
     /// Sign-ins under way, by provider, each with the number that tells it from an earlier one.
     sign_ins: HashMap<String, (u64, signin::Running)>,
     next_sign_in: u64,
@@ -668,6 +744,9 @@ impl State {
                 if let Some(tracked) = self.runs.remove(&id) {
                     self.forget_callers(id, tracked.generation);
                     self.outbox.push(Change::RunRemoved { card: id });
+                }
+                if let Some(history) = &mut self.history {
+                    history.forget(id);
                 }
                 self.board_dirty |= self.board.remove(id);
                 // Its schedules went with it.
@@ -1017,34 +1096,71 @@ impl State {
         };
         spec.tool_servers = self.tool_server_for(caller).into_iter().collect();
 
+        // The architect keeps the feature's note of where the work stands, if it can reach it.
+        if !spec.tool_servers.is_empty() {
+            let own = spec.instructions.take().unwrap_or_default();
+            spec.instructions = Some(format!("{PROGRESS_BRIEF}\n\n{own}").trim().to_owned());
+        }
+
         let (mut run, events) = Run::start(provider.as_ref(), &spec, ROOT_TITLE);
         let previous = self.runs.remove(&id);
         if let Some(previous) = &previous {
             self.forget_callers(id, previous.generation);
         }
         match (resume, previous) {
-            // Stopped earlier in this sitting: its terminals pick up where they left off.
-            (true, Some(previous)) if run.is_live() => {
-                run.tree = previous.run.tree;
-                run.tree.revive();
-                run.tree
-                    .push_notice(NoticeLevel::Info, "Continuing this conversation.");
+            // Stopped earlier, in this sitting or before the application was last closed: its
+            // terminals pick up where they left off.
+            (true, Some(mut previous)) if run.is_live() => {
+                // What it has not been given yet belongs before what comes now.
+                self.keep(id, &mut previous.run);
+                // If it was cut off in the middle of work, it is told what was under way,
+                // and goes on with it without waiting to be asked.
+                let handover = previous
+                    .run
+                    .handover(card.progress.as_ref().map(ProgressNote::told).as_deref());
+                run.continue_from(previous.run);
+                run.launched(&spec, true);
+                match handover {
+                    Some(told) => {
+                        run.remind(
+                            &told,
+                            "Continuing this conversation. Arbor told the architect what was cut \
+                             off, so that it picks the work up from there.",
+                        );
+                    }
+                    None => run.notice(NoticeLevel::Info, "Continuing this conversation."),
+                }
             }
             (resumed, previous) => {
                 if previous.is_some() {
                     // The interface must drop the previous run's transcripts before the new ones.
                     self.outbox.push(Change::RunRemoved { card: id });
                 }
+                // A new record of what this session does, from here.
+                if let Some(history) = &mut self.history {
+                    history.forget(id);
+                }
+                run.launched(&spec, resumed);
                 if resumed {
-                    run.tree.push_notice(
+                    run.notice(
                         NoticeLevel::Info,
                         "Continuing the earlier conversation. What was said before this point is not shown here.",
                     );
                 } else {
+                    // Beginning again: the note of where the last attempt stood is of no use.
+                    if let Some(saved) = self.board.card_mut(id)
+                        && saved.progress.take().is_some()
+                    {
+                        self.board_dirty = true;
+                    }
                     run.send(&card.brief());
                 }
             }
         }
+        if let (Some(pid), Some(history)) = (run.pid, &mut self.history) {
+            history.agent_started(id, pid, &provider.executable());
+        }
+        self.keep(id, &mut run);
         if let (Some(mut events), Some(messages)) = (events, self.messages.upgrade()) {
             tokio::spawn(async move {
                 while let Some(event) = events.recv().await {
@@ -1079,7 +1195,33 @@ impl State {
 
     fn stop_card(&mut self, id: u64) {
         if let Some(tracked) = self.runs.get_mut(&id) {
-            tracked.run.shutdown();
+            // The person's own doing, so nothing is picked up again unasked.
+            tracked.run.stop();
+        }
+        self.keep_card(id);
+    }
+
+    /// Give the history what `run`, the session of `card`, has done since it was last given.
+    fn keep(&mut self, card: u64, run: &mut Run) {
+        let records = run.take_unkept();
+        if let Some(history) = &mut self.history
+            && let Err(error) = history.append(card, &records, now_ms())
+        {
+            // Said once; a disk that is full stays full.
+            self.history = None;
+            self.notify(
+                NoticeLevel::Error,
+                &format!(
+                    "What agents do can no longer be kept for when Arbor is next opened: {error}"
+                ),
+            );
+        }
+    }
+
+    fn keep_card(&mut self, card: u64) {
+        if let Some(mut tracked) = self.runs.remove(&card) {
+            self.keep(card, &mut tracked.run);
+            self.runs.insert(card, tracked);
         }
     }
 
@@ -1162,7 +1304,12 @@ impl State {
         }
         if exited {
             self.forget_callers(card, generation);
+            if let Some(history) = &mut self.history {
+                history.agent_gone(card);
+            }
         }
+        // Written down as it happens: whatever comes next, this much is not lost.
+        self.keep_card(card);
         if signed_out {
             // The CLI's sign-in ran out since it was last asked. Looking again is what turns
             // "ready" into an offer to sign in.
@@ -1223,10 +1370,30 @@ impl State {
     fn tool_call(&mut self, call: ToolCall<Caller>) {
         let reply = match call.name.as_str() {
             "list_sessions" => ToolReply::ok(self.list_sessions(call.caller.card)),
+            "note_progress" => self.note_progress(call.caller.card, &call.arguments),
             "ask_session" => return self.ask_session(call.caller, &call.arguments, call.reply),
             other => ToolReply::error(format!("There is no tool named {other}.")),
         };
         let _ = call.reply.send(reply);
+    }
+
+    /// Keep the architect's account of where its feature's work stands.
+    fn note_progress(&mut self, card: u64, arguments: &Value) -> ToolReply {
+        let text = |name: &str| arguments[name].as_str().map(str::trim).unwrap_or_default();
+        let (done, left) = (text("done"), text("left"));
+        if done.is_empty() && left.is_empty() {
+            return ToolReply::error("Say what is done and what is left.".to_owned());
+        }
+        let Some(saved) = self.board.card_mut(card) else {
+            return ToolReply::error("That feature no longer exists.".to_owned());
+        };
+        saved.progress = Some(ProgressNote {
+            done: done.to_owned(),
+            left: left.to_owned(),
+            at_ms: now_ms(),
+        });
+        self.board_dirty = true;
+        ToolReply::ok("Noted. The person can see it, and it will be here if the work has to be picked up again.".to_owned())
     }
 
     /// The other sessions an agent could ask, as the JSON it is shown.
@@ -1367,11 +1534,7 @@ impl State {
         // Shown in the asked session too, so the person can see who asked it what.
         let shown = self.runs.get_mut(&target.id).map(|tracked| {
             tracked.dirty = true;
-            let entry = tracked
-                .run
-                .tree
-                .root_transcript()
-                .push_asked(asker.clone(), question);
+            let entry = tracked.run.asked(&asker, question);
             (tracked.generation, entry)
         });
         self.next_ask += 1;
@@ -1434,7 +1597,7 @@ impl State {
                 Ok(text) => Answer::Given { text },
                 Err(reason) => Answer::Failed { reason },
             };
-            tracked.run.tree.root_transcript().answer(entry, answer);
+            tracked.run.answered(entry, answer);
             tracked.dirty = true;
         }
     }
@@ -1527,6 +1690,11 @@ impl State {
 
     /// Send out everything that changed since the last flush, and save the board if it did.
     fn flush(&mut self) {
+        // What was said to a session, or noted in it, between two things its agents did.
+        let cards: Vec<u64> = self.runs.keys().copied().collect();
+        for card in cards {
+            self.keep_card(card);
+        }
         let mut changes = std::mem::take(&mut self.outbox);
         if self.board_dirty {
             self.board_dirty = false;
@@ -1674,6 +1842,13 @@ impl State {
     }
 }
 
+/// What every architect is told about keeping the note of where its feature's work stands.
+const PROGRESS_BRIEF: &str = "Keep a note of where the work stands with the note_progress tool \
+    of the arbor tools: what is done, and what is left. Make one whenever a stage or any \
+    substantial piece of the work is finished, and before you stop. The note is what the person \
+    sees at a glance, and what you are handed to pick the work up from if the application is \
+    closed in the middle of it, so write it for someone who has not read this conversation.";
+
 /// What is known of a provider before its CLI has been asked anything.
 fn unchecked(provider: &dyn Provider) -> ProviderInfo {
     let mut info = ProviderInfo::checking(provider);
@@ -1813,6 +1988,7 @@ fn run_view(tracked: &Tracked) -> RunView {
             })
             .collect(),
         plan: run.plan.view(),
+        interrupted: !run.is_live() && run.cut.is_some(),
     }
 }
 
@@ -1964,6 +2140,33 @@ mod tests {
                                 finish();
                                 continue;
                             }
+                            if text.contains("never finishes") {
+                                // Hands a task to a worker and is still waiting on it when
+                                // the test is done with it.
+                                // Each worker has an id no other ever had, as real ones do.
+                                static STARTED: std::sync::atomic::AtomicU64 =
+                                    std::sync::atomic::AtomicU64::new(0);
+                                let stuck = format!(
+                                    "stuck-{}",
+                                    STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                                );
+                                say(AgentEvent::SubagentStarted {
+                                    id: stuck.clone(),
+                                    parent: None,
+                                    role: Some("builder".into()),
+                                    title: "Build the thing".into(),
+                                    task: Some("Build the thing, carefully.".into()),
+                                    model: None,
+                                });
+                                say(AgentEvent::SubagentProgress {
+                                    id: stuck,
+                                    activity: None,
+                                    model: None,
+                                    tokens: Some(500),
+                                    tool_uses: Some(4),
+                                });
+                                continue;
+                            }
                             if text.contains("skip the review") {
                                 worker(&format!("build-{turn}"), "builder");
                                 finish();
@@ -2030,7 +2233,11 @@ mod tests {
                 }
                 say(AgentEvent::Exited { code: Some(0) });
             });
-            Ok(AgentHandle { commands, events })
+            Ok(AgentHandle {
+                commands,
+                events,
+                pid: None,
+            })
         }
     }
 
@@ -2850,6 +3057,196 @@ mod tests {
         // again is over before anyone could be told it had begun.
         f.hub.command(Command::CheckProviders);
         assert_eq!(f.next(all(ProviderStatus::Ready)).await, ready);
+    }
+
+    /// The application comes back after `f`'s was closed: a hub over the same files.
+    fn reopened(f: Fixture) -> Fixture {
+        let Fixture {
+            dir,
+            spawned,
+            on_codex,
+            ..
+        } = f;
+        let hub = start_two(&dir, &spawned, &on_codex);
+        Fixture {
+            updates: hub.subscribe(),
+            hub,
+            dir,
+            spawned,
+            on_codex,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_outlives_the_application_dying_in_the_middle_of_its_work() {
+        use crate::agent::Role;
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                description: "This never finishes.".into(),
+                team: TeamDesign {
+                    workers: vec![Role {
+                        name: "builder".into(),
+                        description: "Builds.".into(),
+                        instructions: String::new(),
+                        model: None,
+                        effort: None,
+                    }],
+                    ..TeamDesign::default()
+                },
+                ..draft("Long work")
+            },
+            start: true,
+        });
+        let before = f
+            .run_where(|run| run.nodes.len() == 2 && run.nodes[1].tool_uses == Some(4))
+            .await;
+        assert_eq!(before.nodes[1].state, NodeState::Working);
+        assert!(!before.interrupted);
+
+        // The architect was told to keep a note of where things stand, and does.
+        let (server, told) = {
+            let spawned = f.spawned.lock().unwrap();
+            (
+                spawned[0].tool_servers[0].clone(),
+                spawned[0].instructions.clone().unwrap_or_default(),
+            )
+        };
+        assert!(told.contains("note_progress"), "{told}");
+        let noted = call_tool(
+            &server,
+            "note_progress",
+            json!({ "done": "Parsed the input.", "left": "Write the output." }),
+        )
+        .await;
+        assert!(noted.unwrap().starts_with("Noted."));
+        assert!(
+            call_tool(&server, "note_progress", json!({ "done": " ", "left": "" }))
+                .await
+                .is_err()
+        );
+        let card = f
+            .next(|change| match change {
+                Change::Board { cards } if cards[0].progress.is_some() => Some(cards[0].clone()),
+                _ => None,
+            })
+            .await;
+        let note = card.progress.clone().unwrap();
+        assert_eq!((note.done.as_str(), note.left.as_str()), ("Parsed the input.", "Write the output."));
+
+        // The application dies: no goodbyes, nothing stopped in good order.
+        let id = card.id;
+        let shown_before = f.root_entries(id).await;
+        let Fixture {
+            hub,
+            updates,
+            dir,
+            spawned,
+            on_codex,
+        } = f;
+        drop((hub, updates));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let hub = start_two(&dir, &spawned, &on_codex);
+        let mut f = Fixture {
+            updates: hub.subscribe(),
+            hub,
+            dir,
+            spawned,
+            on_codex,
+        };
+
+        // Opened again, the session is all there: its agents, what each one's terminal
+        // showed, the note, and the fact that it was cut off.
+        let snapshot = f.hub.snapshot().await.unwrap();
+        assert_eq!(snapshot.cards[0].column, Column::InProgress);
+        assert_eq!(snapshot.cards[0].progress, Some(note));
+        let run = &snapshot.runs[0].run;
+        assert!(run.interrupted && !run.live);
+        assert_eq!(run.status, RunStatus::Ended);
+        assert_eq!(run.nodes.len(), 2);
+        let worker = &run.nodes[1];
+        assert_eq!(worker.title, "Build the thing");
+        assert_eq!(worker.role.as_deref(), Some("builder"));
+        assert_eq!(worker.state, NodeState::Stopped);
+        assert_eq!((worker.tool_uses, worker.tokens), (Some(4), Some(500)));
+        let shown = &snapshot.runs[0].transcripts;
+        assert_eq!(&shown[0][..shown_before.len()], &shown_before[..]);
+        assert!(matches!(
+            shown[0].last(),
+            Some(Entry::Notice { text, .. }) if text.contains("Arbor was closed while these agents were working")
+        ));
+        assert!(matches!(&shown[1][0], Entry::User { text, .. } if text == "Build the thing, carefully."));
+
+        // Continued, the architect is given its own conversation back and told what was cut
+        // off, and goes on by itself.
+        f.hub.command(Command::ContinueCard { id });
+        let run = f
+            .run_where(|run| run.live && run.status == RunStatus::Idle && run.last_turn.is_some())
+            .await;
+        assert!(!run.interrupted);
+        assert_eq!(run.nodes.len(), 2, "the same tree, not a new one");
+        let handed = {
+            let spawned = f.spawned.lock().unwrap();
+            assert_eq!(spawned[1].resume.as_deref(), Some("conversation-1"));
+            spawned.len()
+        };
+        assert_eq!(handed, 2);
+        let said = f.root_entries(id).await;
+        assert!(
+            said.iter().any(|entry| matches!(
+                entry,
+                Entry::Notice { text, .. } if text.contains("told the architect what was cut off")
+            )),
+            "{said:#?}"
+        );
+        // What the pretend architect answers is the first line of what it was told.
+        assert!(
+            said.iter().any(|entry| matches!(
+                entry,
+                Entry::Text { text, .. } if text.starts_with("Done: [Sent automatically by Arbor")
+            )),
+            "{said:#?}"
+        );
+
+        // Closed in good order while nothing is under way, and opened again: all still
+        // there, and nothing to pick up.
+        f.hub.shutdown().await;
+        let mut f = reopened(f);
+        let snapshot = f.hub.snapshot().await.unwrap();
+        let run = &snapshot.runs[0].run;
+        assert!(!run.interrupted && !run.live);
+        assert_eq!(snapshot.runs[0].transcripts[0].len(), said.len() + 1, "and its goodbye");
+
+        // Stopped by the person in the middle of work: on purpose, so not an interruption,
+        // now or after the application has been closed.
+        f.hub.command(Command::ContinueCard { id });
+        f.run_where(|run| run.live).await;
+        f.hub.command(Command::SendMessage {
+            id,
+            text: "This never finishes either.".into(),
+        });
+        f.run_where(|run| run.nodes.len() == 3).await;
+        f.hub.command(Command::StopCard { id });
+        let stopped = f.run_where(|run| !run.live).await;
+        assert!(!stopped.interrupted);
+        f.hub.shutdown().await;
+        let mut f = reopened(f);
+        assert!(!f.hub.snapshot().await.unwrap().runs[0].run.interrupted);
+
+        // Begun again from nothing, it has a new record and no old note; a deleted feature
+        // leaves no record at all.
+        f.hub.command(Command::StartCard { id });
+        f.run_where(|run| run.live && run.nodes.len() == 2).await;
+        let snapshot = f.hub.snapshot().await.unwrap();
+        assert_eq!(snapshot.cards[0].progress, None);
+        assert!(matches!(
+            &snapshot.runs[0].transcripts[0][0],
+            Entry::User { text, .. } if text.starts_with("Long work")
+        ));
+        f.hub.command(Command::DeleteCard { id });
+        f.hub.shutdown().await;
+        let f = reopened(f);
+        assert!(f.hub.snapshot().await.unwrap().runs.is_empty());
     }
 
     #[tokio::test]

@@ -54,6 +54,15 @@ export interface Card extends CardDraft {
   column: Column;
   /** Set once the card has a conversation, which can then be continued or asked questions. */
   session: string | null;
+  /** Where the work stands, in the architect's own words, as it last noted it. */
+  progress: ProgressNote | null;
+}
+
+/** The architect's short account of where a feature's work stands. It outlives a restart. */
+export interface ProgressNote {
+  done: string;
+  left: string;
+  at_ms: number;
 }
 
 /** A question put to a card's session on a timer. */
@@ -152,6 +161,8 @@ export interface RunView {
   nodes: NodeView[];
   /** Null when the team was given no stages. */
   plan: PlanView | null;
+  /** Stopped in the middle of work without being asked to: Arbor was closed, or died. */
+  interrupted: boolean;
 }
 
 export type ToolState =

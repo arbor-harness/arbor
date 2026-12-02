@@ -177,6 +177,19 @@ impl Progress {
         }
     }
 
+    /// The stages this follows a team through.
+    pub fn stages(&self) -> &[Stage] {
+        &self.stages
+    }
+
+    /// The team's agents were started again with the conversation they had: where they are
+    /// in the plan stands, and what they were being reminded of starts over.
+    pub fn continued(&mut self) {
+        self.waiting = false;
+        self.reminded = 0;
+        self.urgent = None;
+    }
+
     /// The stage a worker with `role` belongs to.
     pub fn stage_of(&self, role: Option<&str>) -> Option<usize> {
         role.and_then(|role| self.stage_of.get(role).copied())

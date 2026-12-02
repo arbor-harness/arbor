@@ -11,6 +11,7 @@
 //! - [`plan`]: the order a team works in, and following a team through it.
 //! - [`schedule`]: questions put to a session on a timer.
 //! - `signin`: running a CLI's own sign-in for the person.
+//! - [`history`]: what every session's agents did, kept on disk as it happens.
 //! - [`hub`]: all of the above as one running application that interfaces send commands to
 //!   and receive updates from.
 //!
@@ -22,6 +23,7 @@ pub mod board;
 pub mod claude;
 pub mod codex;
 pub mod event;
+pub mod history;
 pub mod hub;
 pub mod plan;
 mod process;

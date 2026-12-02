@@ -256,6 +256,7 @@ impl Provider for Codex {
             }
         })?;
 
+        let pid = child.id();
         let stdin = child.stdin.take().expect("stdin was piped");
         let (io_tx, io_rx) = mpsc::unbounded_channel();
         pump(
@@ -279,6 +280,7 @@ impl Provider for Codex {
         Ok(AgentHandle {
             commands: command_tx,
             events: event_rx,
+            pid,
         })
     }
 
@@ -363,6 +365,13 @@ impl Provider for Codex {
 
     fn can_have_another(&self) -> bool {
         true
+    }
+
+    fn executable(&self) -> String {
+        self.binary
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
     }
 
     fn sign_out(&self) -> Option<Command> {

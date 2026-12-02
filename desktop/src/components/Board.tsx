@@ -168,9 +168,16 @@ function CardFace({ card, run, lifted }: { card: Card; run: RunView | undefined;
               ? `Approve ${run.approvals[0].tool}?`
               : tone === 'working'
                 ? (run.nodes[0]?.activity ?? toneLabel(tone))
-                : (run.headline ?? toneLabel(tone))}
+                : tone === 'interrupted'
+                  ? 'Cut off when Arbor closed'
+                  : (run.headline ?? toneLabel(tone))}
           </span>
         </div>
+      )}
+      {card.progress?.left && (
+        <p className="card-left" title={`Done: ${card.progress.done}\nLeft: ${card.progress.left}`}>
+          Left: {card.progress.left}
+        </p>
       )}
 
       <footer className="card-foot">

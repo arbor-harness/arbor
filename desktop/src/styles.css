@@ -2222,3 +2222,102 @@ select:focus {
 .account-name + .icon-btn {
   margin-left: auto;
 }
+
+/* ------------------------------------------- work cut off by a restart, and where it stands */
+
+.dot-interrupted {
+  background: var(--yellow);
+}
+.chip-interrupted {
+  color: var(--yellow);
+  border-color: rgba(230, 180, 80, 0.35);
+  background: rgba(230, 180, 80, 0.1);
+}
+.status-interrupted {
+  color: var(--yellow);
+}
+/* Said across the top of a feature: something happened that the person should know of. */
+.notice-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 20px;
+  border-bottom: 1px solid rgba(230, 180, 80, 0.25);
+  background: rgba(230, 180, 80, 0.08);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.notice-strip > span {
+  flex: 1;
+}
+/* The architect's own note of what is done and what is left. */
+.progress-note {
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.progress-note > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 20px;
+  cursor: pointer;
+  list-style: none;
+}
+.progress-note > summary::-webkit-details-marker {
+  display: none;
+}
+.progress-note-title {
+  flex: none;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.progress-note-left {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+.progress-note[open] .progress-note-left {
+  visibility: hidden;
+}
+.progress-note-when {
+  flex: none;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+.progress-note dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 14px;
+  margin: 0;
+  padding: 0 20px 12px;
+  line-height: 1.5;
+}
+.progress-note dt {
+  color: var(--text-3);
+  font-weight: 600;
+}
+.progress-note dd {
+  margin: 0;
+  color: var(--text);
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.card-left {
+  margin-top: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+/* The tree fills its pane, and is fitted to it again whenever the pane changes size. */
+.tree-fit {
+  width: 100%;
+  height: 100%;
+}

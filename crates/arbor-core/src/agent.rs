@@ -146,6 +146,8 @@ pub enum AgentCommand {
 pub struct AgentHandle {
     pub(crate) commands: mpsc::UnboundedSender<AgentCommand>,
     pub(crate) events: mpsc::UnboundedReceiver<AgentEvent>,
+    /// The agent's process, when it is one. It leads a process group of its own.
+    pub(crate) pid: Option<u32>,
 }
 
 impl AgentHandle {
@@ -249,6 +251,12 @@ pub trait Provider: Send + Sync {
         _home: &std::path::Path,
     ) -> Option<std::sync::Arc<dyn Provider>> {
         None
+    }
+
+    /// The file name of the executable its agents run, for recognising one of them among the
+    /// processes of this machine. Empty if its agents are not processes.
+    fn executable(&self) -> String {
+        String::new()
     }
 
     /// Whether [`Provider::another`] can work for this CLI at all.

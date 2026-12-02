@@ -32,12 +32,14 @@ export function Chip({ children, tone, title }: { children: ReactNode; tone?: st
 }
 
 /** What a session as a whole is doing, as one of a few states worth telling apart at a glance. */
-export type Tone = 'approval' | 'working' | 'waiting' | 'failed' | 'ended' | 'none';
+export type Tone = 'approval' | 'working' | 'waiting' | 'failed' | 'interrupted' | 'ended' | 'none';
 
 export function runTone(run: RunView | undefined): Tone {
   if (!run) return 'none';
   if (run.approvals.length > 0) return 'approval';
   if (run.status === 'working') return 'working';
+  // Cut off in the middle of work: worth telling apart from agents that were stopped.
+  if (run.interrupted) return 'interrupted';
   if (run.status === 'ended') return 'ended';
   if (run.last_turn?.outcome.status === 'failed') return 'failed';
   return run.last_turn ? 'waiting' : 'none';
@@ -53,6 +55,8 @@ export function toneLabel(tone: Tone): string {
       return 'Waiting for you';
     case 'failed':
       return 'Failed';
+    case 'interrupted':
+      return 'Interrupted';
     case 'ended':
       return 'Stopped';
     case 'none':

@@ -20,7 +20,7 @@ export function Sidebar() {
   const billed = new Set(cards.filter((card) => runs[card.id]?.info?.auth.kind === 'api_key').map((card) => card.team.provider));
 
   // What has agents attached, most urgent first.
-  const order = { approval: 0, failed: 1, waiting: 2, working: 3, ended: 4, none: 5 };
+  const order = { approval: 0, failed: 1, interrupted: 1, waiting: 2, working: 3, ended: 4, none: 5 };
   const sessions = cards
     .filter((card) => runs[card.id])
     .sort((a, b) => order[runTone(runs[a.id])] - order[runTone(runs[b.id])]);
@@ -57,7 +57,9 @@ export function Sidebar() {
               ? `Approve ${run.approvals[0].tool}?`
               : tone === 'working'
                 ? (run.nodes[0]?.activity ?? (working > 1 ? `${working} agents working` : 'Working'))
-                : (run.headline ?? (tone === 'ended' ? 'Stopped' : 'Waiting for you'));
+                : tone === 'interrupted'
+                  ? 'Cut off when Arbor closed. Continue?'
+                  : (run.headline ?? (tone === 'ended' ? 'Stopped' : 'Waiting for you'));
           const active = view.kind === 'feature' && view.card === card.id;
           return (
             <button

@@ -14,7 +14,7 @@ import {
   useReactFlow,
 } from '@xyflow/react';
 import { Plus } from 'lucide-react';
-import { memo, useEffect, useMemo } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { shortModel } from '../format';
 import { NODE_HEIGHT, NODE_WIDTH, layoutLanes, layoutTree } from '../layout';
 import type { NodeState } from '../types';
@@ -225,7 +225,26 @@ function Flow({ items, root, selected, onSelect, lanes = [] }: Props) {
     return () => cancelAnimationFrame(frame);
   }, [shape, flow, staged]);
 
+  // The pane the tree is drawn in changes size when something appears above it, such as a
+  // notice across the top of the feature: bring the tree back into view when it does.
+  const pane = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = pane.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    let frame = 0;
+    const watching = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => void flow.fitView({ padding: staged ? 0.22 : 0.14, maxZoom: 1 }));
+    });
+    watching.observe(element);
+    return () => {
+      cancelAnimationFrame(frame);
+      watching.disconnect();
+    };
+  }, [flow, staged]);
+
   return (
+    <div ref={pane} className="tree-fit">
     <ReactFlow
       nodes={[...bands, ...agents]}
       edges={edges}
@@ -243,5 +262,6 @@ function Flow({ items, root, selected, onSelect, lanes = [] }: Props) {
     >
       <Background variant={BackgroundVariant.Dots} gap={22} size={1} />
     </ReactFlow>
+    </div>
   );
 }

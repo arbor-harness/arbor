@@ -119,9 +119,46 @@ runs sessions and shows the agent tree, but has no board. `--provider codex` run
   its subscription limits is used. Click one to check it again, as after logging in.
 - **Dictation.** The microphone in the corner of every prompt box. See [Dictation](#dictation).
 
-Closing the app stops every agent. The board, the schedules and each feature's conversation are
-kept, so after a restart a feature can be continued. What its terminals showed before the
-restart is not kept.
+### Closing, crashing, and picking up again
+
+Nothing a team has done is lost when Arbor closes, whether it was closed, crashed or was killed.
+
+- **Everything comes back.** What each agent does is written to disk the moment it happens.
+  Opened again, every feature shows what it showed: the tree of agents, each one's terminal,
+  the stage the team was in and the round it was on.
+- **Cut off is not the same as stopped.** A team that was in the middle of work when Arbor
+  went away is marked *Interrupted*, on its card, in the sidebar and across the top of the
+  feature. *Continue* gives the architect its own conversation back and tells it what was cut
+  off: which workers were stopped part-way, what each had been asked, and its own last note of
+  where things stood. It goes on from there by itself; it does not start over. Agents you
+  stopped yourself are not picked up again unasked.
+- **Where it stands.** The architect keeps a short note for each feature of what is done and
+  what is left, and renews it whenever a stage or a substantial piece of work is finished. It
+  is the conversation boiled down to what matters for going on with it. It shows across the
+  top of the feature and on its card, it is kept with the board, and it is what the architect
+  is handed after an interruption.
+- **Nothing runs unseen.** If Arbor dies without stopping its agents, they would carry on with
+  nobody watching. The next time it opens it finds them and stops them, so that what is on
+  screen is what is true.
+
+Where things are kept, all in the app's data folder beside each other (or beside the file
+`--board` names, for the browser server):
+
+| What | Where |
+| --- | --- |
+| Features, teams, stages, schedules, added accounts, progress notes | `board.json`, rewritten whole on each change |
+| What every session's agents did | `arbor.db`, an SQLite database: one row per thing that happened |
+| The architect's conversation itself | the CLI's own files; Arbor keeps its id |
+
+The database keeps what a terminal shows, not everything that passed through: text that arrived
+a few letters at a time is kept as the whole block, a tool call keeps its one-line summary
+rather than the file it wrote, and very long tool output keeps its beginning and its end.
+*Start again* and deleting a feature remove its rows.
+
+One caution if you point a team at Arbor's own source: `npm run tauri dev` rebuilds and restarts
+the app whenever its source changes, so a team editing that folder restarts the app it is
+running in, over and over. Work survives that now, but it is no way to work. Run the team from a
+built copy of the app, or from a second copy of the repository.
 
 ### Sessions asking each other
 
@@ -294,6 +331,8 @@ crates/arbor-core      Everything the app does, with no interface.
   src/board.rs           The Kanban board, each card's team design, and the schedules.
   src/schedule.rs        Cron timing for questions put to a session.
   src/tools.rs           The tool server agents use to reach the application.
+  src/plan.rs            The stages a team works in, and following a team through them.
+  src/history.rs         What every session did, kept in SQLite as it happens.
   src/hub.rs             All of it as one running application: commands in, updates out.
   examples/drive.rs      Runs one agent from the command line and prints its events.
 crates/arbor-voice     Dictation, with no interface: commands in, updates out.

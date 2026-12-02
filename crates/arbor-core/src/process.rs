@@ -92,3 +92,52 @@ fn signal_group(child: &Child, force: bool) {
 
 #[cfg(not(unix))]
 fn signal_group(_child: &Child, _force: bool) {}
+
+/// Stop an agent left running by an earlier run of the application that died before it could
+/// stop it: `pid`, which was started from the executable called `binary` at the head of a
+/// process group of its own. Checked against what is running now, so that a number since
+/// given to some other process is left alone. Returns whether anything was stopped.
+#[cfg(unix)]
+pub(crate) fn stop_leftover(pid: u32, binary: &str) -> bool {
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::Pid;
+
+    let Ok(raw) = i32::try_from(pid) else {
+        return false;
+    };
+    let looks_like_it = || {
+        let seen = std::process::Command::new("ps")
+            .args(["-o", "pgid=,command=", "-p", &pid.to_string()])
+            .output();
+        let Ok(seen) = seen else {
+            return false;
+        };
+        let line = String::from_utf8_lossy(&seen.stdout);
+        let mut words = line.split_whitespace();
+        // Still the head of its own group, and still running that executable.
+        words.next() == Some(pid.to_string().as_str())
+            && words.next().is_some_and(|command| {
+                std::path::Path::new(command)
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy() == binary)
+            })
+    };
+    if binary.is_empty() || !looks_like_it() {
+        return false;
+    }
+    let group = Pid::from_raw(raw);
+    let _ = killpg(group, Signal::SIGTERM);
+    for _ in 0..15 {
+        std::thread::sleep(Duration::from_millis(100));
+        if !looks_like_it() {
+            return true;
+        }
+    }
+    let _ = killpg(group, Signal::SIGKILL);
+    true
+}
+
+#[cfg(not(unix))]
+pub(crate) fn stop_leftover(_pid: u32, _binary: &str) -> bool {
+    false
+}

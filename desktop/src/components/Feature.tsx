@@ -3,7 +3,7 @@
 
 import { ArrowDown, ArrowLeft, ArrowUp, Folder, FolderOpen, Play, Plus, SendHorizontal, Square, Trash2, UserMinus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { count, duration, shortModel } from '../format';
+import { ago, count, duration, shortModel } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
 import { useStore } from '../store';
 import { addStage, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, removeStage, renameInStages, stageOf, teamProblem, times } from '../team';
@@ -110,6 +110,38 @@ export function Feature({ card }: { card: Card }) {
           </button>
         </div>
       </header>
+
+      {run?.interrupted && (
+        <div className="notice-strip" role="status">
+          <span>
+            Arbor was closed while these agents were working. What they had done is all here, and continuing picks the work up where it stopped
+            {card.session ? '.' : ', from the brief.'}
+          </span>
+          <Button
+            small
+            variant="primary"
+            icon={<Play size={12} fill="currentColor" />}
+            onClick={() => (card.session ? send({ type: 'continue_card', id: card.id }) : start())}
+          >
+            Continue
+          </Button>
+        </div>
+      )}
+      {card.progress && (
+        <details className="progress-note" open={!run?.live}>
+          <summary>
+            <span className="progress-note-title">Where it stands</span>
+            <span className="progress-note-left">{card.progress.left ? `Left: ${card.progress.left}` : 'Nothing left'}</span>
+            <span className="progress-note-when">noted {ago(card.progress.at_ms)}</span>
+          </summary>
+          <dl>
+            <dt>Done</dt>
+            <dd>{card.progress.done || 'Nothing yet.'}</dd>
+            <dt>Left</dt>
+            <dd>{card.progress.left || 'Nothing.'}</dd>
+          </dl>
+        </details>
+      )}
 
       <div className="tabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === 'activity'} className={tab === 'activity' ? 'is-active' : ''} disabled={!run} onClick={() => setTab('activity')}>

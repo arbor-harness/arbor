@@ -109,6 +109,27 @@ pub struct Card {
     /// conversation be continued after the app restarts, and be asked questions.
     #[serde(default)]
     pub session: Option<String>,
+    /// Where the work stands, in the architect's own words, as it last noted it.
+    #[serde(default)]
+    pub progress: Option<ProgressNote>,
+}
+
+/// The architect's own short account of where a feature's work stands. It is a conversation
+/// boiled down to what matters for going on with it: what is done, and what is left. It
+/// outlives the application being closed, and the conversation itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressNote {
+    pub done: String,
+    pub left: String,
+    /// When it was noted, in milliseconds since the Unix epoch.
+    pub at_ms: u64,
+}
+
+impl ProgressNote {
+    /// The note as it is handed back to an agent.
+    pub fn told(&self) -> String {
+        format!("Done: {}\nLeft: {}", self.done.trim(), self.left.trim())
+    }
 }
 
 impl Card {
@@ -234,6 +255,7 @@ impl Board {
             team: draft.team,
             permission_mode: draft.permission_mode,
             session: None,
+            progress: None,
         });
         id
     }
