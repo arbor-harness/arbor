@@ -2468,6 +2468,25 @@ select:focus {
   height: 100%;
 }
 
+/* ------------------------------------------------- changing what a running agent runs on */
+
+.chip-button {
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--text);
+}
+.chip-button:hover {
+  border-color: var(--text-3);
+}
+.chip-button > svg {
+  flex: none;
+  color: var(--text-3);
+}
+.switch-fields {
+  display: grid;
+  gap: 14px;
+}
+
 /* ------------------------------------------------------------------ the system prompt */
 
 .modal-foot-gap {

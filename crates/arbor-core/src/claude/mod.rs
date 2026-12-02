@@ -582,6 +582,10 @@ impl Provider for ClaudeCode {
         architect_brief(&spec.team, &spec.stages, spec.instructions.as_deref())
     }
 
+    fn switches_live(&self) -> bool {
+        true
+    }
+
     fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError> {
         if !spec.cwd.is_dir() {
             return Err(SpawnError::BadCwd(spec.cwd.clone()));

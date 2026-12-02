@@ -3,17 +3,18 @@
 
 import { ArrowDown, ArrowLeft, ArrowUp, CircleCheck, ExternalLink, Folder, FolderOpen, Play, Plus, ScrollText, SendHorizontal, Square, Trash2, UserMinus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ago, count, duration, shortModel } from '../format';
+import { ago, count, duration } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
 import { projectOf } from '../projects';
 import { useStore } from '../store';
 import { addStage, editStage, inOrder, kindOf, leanLine, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, removeStage, renameInStages, stageOf, teamProblem, times } from '../team';
-import { COLUMNS, type ApprovalView, type Card, type CardDraft, type NodeView, type Role, type RunView } from '../types';
+import { COLUMNS, type ApprovalView, type Card, type CardDraft, type NodeView, type Role, type RunView, type TeamDesign } from '../types';
 import { openExternal } from '../api';
 import { ProviderProblem } from './Accounts';
 import { AgentTree, type TreeItem, type TreeLane } from './AgentTree';
 import { SpeechArea, useAfterSpeech } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
+import { ModelSwitch, modelOf } from './ModelSwitch';
 import { SessionToldDialog } from './SystemPrompt';
 import { Prose } from './Prose';
 import { Terminal } from './Terminal';
@@ -33,7 +34,7 @@ export function Feature({ card }: { card: Card }) {
   const ask = useStore((s) => s.ask);
   const toast = useStore((s) => s.toast);
   const moveCard = useStore((s) => s.moveCard);
-  const { draft, change, flush } = useDraft(card);
+  const { draft, change, flush, adopt } = useDraft(card);
   const [tab, setTab] = useState<Tab>(run ? 'activity' : 'design');
   /** Which part of the team is being edited: the architect or a worker by position. */
   const [designing, setDesigning] = useState<Part>('architect');
@@ -203,7 +204,16 @@ export function Feature({ card }: { card: Card }) {
       </div>
 
       {tab === 'activity' && run ? (
-        <Activity card={card} run={run} />
+        <Activity
+          card={card}
+          run={run}
+          onSwitch={(change) => {
+            // What was being changed in the brief and team is saved first, then joined by
+            // this, so that neither undoes the other.
+            flush();
+            adopt((draft) => ({ team: change(draft.team) }));
+          }}
+        />
       ) : (
         <Design card={card} draft={draft} change={change} selected={designing} select={setDesigning} />
       )}
@@ -267,13 +277,18 @@ function useDraft(card: Card) {
   // Leaving the page must not lose the last edit.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => flush, []);
-  return { draft, change, flush };
+  /** Take in a change that was saved some other way, so that the next edit does not undo it. */
+  const adopt = (patch: (draft: CardDraft) => Partial<CardDraft>) => {
+    latest.current = { ...latest.current, ...patch(latest.current) };
+    setDraft(latest.current);
+  };
+  return { draft, change, flush, adopt };
 }
 
 // ---------------------------------------------------------------------------------------------
 // Agents at work
 
-function Activity({ card, run }: { card: Card; run: RunView }) {
+function Activity({ card, run, onSwitch }: { card: Card; run: RunView; onSwitch(change: (team: TeamDesign) => TeamDesign): void }) {
   const selected = useStore((s) => s.selectedNode[card.id] ?? 0);
   const selectNode = useStore((s) => s.selectNode);
   const entries = useStore((s) => s.transcripts[card.id]?.[selected]);
@@ -285,7 +300,7 @@ function Activity({ card, run }: { card: Card; run: RunView }) {
     children: n.children.map(String),
     title: n.title,
     role: n.role,
-    model: n.model,
+    model: modelOf(card.team, n),
     state: n.state,
     status: nodeStatus(n, n.id === 0 && busyAgents(run) > 0),
     awaiting: n.awaiting_approval,
@@ -330,7 +345,12 @@ function Activity({ card, run }: { card: Card; run: RunView }) {
           <NodeMark state={node.state} awaiting={node.awaiting_approval} />
           <span className="terminal-title">{node.title}</span>
           {node.role && node.role !== node.title && <Chip>{node.role}</Chip>}
-          {node.model && <Chip>{shortModel(node.model)}</Chip>}
+          <ModelSwitch card={card} run={run} node={node} onSwitch={onSwitch} />
+          {run.switching && (
+            <Chip tone="waiting" title="The agents are started again, with the conversation kept, as soon as none of them is in the middle of anything.">
+              New model once idle
+            </Chip>
+          )}
           <span className="terminal-meta">
             {node.tokens !== null && <span>{count(node.tokens)} tokens</span>}
             {node.tool_uses !== null && <span>{node.tool_uses} tool calls</span>}

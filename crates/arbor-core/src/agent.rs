@@ -148,6 +148,12 @@ pub enum AgentCommand {
     Interrupt,
     /// Answer an `AgentEvent::PermissionRequest`.
     Permission { id: String, allow: bool },
+    /// Run on another model, at another effort, from here on. `None` is the CLI's own choice.
+    /// Only for agents of a provider that says it [`Provider::switches_live`].
+    SetModel {
+        model: Option<String>,
+        effort: Option<String>,
+    },
     /// Stop the agent process.
     Shutdown,
 }
@@ -211,6 +217,10 @@ impl AgentController {
             id: id.into(),
             allow,
         });
+    }
+
+    pub fn set_model(&self, model: Option<String>, effort: Option<String>) {
+        self.send(AgentCommand::SetModel { model, effort });
     }
 
     pub fn shutdown(&self) {
@@ -283,6 +293,18 @@ pub trait Provider: Send + Sync {
     /// Start an agent. Must be called from within a Tokio runtime.
     fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError>;
 
+    /// Whether a running agent takes [`AgentCommand::SetModel`]: its model and effort can be
+    /// changed in the middle of its work. Otherwise a change needs the agent started again.
+    fn switches_live(&self) -> bool {
+        false
+    }
+
+    /// How the model and effort of a worker reach it, which decides what changing them takes
+    /// while its team is at work.
+    fn worker_models(&self) -> WorkerModels {
+        WorkerModels::Fixed
+    }
+
     /// What an agent started with `spec` is told from its start, on top of the CLI's own system
     /// prompt: the words exactly as [`Provider::spawn`] hands them over, for showing the person.
     /// `None` when nothing is added.
@@ -304,6 +326,17 @@ pub trait Provider: Send + Sync {
     fn sign_in(&self) -> Option<SignInCommand> {
         None
     }
+}
+
+/// How a CLI's workers come by their model and effort.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerModels {
+    /// The CLI is given them when the architect starts, and holds them from then on.
+    Fixed,
+    /// The architect is told them, and passes them on each time it starts a worker.
+    Told,
+    /// Workers run on whatever the architect runs on.
+    Architects,
 }
 
 /// How to run a CLI's sign-in. Credentials stay the CLI's business: this only starts it.

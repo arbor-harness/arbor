@@ -22,7 +22,7 @@ use tokio::time::timeout;
 
 use crate::agent::{
     AgentCommand, AgentHandle, AgentSpec, ModelChoice, Provider, ProviderInfo, ProviderStatus,
-    Role, SignInCommand, SpawnError, Stage,
+    Role, SignInCommand, SpawnError, Stage, WorkerModels,
 };
 use crate::event::{AgentEvent, NoticeLevel};
 use crate::process::{Io, pump, remember, terminate, write_line};
@@ -263,6 +263,10 @@ impl Provider for Codex {
 
     fn brief(&self, spec: &AgentSpec) -> Option<String> {
         architect_brief(&spec.team, &spec.stages, spec.instructions.as_deref())
+    }
+
+    fn worker_models(&self) -> WorkerModels {
+        WorkerModels::Told
     }
 
     fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError> {

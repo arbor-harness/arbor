@@ -42,6 +42,9 @@ pub(crate) struct Decoder {
     subagents: HashMap<String, Subagent>,
     /// Claude Code's task id for a sub-agent -> the tool call that started it.
     task_owners: HashMap<String, String>,
+    /// Changes of model or effort the CLI was asked for and has not answered: request id ->
+    /// what was asked, in words.
+    switching: HashMap<String, &'static str>,
     next_id: u64,
 }
 
@@ -80,6 +83,7 @@ impl Decoder {
             "user" => self.user(&v, out),
             "result" => self.result(&v, out),
             "control_request" => self.control_request(&v, out),
+            "control_response" => self.control_response(&v["response"], out),
             "control_cancel_request" => {
                 if let Some(id) = v["request_id"].as_str()
                     && self.pending.remove(id).is_some()
@@ -125,7 +129,53 @@ impl Decoder {
                 };
                 out.replies.push(control_success(&id, decision));
             }
+            AgentCommand::SetModel { model, effort } => {
+                // "default" is how the CLI's own list names leaving the choice to it.
+                let model = model.filter(|model| model != "default");
+                for (what, request) in [
+                    ("model", json!({ "subtype": "set_model", "model": model })),
+                    (
+                        "effort",
+                        json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": effort } }),
+                    ),
+                ] {
+                    self.next_id += 1;
+                    let id = format!("arbor-{}", self.next_id);
+                    out.replies.push(json!({
+                        "type": "control_request",
+                        "request_id": id,
+                        "request": request,
+                    }));
+                    self.switching.insert(id, what);
+                }
+            }
             AgentCommand::Shutdown => {}
+        }
+    }
+
+    /// The CLI's answer to something it was asked. Only a change of model or effort is waited
+    /// on: one that took is shown at once, and one that did not is said.
+    fn control_response(&mut self, response: &Value, out: &mut Output) {
+        let Some(what) = self.switching.remove(str_of(&response["request_id"])) else {
+            return;
+        };
+        if response["subtype"] == "error" {
+            out.events.push(notice(
+                NoticeLevel::Error,
+                &format!(
+                    "The {what} was not changed: {}.",
+                    str_of(&response["error"]).trim_end_matches('.')
+                ),
+            ));
+            return;
+        }
+        // The model it now runs on. It says so again at its next turn; this is sooner.
+        if let Some(model) = owned(&response["response"]["model"])
+            && let Some(info) = &mut self.announced
+            && info.model.as_deref() != Some(model.as_str())
+        {
+            info.model = Some(model);
+            out.events.push(AgentEvent::SessionStarted(info.clone()));
         }
     }
 
@@ -1066,6 +1116,75 @@ mod tests {
         })]);
         assert_eq!(out.replies[0]["response"]["subtype"], "error");
         assert_eq!(out.replies[0]["response"]["request_id"], "req-9");
+    }
+
+    #[test]
+    fn a_change_of_model_and_effort_is_asked_of_the_running_cli() {
+        let (mut decoder, mut out) = decode(&[json!({
+            "type": "system", "subtype": "init", "session_id": "s1", "model": "claude-small-1",
+        })]);
+        out.events.clear();
+        decoder.command(
+            AgentCommand::SetModel {
+                model: Some("big".into()),
+                effort: None,
+            },
+            &mut out,
+        );
+        let asked: Vec<&Value> = out.replies.iter().map(|reply| &reply["request"]).collect();
+        assert_eq!(
+            asked,
+            [
+                &json!({ "subtype": "set_model", "model": "big" }),
+                &json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": null } }),
+            ]
+        );
+        // Nothing is under way because of it.
+        assert!(out.events.is_empty());
+
+        // What it answers with is the model it now runs on, shown without waiting for a turn.
+        let id = out.replies[0]["request_id"].clone();
+        decoder.line(
+            &json!({
+                "type": "control_response",
+                "response": { "subtype": "success", "request_id": id, "response": { "model": "claude-big-1" } },
+            })
+            .to_string(),
+            &mut out,
+        );
+        assert!(matches!(
+            &out.events[..],
+            [AgentEvent::SessionStarted(info)] if info.model.as_deref() == Some("claude-big-1")
+        ));
+    }
+
+    #[test]
+    fn a_model_the_cli_will_not_change_to_is_said() {
+        let mut decoder = Decoder::default();
+        let mut out = Output::default();
+        decoder.command(
+            AgentCommand::SetModel {
+                // The CLI's own name for leaving the choice to it.
+                model: Some("default".into()),
+                effort: Some("high".into()),
+            },
+            &mut out,
+        );
+        assert_eq!(out.replies[0]["request"]["model"], Value::Null);
+        assert_eq!(out.replies[1]["request"]["settings"]["effortLevel"], "high");
+        let id = out.replies[0]["request_id"].clone();
+        decoder.line(
+            &json!({
+                "type": "control_response",
+                "response": { "subtype": "error", "request_id": id, "error": "Model 'x' not found" },
+            })
+            .to_string(),
+            &mut out,
+        );
+        assert_eq!(
+            out.events,
+            [notice(NoticeLevel::Error, "The model was not changed: Model 'x' not found.")]
+        );
     }
 
     #[test]

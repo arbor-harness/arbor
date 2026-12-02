@@ -183,6 +183,8 @@ export interface RunView {
   plan: PlanView | null;
   /** Stopped in the middle of work without being asked to: Arbor was closed, or died. */
   interrupted: boolean;
+  /** A change of model or effort is waiting for the agents to have nothing under way. */
+  switching: boolean;
   /**
    * What the architect was told from its start, word for word, on top of its CLI's own system
    * prompt. Null when nothing was added, or for a session started before this was kept.
@@ -327,7 +329,12 @@ export type Command =
   | { type: 'suggest_team'; request: number; description: string; cwd: string; provider: string; model: string | null; effort: string | null }
   | { type: 'cancel_suggestion'; request: number }
   /** What every session is told from its start, from now on. Null puts Arbor's own words back. */
-  | { type: 'set_session_prompt'; text: string | null };
+  | { type: 'set_session_prompt'; text: string | null }
+  /**
+   * What one of a feature's agents runs on from here on: its architect, or the worker of that
+   * name. Null leaves the choice to the CLI, or for a worker to the architect.
+   */
+  | { type: 'set_agent_model'; id: number; worker: string | null; model: string | null; effort: string | null };
 
 /** A speech model dictation can use. */
 export interface VoiceModel {

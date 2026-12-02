@@ -306,6 +306,9 @@ impl Decoder {
                 out.replies
                     .push(json!({ "id": asked.id, "result": result }));
             }
+            // Not something this CLI can do to an agent that is running: the agent is
+            // started again instead.
+            AgentCommand::SetModel { .. } => {}
             AgentCommand::Shutdown => {}
         }
     }

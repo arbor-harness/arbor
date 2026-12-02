@@ -268,6 +268,9 @@ impl Decoder {
                     "result": { "outcome": outcome },
                 }));
             }
+            // Not something this CLI can do to an agent that is running: the agent is
+            // started again instead.
+            AgentCommand::SetModel { .. } => {}
             AgentCommand::Shutdown => {}
         }
     }

@@ -491,6 +491,16 @@ impl Run {
         true
     }
 
+    /// Have the root agent run on another model, at another effort, from here on. Only for an
+    /// agent whose provider can change them while it runs. Returns whether there was an agent.
+    pub fn set_model(&mut self, model: Option<String>, effort: Option<String>) -> bool {
+        let Some(control) = &self.control else {
+            return false;
+        };
+        control.set_model(model, effort);
+        true
+    }
+
     /// The provider's id for this conversation, once the agent has reported it.
     pub fn session_id(&self) -> Option<&str> {
         self.info.as_ref().map(|info| info.session_id.as_str())

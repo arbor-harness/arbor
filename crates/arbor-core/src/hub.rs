@@ -20,6 +20,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::agent::{
     AgentSpec, PermissionMode, Provider, ProviderInfo, ProviderStatus, SignIn, ToolServer,
+    WorkerModels,
 };
 use crate::board::{Account, Board, Card, CardDraft, Column, ProgressNote, TeamDesign};
 use crate::shipped::{self, Shipped};
@@ -47,6 +48,10 @@ const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(6);
 const ASK_DEADLINE: Duration = Duration::from_secs(150);
 /// Questions between sessions being answered at once. Each one reads a whole conversation.
 const MAX_ASKS: usize = 4;
+/// How long agents must have had nothing under way before they are started again for a change
+/// of model or effort. A message that was waiting for the turn to end begins the next turn
+/// within this, and is not lost to the restart.
+const SETTLED: Duration = Duration::from_millis(1500);
 /// How long an architect gets to propose a team. It may look around the folder first.
 const SUGGEST_DEADLINE: Duration = Duration::from_secs(240);
 /// Teams being proposed at once.
@@ -158,6 +163,20 @@ pub enum Command {
     /// Stop waiting for a team that was asked for. Nothing more is heard of that request.
     CancelSuggestion {
         request: u64,
+    },
+    /// Change the model and effort one of a card's agents runs on: its architect, or the
+    /// `worker` of that name. `None` for either leaves that choice to the CLI, or for a worker
+    /// to the architect. Agents at work use it from here on: at once where their CLI can
+    /// change it under them, and otherwise by being started again, with their conversation
+    /// kept, as soon as none of them is in the middle of anything.
+    SetAgentModel {
+        id: u64,
+        #[serde(default)]
+        worker: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
     },
     /// Change what every session's architect is told from its start, for the sessions started
     /// or continued from now on. `None` puts back what the application itself wrote.
@@ -282,6 +301,9 @@ pub struct RunView {
     /// system prompt. `None` when nothing was added, or for a session started before this
     /// was kept.
     pub prompt: Option<String>,
+    /// A change of model or effort is waiting for the agents to have nothing under way, when
+    /// they are started again with it.
+    pub switching: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -461,15 +483,7 @@ impl Hub {
                     generation += 1;
                     runs.insert(
                         card,
-                        Tracked {
-                            run,
-                            provider: saved.team.provider.clone(),
-                            generation,
-                            working_since_ms: None,
-                            dirty: true,
-                            sent: None,
-                            sent_revisions: Vec::new(),
-                        },
+                        Tracked::new(run, saved.team.provider.clone(), generation),
                     );
                 }
             }
@@ -711,6 +725,55 @@ struct Tracked {
     sent: Option<RunView>,
     /// Per node, the newest transcript revision already sent.
     sent_revisions: Vec<u64>,
+    /// Whether these agents are to be started again for a change of model or effort.
+    switch: Switch,
+    /// Since when they have had nothing under way with that still to do.
+    quiet_since: Option<Instant>,
+    /// What the person said while they were being started again, for when they are back.
+    held: Vec<String>,
+}
+
+impl Tracked {
+    fn new(run: Run, provider: String, generation: u64) -> Self {
+        Self {
+            run,
+            provider,
+            generation,
+            working_since_ms: None,
+            dirty: true,
+            sent: None,
+            sent_revisions: Vec::new(),
+            switch: Switch::No,
+            quiet_since: None,
+            held: Vec::new(),
+        }
+    }
+
+    /// Nobody is in the middle of anything: not the architect, and not a worker it left
+    /// running, which stopping the session would take down with it.
+    fn quiet(&self) -> bool {
+        self.run.is_live()
+            && self.run.status == RunStatus::Idle
+            && self.run.approvals.is_empty()
+            && self
+                .run
+                .tree
+                .nodes()
+                .iter()
+                .all(|node| node.state != NodeState::Working)
+    }
+}
+
+/// Where starting a session again for a change of model or effort has got to. Most of what an
+/// agent runs on is fixed when its process starts, so the change needs a new process, but not
+/// in the middle of work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Switch {
+    No,
+    /// The change is saved; the agents are waited on to have nothing under way.
+    Pending,
+    /// The process has been asked to stop. Once it has, the session is started again.
+    Stopping,
 }
 
 struct State {
@@ -812,7 +875,10 @@ impl State {
                     None => return,
                 },
                 Some(call) = tool_calls.recv() => self.tool_call(call),
-                _ = ticks.tick() => self.flush(),
+                _ = ticks.tick() => {
+                    self.switch_settled();
+                    self.flush();
+                }
                 _ = schedule_checks.tick() => self.run_due_schedules(),
             }
         }
@@ -887,6 +953,19 @@ impl State {
                 }
                 let sent = self.runs.get_mut(&id).is_some_and(|tracked| {
                     tracked.dirty = true;
+                    // It has something to do again before it is started again.
+                    tracked.quiet_since = None;
+                    if tracked.switch == Switch::Stopping {
+                        // The process is on its way out and may never read this: the one that
+                        // takes its place is given it first thing.
+                        tracked.held.push(text.to_owned());
+                        tracked.run.notice(
+                            NoticeLevel::Info,
+                            "Your message is being held while the agents start again, and is \
+                             sent as soon as they are back.",
+                        );
+                        return true;
+                    }
                     tracked.run.send(text)
                 });
                 if !sent {
@@ -975,6 +1054,12 @@ impl State {
             }
             Command::AddAccount { kind } => self.add_account(&kind),
             Command::RemoveAccount { provider } => self.remove_account(&provider),
+            Command::SetAgentModel {
+                id,
+                worker,
+                model,
+                effort,
+            } => self.set_agent_model(id, worker.as_deref(), model, effort),
             Command::SetSessionPrompt { text } => {
                 // The application's own words, given back, are no change of the person's.
                 let text = text
@@ -1268,6 +1353,8 @@ impl State {
             // Stopped earlier, in this sitting or before the application was last closed: its
             // terminals pick up where they left off.
             (true, Some(mut previous)) if run.is_live() => {
+                let switched = previous.switch == Switch::Stopping;
+                let held = std::mem::take(&mut previous.held);
                 // What it has not been given yet belongs before what comes now.
                 self.keep(id, &mut previous.run);
                 // If it was cut off in the middle of work, it is told what was under way,
@@ -1285,7 +1372,16 @@ impl State {
                              off, so that it picks the work up from there.",
                         );
                     }
+                    None if switched => run.notice(
+                        NoticeLevel::Info,
+                        "The agents are back, on what you chose. The conversation carries on \
+                         from where it was.",
+                    ),
                     None => run.notice(NoticeLevel::Info, "Continuing this conversation."),
+                }
+                // What the person said while the agents were away.
+                for text in held {
+                    run.send(&text);
                 }
             }
             (resumed, previous) => {
@@ -1334,15 +1430,7 @@ impl State {
         }
         self.runs.insert(
             id,
-            Tracked {
-                run,
-                provider: card.team.provider.clone(),
-                generation,
-                working_since_ms: None,
-                dirty: true,
-                sent: None,
-                sent_revisions: Vec::new(),
-            },
+            Tracked::new(run, card.team.provider.clone(), generation),
         );
         if !resume {
             self.back_in_progress(id);
@@ -1352,7 +1440,10 @@ impl State {
 
     fn stop_card(&mut self, id: u64) {
         if let Some(tracked) = self.runs.get_mut(&id) {
-            // The person's own doing, so nothing is picked up again unasked.
+            // The person's own doing, so nothing is picked up again unasked: not the work, and
+            // not the agents for a change of model, which is saved for when they continue.
+            tracked.switch = Switch::No;
+            tracked.quiet_since = None;
             tracked.run.stop();
         }
         self.keep_card(id);
@@ -1463,6 +1554,13 @@ impl State {
                 ),
             };
         }
+        // Stopped to be started again on another model: that is done as soon as it has gone.
+        let restart = exited && tracked.switch == Switch::Stopping;
+        if exited && !restart {
+            // It ended some other way first. What was chosen is saved for when it continues.
+            tracked.switch = Switch::No;
+            tracked.quiet_since = None;
+        }
         if exited {
             self.forget_callers(card, generation);
             if let Some(history) = &mut self.history {
@@ -1471,6 +1569,27 @@ impl State {
         }
         // Written down as it happens: whatever comes next, this much is not lost.
         self.keep_card(card);
+        if restart && let Err(why) = self.launch(card, true) {
+            if let Some(tracked) = self.runs.get_mut(&card) {
+                tracked.switch = Switch::No;
+                tracked.dirty = true;
+                tracked.run.notice(
+                    NoticeLevel::Error,
+                    &format!(
+                        "The agents were stopped to start again on what you chose, and could \
+                         not be started: {why} Continue this feature to try again."
+                    ),
+                );
+                for text in std::mem::take(&mut tracked.held) {
+                    tracked.run.notice(
+                        NoticeLevel::Warn,
+                        &format!("This message was not delivered: {text}"),
+                    );
+                }
+            }
+            self.keep_card(card);
+            self.notify(NoticeLevel::Error, &why);
+        }
         if signed_out {
             // The CLI's sign-in ran out since it was last asked. Looking again is what turns
             // "ready" into an offer to sign in.
@@ -1490,6 +1609,180 @@ impl State {
         };
         self.board.move_card(card, to, None);
         self.board_dirty = true;
+    }
+
+    /// Change what the architect of `id`, or its `worker` of that name, runs on. It is saved
+    /// with the feature whatever happens next; agents at work are moved over to it.
+    fn set_agent_model(
+        &mut self,
+        id: u64,
+        worker: Option<&str>,
+        model: Option<String>,
+        effort: Option<String>,
+    ) {
+        let chosen = |text: Option<String>| {
+            text.map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty())
+        };
+        let (model, effort) = (chosen(model), chosen(effort));
+        let Some(card) = self.board.card_mut(id) else {
+            return;
+        };
+        let (was_model, was_effort) = match worker {
+            None => (&mut card.team.architect_model, &mut card.team.architect_effort),
+            Some(name) => match card.team.workers.iter_mut().find(|role| role.name == name) {
+                Some(role) => (&mut role.model, &mut role.effort),
+                None => {
+                    let why = format!("\"{}\" has no worker called {name}.", card.title);
+                    return self.notify(NoticeLevel::Error, &why);
+                }
+            },
+        };
+        if (&*was_model, &*was_effort) == (&model, &effort) {
+            return;
+        }
+        *was_model = model.clone();
+        *was_effort = effort.clone();
+        let saved_on = card.team.provider.clone();
+        self.board_dirty = true;
+
+        // With no agents at work, it is what they start on next time.
+        let Some(tracked) = self.runs.get(&id).filter(|tracked| tracked.run.is_live()) else {
+            return;
+        };
+        // A feature since pointed at another CLI has agents these names mean nothing to.
+        let provider = (tracked.provider == saved_on)
+            .then(|| self.provider(&saved_on))
+            .flatten();
+        let resumable = self.board.card(id).is_some_and(|card| card.session.is_some());
+        let Some(tracked) = self.runs.get_mut(&id) else {
+            return;
+        };
+        tracked.dirty = true;
+        let Some(provider) = provider else {
+            return tracked.run.notice(
+                NoticeLevel::Info,
+                "Saved. These agents run on another provider than the feature is now set to, so \
+                 it is used the next time the feature is started.",
+            );
+        };
+        let who = match worker {
+            None => "The architect".to_owned(),
+            Some(name) => format!("The worker \"{name}\""),
+        };
+        let fallback = if worker.is_some() {
+            "the architect's model"
+        } else {
+            "the provider's usual model"
+        };
+        let on = format!(
+            "{}{}",
+            model.as_deref().unwrap_or(fallback),
+            effort
+                .as_deref()
+                .map(|effort| format!(", {effort} effort"))
+                .unwrap_or_default()
+        );
+        let how = match worker {
+            None if provider.switches_live() => How::Live,
+            None => How::Restart,
+            Some(_) => match provider.worker_models() {
+                WorkerModels::Fixed => How::Restart,
+                WorkerModels::Told => How::Tell,
+                WorkerModels::Architects => How::Never,
+            },
+        };
+        match how {
+            How::Live => {
+                tracked.run.set_model(model, effort);
+                tracked
+                    .run
+                    .notice(NoticeLevel::Info, &format!("{who} runs on {on} from here on."));
+            }
+            How::Tell => {
+                let name = worker.unwrap_or_default();
+                let told = format!(
+                    "[Sent automatically by Arbor, not typed by the person.] The person changed \
+                     what your worker `{name}` runs on. From now on, each time you start it, give \
+                     it {} and {}, in place of what you were told for it before. Nothing else \
+                     has changed: carry on with what you were doing.",
+                    match &model {
+                        Some(model) => format!("the model `{model}`"),
+                        None => "no model of its own, so that it runs on yours".to_owned(),
+                    },
+                    match &effort {
+                        Some(effort) => format!("the effort `{effort}`"),
+                        None => "no effort of its own".to_owned(),
+                    },
+                );
+                tracked.run.remind(
+                    &told,
+                    &format!(
+                        "{who} runs on {on} from the next task it is given. Arbor told the \
+                         architect, which is what starts it."
+                    ),
+                );
+            }
+            How::Never => tracked.run.notice(
+                NoticeLevel::Warn,
+                &format!(
+                    "Saved, but {} gives its workers the architect's model whatever is chosen \
+                     for them. Change the architect's model to change theirs.",
+                    provider.label()
+                ),
+            ),
+            How::Restart if !resumable => tracked.run.notice(
+                NoticeLevel::Warn,
+                &format!(
+                    "Saved: {who} is set to {on}. This conversation cannot be picked up again \
+                     yet, so the agents were left running as they are; it is used the next time \
+                     they are started."
+                ),
+            ),
+            How::Restart => {
+                let quiet = tracked.quiet();
+                tracked.run.notice(
+                    NoticeLevel::Info,
+                    &format!(
+                        "{who} is set to {on}. {} The conversation is kept.",
+                        if quiet {
+                            "The agents are being started again to use it."
+                        } else {
+                            "The agents are started again to use it as soon as none of them is \
+                             in the middle of anything; stop the turn to have that sooner."
+                        }
+                    ),
+                );
+                if tracked.switch == Switch::No {
+                    tracked.switch = Switch::Pending;
+                    tracked.quiet_since = None;
+                }
+            }
+        }
+        self.keep_card(id);
+    }
+
+    /// Between events: agents that are to be started again for a change of model, and have
+    /// had nothing under way for long enough, are stopped. They are started again when the
+    /// news that they have gone arrives.
+    fn switch_settled(&mut self) {
+        for tracked in self.runs.values_mut() {
+            if tracked.switch != Switch::Pending {
+                continue;
+            }
+            if !tracked.quiet() {
+                tracked.quiet_since = None;
+                continue;
+            }
+            let since = *tracked.quiet_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= SETTLED {
+                tracked.switch = Switch::Stopping;
+                tracked.quiet_since = None;
+                tracked.dirty = true;
+                // Not the person's wish to stop, and with nothing under way nothing is cut off.
+                tracked.run.shutdown();
+            }
+        }
     }
 
     fn notify(&mut self, level: NoticeLevel, text: &str) {
@@ -2323,6 +2616,18 @@ async fn answer_once(
 /// Whether the agents have finished what they were asked and are waiting for the person: the
 /// architect ended its turn normally, and no worker is still going or blocked on an approval.
 /// A worker started in the background can outlast the architect's turn.
+/// How a change of what an agent runs on reaches a session that is already at work.
+enum How {
+    /// Its CLI changes it under the running agent.
+    Live,
+    /// The session is started again with it, the conversation kept.
+    Restart,
+    /// The architect is told, and uses it for the workers it starts from then on.
+    Tell,
+    /// It cannot: this CLI's workers have no model of their own.
+    Never,
+}
+
 fn handed_over(run: &Run) -> bool {
     run.status == RunStatus::Idle
         && run.approvals.is_empty()
@@ -2388,13 +2693,14 @@ fn run_view(tracked: &Tracked) -> RunView {
         plan: run.plan.view(),
         interrupted: !run.is_live() && run.cut.is_some(),
         prompt: run.prompt.clone(),
+        switching: tracked.switch != Switch::No,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{AgentCommand, AgentHandle, AgentSpec, PermissionMode, SpawnError};
+    use crate::agent::{AgentCommand, AgentHandle, AgentSpec, PermissionMode, Role, SpawnError};
     use crate::board::TeamDesign;
     use crate::event::{Auth, PermissionRequest, TextKind};
     use crate::tools::tests::post;
@@ -2416,6 +2722,8 @@ mod tests {
 
     /// Long enough that the hub reports the agent as working before it reports the answer.
     const THINKING: Duration = Duration::from_millis(100);
+    /// How long it takes to exit once told to, as a process does.
+    const LEAVING: Duration = Duration::from_millis(200);
 
     impl Provider for FakeProvider {
         fn name(&self) -> &'static str {
@@ -2458,6 +2766,19 @@ mod tests {
             })
         }
 
+        // As the real ones differ: the first changes an architect's model under it and fixes
+        // its workers' when it starts, the second is told its workers' and does neither.
+        fn switches_live(&self) -> bool {
+            self.kind() == "claude"
+        }
+
+        fn worker_models(&self) -> WorkerModels {
+            match self.kind() {
+                "claude" => WorkerModels::Fixed,
+                _ => WorkerModels::Told,
+            }
+        }
+
         fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError> {
             let (commands, mut inbox) = mpsc::unbounded_channel();
             let (outbox, events) = mpsc::unbounded_channel();
@@ -2477,14 +2798,17 @@ mod tests {
                 let say = |event| {
                     let _ = outbox.send(event);
                 };
-                say(AgentEvent::SessionStarted(SessionInfo {
-                    session_id: conversation,
-                    model: None,
-                    cwd: None,
-                    permission_mode: None,
-                    auth: Auth::Login,
-                    provider_version: None,
-                }));
+                let started = |model| {
+                    say(AgentEvent::SessionStarted(SessionInfo {
+                        session_id: conversation.clone(),
+                        model,
+                        cwd: None,
+                        permission_mode: None,
+                        auth: Auth::Login,
+                        provider_version: None,
+                    }));
+                };
+                started(None);
                 let finish = || {
                     say(AgentEvent::TurnFinished(TurnSummary {
                         outcome: TurnOutcome::Completed,
@@ -2653,9 +2977,12 @@ mod tests {
                             finish();
                         }
                         AgentCommand::Interrupt => {}
+                        // It says what it now runs on, as it did when it started.
+                        AgentCommand::SetModel { model, .. } => started(model),
                         AgentCommand::Shutdown => break,
                     }
                 }
+                tokio::time::sleep(LEAVING).await;
                 say(AgentEvent::Exited { code: Some(0) });
             });
             Ok(AgentHandle {
@@ -3394,6 +3721,207 @@ mod tests {
         let mut draft = draft(title);
         draft.team.provider = provider.into();
         draft
+    }
+
+    /// A feature on `provider` with one worker, a builder on a small model.
+    fn with_builder(provider: &str, title: &str) -> CardDraft {
+        let mut draft = on(provider, title);
+        draft.team.workers = vec![Role {
+            name: "builder".into(),
+            description: "Builds.".into(),
+            instructions: "You build.".into(),
+            model: Some("small".into()),
+            effort: None,
+        }];
+        draft
+    }
+
+    fn noticed(said: &[Entry], part: &str) -> bool {
+        said.iter()
+            .any(|entry| matches!(entry, Entry::Notice { text, .. } if text.contains(part)))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_architect_whose_cli_can_is_moved_to_another_model_as_it_runs() {
+        let mut f = fixture();
+        let card = f.finished("Add search").await;
+        f.hub.command(Command::SetAgentModel {
+            id: card.id,
+            worker: None,
+            model: Some(" big ".into()),
+            effort: Some("high".into()),
+        });
+        // The agent itself says what it now runs on, and the feature keeps the choice.
+        let run = f
+            .run_where(|run| run.info.as_ref().is_some_and(|info| info.model.is_some()))
+            .await;
+        assert_eq!(run.info.unwrap().model.as_deref(), Some("big"));
+        assert!(run.live && !run.switching);
+        let saved = f.hub.snapshot().await.unwrap().cards[0].team.clone();
+        assert_eq!(saved.architect_model.as_deref(), Some("big"));
+        assert_eq!(saved.architect_effort.as_deref(), Some("high"));
+        // Nothing was started again for it.
+        assert_eq!(f.spawned.lock().unwrap().len(), 1);
+        assert!(noticed(
+            &f.root_entries(card.id).await,
+            "The architect runs on big, high effort from here on."
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_given_another_model_gets_it_once_its_team_has_nothing_under_way() {
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: with_builder("claude", "Add search"),
+            start: true,
+        });
+        let card = f.card_in(Column::Review).await;
+
+        // Asked for in the middle of a turn, it waits for the turn to end.
+        f.hub.command(Command::SendMessage {
+            id: card.id,
+            text: "Also add filters".into(),
+        });
+        f.run_where(|run| run.status == RunStatus::Working).await;
+        f.hub.command(Command::SetAgentModel {
+            id: card.id,
+            worker: Some("builder".into()),
+            model: Some("big".into()),
+            effort: Some("high".into()),
+        });
+        let run = f.run_where(|run| run.switching).await;
+        assert_eq!(run.status, RunStatus::Working);
+        assert_eq!(f.spawned.lock().unwrap().len(), 1);
+
+        // Then the agents are started again with it, in the conversation they had. Said while
+        // they are on their way out, a message is theirs when they are back.
+        f.run_where(|run| run.status == RunStatus::Idle).await;
+        tokio::time::sleep(SETTLED + LEAVING / 2).await;
+        f.hub.command(Command::SendMessage {
+            id: card.id,
+            text: "And sorting".into(),
+        });
+        f.run_where(|run| !run.switching && run.status == RunStatus::Working)
+            .await;
+        f.run_where(|run| run.status == RunStatus::Idle).await;
+        let spawned = f.spawned.lock().unwrap().clone();
+        assert_eq!(spawned.len(), 2);
+        assert_eq!(spawned[1].resume.as_deref(), Some("conversation-1"));
+        assert_eq!(spawned[1].team[0].model.as_deref(), Some("big"));
+        assert_eq!(spawned[1].team[0].effort.as_deref(), Some("high"));
+
+        // One terminal throughout: what was said before is still there, and what was said
+        // in between was answered.
+        let said = f.root_entries(card.id).await;
+        assert!(noticed(&said, "The worker \"builder\" is set to big, high effort."));
+        assert!(noticed(&said, "The agents are back, on what you chose."));
+        for sent in ["Also add filters", "And sorting"] {
+            assert!(
+                said.iter()
+                    .any(|entry| matches!(entry, Entry::User { text, .. } if text == sent)),
+                "{sent} is missing"
+            );
+        }
+        // It did not move: there is nothing new to look at.
+        assert_eq!(f.hub.snapshot().await.unwrap().cards[0].column, Column::Review);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_architect_whose_cli_cannot_change_under_it_is_started_again() {
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: on("codex", "Add search"),
+            start: true,
+        });
+        let card = f.card_in(Column::Review).await;
+        f.hub.command(Command::SetAgentModel {
+            id: card.id,
+            worker: None,
+            model: Some("gpt-big".into()),
+            effort: None,
+        });
+        f.run_where(|run| run.switching).await;
+        // Nobody sees them gone: the terminal they had goes straight on.
+        let run = f.run_where(|run| !run.switching).await;
+        assert!(run.live);
+        let spawned = f.on_codex.lock().unwrap().clone();
+        assert_eq!(spawned.len(), 2);
+        assert_eq!(spawned[1].model.as_deref(), Some("gpt-big"));
+        assert_eq!(spawned[1].resume.as_deref(), Some("conversation-1"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_the_agents_calls_off_starting_them_again() {
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: on("codex", "Add search"),
+            start: true,
+        });
+        let card = f.card_in(Column::Review).await;
+        f.hub.command(Command::SetAgentModel {
+            id: card.id,
+            worker: None,
+            model: Some("gpt-big".into()),
+            effort: None,
+        });
+        f.hub.command(Command::StopCard { id: card.id });
+        let run = f.run_where(|run| !run.live).await;
+        assert!(!run.switching);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(f.on_codex.lock().unwrap().len(), 1);
+
+        // Continued, they are on what was chosen.
+        f.hub.command(Command::ContinueCard { id: card.id });
+        f.run_where(|run| run.live).await;
+        assert_eq!(f.on_codex.lock().unwrap()[1].model.as_deref(), Some("gpt-big"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_architect_that_passes_models_on_is_told_of_a_workers_new_one() {
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: with_builder("codex", "Add search"),
+            start: true,
+        });
+        let card = f.card_in(Column::Review).await;
+        f.hub.command(Command::SetAgentModel {
+            id: card.id,
+            worker: Some("builder".into()),
+            model: Some("gpt-big".into()),
+            effort: None,
+        });
+        f.run_where(|run| run.status == RunStatus::Working).await;
+        f.run_where(|run| run.status == RunStatus::Idle).await;
+        // Telling it is all it takes: the same agents go on.
+        assert_eq!(f.on_codex.lock().unwrap().len(), 1);
+        assert!(noticed(
+            &f.root_entries(card.id).await,
+            "The worker \"builder\" runs on gpt-big from the next task it is given."
+        ));
+        let saved = f.hub.snapshot().await.unwrap().cards[0].team.clone();
+        assert_eq!(saved.workers[0].model.as_deref(), Some("gpt-big"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_model_chosen_while_nothing_runs_is_what_the_feature_starts_on() {
+        let mut f = fixture();
+        let id = f.create("Add search", false).await;
+        f.hub.command(Command::SetAgentModel {
+            id,
+            worker: None,
+            model: Some("big".into()),
+            effort: None,
+        });
+        f.hub.command(Command::SetAgentModel {
+            id,
+            worker: Some("nobody".into()),
+            model: Some("big".into()),
+            effort: None,
+        });
+        assert_eq!(f.notice().await, "\"Add search\" has no worker called nobody.");
+        f.hub.command(Command::StartCard { id });
+        f.card_in(Column::Review).await;
+        assert_eq!(f.spawned.lock().unwrap()[0].model.as_deref(), Some("big"));
     }
 
     #[tokio::test(start_paused = true)]

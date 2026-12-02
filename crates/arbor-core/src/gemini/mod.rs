@@ -24,7 +24,7 @@ use tokio::time::timeout;
 
 use crate::agent::{
     AgentCommand, AgentHandle, AgentSpec, ModelChoice, PermissionMode, Provider, ProviderInfo,
-    ProviderStatus, Role, SignInCommand, SpawnError, Stage,
+    ProviderStatus, Role, SignInCommand, SpawnError, Stage, WorkerModels,
 };
 use crate::event::{AgentEvent, NoticeLevel};
 use crate::process::{Io, pump, remember, terminate, write_line};
@@ -182,6 +182,10 @@ impl Provider for Gemini {
 
     fn brief(&self, spec: &AgentSpec) -> Option<String> {
         architect_brief(&spec.team, &spec.stages, spec.instructions.as_deref())
+    }
+
+    fn worker_models(&self) -> WorkerModels {
+        WorkerModels::Architects
     }
 
     fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError> {
