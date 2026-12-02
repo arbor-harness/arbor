@@ -1,7 +1,7 @@
 // One feature: its agents as a tree, and under it either the selected agent's terminal or the
 // feature's brief and team design.
 
-import { ArrowDown, ArrowLeft, ArrowUp, Folder, FolderOpen, Play, Plus, SendHorizontal, Square, Trash2, UserMinus } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, CircleCheck, Folder, FolderOpen, Play, Plus, SendHorizontal, Square, Trash2, UserMinus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ago, count, duration, shortModel } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
@@ -26,6 +26,7 @@ export function Feature({ card }: { card: Card }) {
   const open = useStore((s) => s.open);
   const ask = useStore((s) => s.ask);
   const toast = useStore((s) => s.toast);
+  const moveCard = useStore((s) => s.moveCard);
   const { draft, change, flush } = useDraft(card);
   const [tab, setTab] = useState<Tab>(run ? 'activity' : 'design');
   /** Which part of the team is being edited: the architect or a worker by position. */
@@ -56,6 +57,22 @@ export function Feature({ card }: { card: Card }) {
       danger: true,
       run: () => send({ type: 'delete_card', id: card.id }),
     });
+
+  // Done from here, without going back to the board. Moving a card to Done stops its agents,
+  // so ask first while they are running.
+  const markDone = () => {
+    const done = () => {
+      flush();
+      moveCard(card.id, 'done', null);
+    };
+    if (!run?.live) return done();
+    ask({
+      title: 'Mark as done?',
+      body: `"${card.title}" has agents running. Marking it done stops them.`,
+      action: 'Mark done',
+      run: done,
+    });
+  };
 
   const tone = runTone(run);
   const column = COLUMNS.find((c) => c.id === card.column)!;
@@ -103,6 +120,11 @@ export function Feature({ card }: { card: Card }) {
           ) : (
             <Button variant="primary" icon={<Play size={13} fill="currentColor" />} onClick={start}>
               Start
+            </Button>
+          )}
+          {card.column !== 'done' && (
+            <Button icon={<CircleCheck size={13} />} onClick={markDone} title="Move this feature to Done">
+              Mark done
             </Button>
           )}
           <button type="button" className="icon-btn" onClick={remove} aria-label="Delete this feature" title="Delete this feature">
