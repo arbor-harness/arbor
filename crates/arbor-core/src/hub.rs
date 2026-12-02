@@ -158,6 +158,12 @@ pub enum Command {
     CancelSuggestion {
         request: u64,
     },
+    /// Change what every session's architect is told from its start, for the sessions started
+    /// or continued from now on. `None` puts back what the application itself wrote.
+    SetSessionPrompt {
+        #[serde(default)]
+        text: Option<String>,
+    },
 }
 
 /// One change to what an interface shows. `seq` orders updates and lets an interface that
@@ -211,11 +217,40 @@ pub enum Change {
         reasoning: Option<String>,
         problem: Option<String>,
     },
+    /// What every session is told from its start was changed.
+    SessionPrompt {
+        prompt: SessionPrompt,
+    },
     /// Something to tell the person that belongs to no card.
     Notice {
         level: NoticeLevel,
         text: String,
     },
+}
+
+/// What every session's architect is told from its start, on top of its CLI's own system
+/// prompt and before what its own feature adds: its team, its stages, its extra instructions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionPrompt {
+    /// The words in force. Empty when the person chose to have nothing said.
+    pub text: String,
+    /// The words the application itself wrote, which `text` is unless the person changed it.
+    pub usual: String,
+    /// Whether the person changed it.
+    pub changed: bool,
+}
+
+impl SessionPrompt {
+    fn of(board: &Board) -> Self {
+        Self {
+            text: board
+                .session_prompt
+                .clone()
+                .unwrap_or_else(|| PROGRESS_BRIEF.to_owned()),
+            usual: PROGRESS_BRIEF.to_owned(),
+            changed: board.session_prompt.is_some(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -242,6 +277,10 @@ pub struct RunView {
     /// The agents were stopped in the middle of work without the person having asked: the
     /// application was closed, or died. Continuing picks the work up where it stopped.
     pub interrupted: bool,
+    /// What the architect was told from its start, word for word, on top of its CLI's own
+    /// system prompt. `None` when nothing was added, or for a session started before this
+    /// was kept.
+    pub prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -297,6 +336,8 @@ pub struct Snapshot {
     pub default_cwd: String,
     /// The CLIs that can run a feature's agents. The first is offered by default.
     pub providers: Vec<ProviderInfo>,
+    /// What every session is told from its start.
+    pub session_prompt: SessionPrompt,
     /// Problems found while starting up, such as a board file that could not be read.
     pub warnings: Vec<String>,
 }
@@ -904,6 +945,19 @@ impl State {
             }
             Command::AddAccount { kind } => self.add_account(&kind),
             Command::RemoveAccount { provider } => self.remove_account(&provider),
+            Command::SetSessionPrompt { text } => {
+                // The application's own words, given back, are no change of the person's.
+                let text = text
+                    .map(|text| text.trim().to_owned())
+                    .filter(|text| text != PROGRESS_BRIEF);
+                if self.board.session_prompt != text {
+                    self.board.session_prompt = text;
+                    self.board_dirty = true;
+                    self.outbox.push(Change::SessionPrompt {
+                        prompt: SessionPrompt::of(&self.board),
+                    });
+                }
+            }
         }
     }
 
@@ -1154,11 +1208,19 @@ impl State {
         };
         spec.tool_servers = self.tool_server_for(caller).into_iter().collect();
 
-        // The architect keeps the feature's note of where the work stands, if it can reach it.
-        if !spec.tool_servers.is_empty() {
-            let own = spec.instructions.take().unwrap_or_default();
-            spec.instructions = Some(format!("{PROGRESS_BRIEF}\n\n{own}").trim().to_owned());
-        }
+        // What every session is told from its start, ahead of this feature's own instructions:
+        // the person's words for it if they wrote any, and otherwise to keep the feature's
+        // note of where the work stands, if the architect can reach it.
+        let standing = match &self.board.session_prompt {
+            Some(own) => own.as_str(),
+            None if !spec.tool_servers.is_empty() => PROGRESS_BRIEF,
+            None => "",
+        };
+        let own = spec.instructions.take().unwrap_or_default();
+        let told = format!("{standing}\n\n{own}");
+        spec.instructions = Some(told.trim().to_owned()).filter(|told| !told.is_empty());
+        // Word for word what the adapter hands the CLI, for the person to read.
+        let prompt = provider.brief(&spec);
 
         let (mut run, events) = Run::start(provider.as_ref(), &spec, ROOT_TITLE);
         let previous = self.runs.remove(&id);
@@ -1177,7 +1239,7 @@ impl State {
                     .run
                     .handover(card.progress.as_ref().map(ProgressNote::told).as_deref());
                 run.continue_from(previous.run);
-                run.launched(&spec, true);
+                run.launched(&spec, true, prompt);
                 match handover {
                     Some(told) => {
                         run.remind(
@@ -1198,7 +1260,7 @@ impl State {
                 if let Some(history) = &mut self.history {
                     history.forget(id);
                 }
-                run.launched(&spec, resumed);
+                run.launched(&spec, resumed, prompt);
                 if resumed {
                     run.notice(
                         NoticeLevel::Info,
@@ -2019,6 +2081,7 @@ impl State {
             usage: self.usage.clone(),
             default_cwd: self.config.default_cwd.clone(),
             providers: self.providers.clone(),
+            session_prompt: SessionPrompt::of(&self.board),
             warnings: self.warnings.clone(),
         }
     }
@@ -2045,7 +2108,8 @@ impl State {
     }
 }
 
-/// What every architect is told about keeping the note of where its feature's work stands.
+/// What every architect is told from its start unless the person wrote something else: to keep
+/// the note of where its feature's work stands.
 const PROGRESS_BRIEF: &str = "Keep a note of where the work stands with the note_progress tool \
     of the arbor tools: what is done, and what is left. Make one whenever a stage or any \
     substantial piece of the work is finished, and before you stop. The note is what the person \
@@ -2200,6 +2264,7 @@ fn run_view(tracked: &Tracked) -> RunView {
             .collect(),
         plan: run.plan.view(),
         interrupted: !run.is_live() && run.cut.is_some(),
+        prompt: run.prompt.clone(),
     }
 }
 
@@ -3490,6 +3555,75 @@ mod tests {
         f.hub.shutdown().await;
         let f = reopened(f);
         assert!(f.hub.snapshot().await.unwrap().runs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_person_rewrites_what_every_session_is_told_from_its_start() {
+        let mut f = fixture();
+        let changed = |change: &Change| match change {
+            Change::SessionPrompt { prompt } => Some(prompt.clone()),
+            _ => None,
+        };
+        let start = |title: &str| Command::CreateCard {
+            draft: CardDraft {
+                team: TeamDesign {
+                    architect_instructions: Some("Keep it small.".into()),
+                    ..TeamDesign::default()
+                },
+                ..draft(title)
+            },
+            start: true,
+        };
+
+        // As the application wrote it, until the person says otherwise: a session is told
+        // that, then what its own feature adds, and shows the words it was given.
+        let usual = f.hub.snapshot().await.unwrap().session_prompt;
+        assert!(!usual.changed && usual.text == usual.usual);
+        assert!(usual.text.contains("note_progress"));
+        f.hub.command(start("As it comes"));
+        let run = f.run_where(|run| run.prompt.is_some()).await;
+        assert_eq!(
+            run.prompt,
+            Some(format!("{}\n\nKeep it small.", usual.usual))
+        );
+
+        // The application's own words handed back are no change.
+        f.hub.command(Command::SetSessionPrompt {
+            text: Some(format!("  {}\n", usual.usual)),
+        });
+        f.hub.command(Command::SetSessionPrompt {
+            text: Some("  Answer in French.  ".into()),
+        });
+        let now = f.next(changed).await;
+        assert_eq!((now.text.as_str(), now.changed), ("Answer in French.", true));
+        assert_eq!(now.usual, usual.usual);
+
+        // A session started from now on is given the person's words instead.
+        f.hub.command(start("In French"));
+        let told = "Answer in French.\n\nKeep it small.";
+        f.run_where(|run| run.prompt.as_deref() == Some(told)).await;
+        assert_eq!(
+            f.spawned.lock().unwrap()[1].instructions.as_deref(),
+            Some(told)
+        );
+
+        // Both the words and what each session was given outlast the application.
+        f.hub.shutdown().await;
+        let mut f = reopened(f);
+        let snapshot = f.hub.snapshot().await.unwrap();
+        assert_eq!(snapshot.session_prompt, now);
+        assert_eq!(snapshot.runs[1].run.prompt.as_deref(), Some(told));
+
+        // Nothing at all is the person's to choose too, and so is going back.
+        f.hub.command(Command::SetSessionPrompt {
+            text: Some(String::new()),
+        });
+        assert_eq!(f.next(changed).await.text, "");
+        f.hub.command(start("Left alone"));
+        f.run_where(|run| run.prompt.as_deref() == Some("Keep it small."))
+            .await;
+        f.hub.command(Command::SetSessionPrompt { text: None });
+        assert_eq!(f.next(changed).await, usual);
     }
 
     #[tokio::test]

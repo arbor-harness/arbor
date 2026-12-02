@@ -51,6 +51,9 @@ pub struct Run {
     /// Where in the architect's terminal each question from another session is shown, in the
     /// order they were asked.
     asks: Vec<usize>,
+    /// What the architect was told from its start, on top of its CLI's own system prompt.
+    /// `None` when nothing was added, or for a session started before this was kept.
+    pub prompt: Option<String>,
     /// The agent's process, for stopping it should the application die before it does.
     pub pid: Option<u32>,
     control: Option<AgentController>,
@@ -120,6 +123,7 @@ impl Run {
             stop_asked: false,
             unkept: Vec::new(),
             asks: Vec::new(),
+            prompt: None,
             pid: None,
             control: None,
         }
@@ -137,18 +141,30 @@ impl Run {
                     Record::Launched {
                         stages,
                         resumed: true,
+                        prompt,
                         ..
                     },
                     Some(run),
                 ) => {
+                    run.prompt = prompt;
                     // The agents before these never said goodbye if the application died
                     // under them.
                     run.end_unannounced();
                     run.continued(&stages);
                     run.status = RunStatus::Idle;
                 }
-                (Record::Launched { team, stages, .. }, _) => {
-                    restored = Some(Self::unstarted(root_title, &team, &stages));
+                (
+                    Record::Launched {
+                        team,
+                        stages,
+                        prompt,
+                        ..
+                    },
+                    _,
+                ) => {
+                    let mut run = Self::unstarted(root_title, &team, &stages);
+                    run.prompt = prompt;
+                    restored = Some(run);
                 }
                 (other, Some(run)) => run.replay(other),
                 (_, None) => {}
@@ -261,11 +277,14 @@ impl Run {
     }
 
     /// Agents were started for this session: note with what, so that it can be rebuilt.
-    pub fn launched(&mut self, spec: &AgentSpec, resumed: bool) {
+    /// `prompt` is what the architect was told from its start, as [`Provider::brief`] has it.
+    pub fn launched(&mut self, spec: &AgentSpec, resumed: bool, prompt: Option<String>) {
+        self.prompt = prompt.clone();
         self.unkept.push(Record::Launched {
             team: spec.team.clone(),
             stages: spec.stages.clone(),
             resumed,
+            prompt,
         });
     }
 
@@ -575,7 +594,7 @@ mod tests {
             stages: stages(),
             ..AgentSpec::new("/work")
         };
-        run.launched(&spec, false);
+        run.launched(&spec, false, Some("Keep it small.".into()));
         // As `send` does it, for a session with an agent behind it.
         run.tree.push_user("Build the parser.");
         run.unkept.push(Record::Said {
@@ -839,6 +858,7 @@ mod tests {
             team: team(),
             stages: stages(),
             resumed: true,
+            prompt: Some("Keep it smaller.".into()),
         });
         records.push(Record::Notice {
             level: NoticeLevel::Info,
@@ -866,6 +886,11 @@ mod tests {
         }
         let restored = Run::restored("architect", records).unwrap();
         assert_eq!(restored.cut, None, "it was picked up and seen through");
+        assert_eq!(
+            restored.prompt.as_deref(),
+            Some("Keep it smaller."),
+            "what it was last started with"
+        );
         let titles: Vec<(&str, NodeState)> = restored
             .tree
             .nodes()

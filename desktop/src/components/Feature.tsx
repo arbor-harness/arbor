@@ -1,7 +1,7 @@
 // One feature: its agents as a tree, and under it either the selected agent's terminal or the
 // feature's brief and team design.
 
-import { ArrowDown, ArrowLeft, ArrowUp, CircleCheck, Folder, FolderOpen, Play, Plus, SendHorizontal, Square, Trash2, UserMinus } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, CircleCheck, Folder, FolderOpen, Play, Plus, ScrollText, SendHorizontal, Square, Trash2, UserMinus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ago, count, duration, shortModel } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
@@ -12,6 +12,7 @@ import { ProviderProblem } from './Accounts';
 import { AgentTree, type TreeItem, type TreeLane } from './AgentTree';
 import { SpeechArea, useAfterSpeech } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
+import { SessionToldDialog } from './SystemPrompt';
 import { Terminal } from './Terminal';
 import { Button, Chip, Field, NodeMark, ToneDot, busyAgents, runTone, toneLabel } from './ui';
 
@@ -31,6 +32,8 @@ export function Feature({ card }: { card: Card }) {
   const [tab, setTab] = useState<Tab>(run ? 'activity' : 'design');
   /** Which part of the team is being edited: the architect or a worker by position. */
   const [designing, setDesigning] = useState<Part>('architect');
+  /** Reading what this session's architect was told from its start. */
+  const [toldOpen, setToldOpen] = useState(false);
 
   // The moment agents start, show what they are doing.
   const hasRun = run !== undefined;
@@ -129,6 +132,17 @@ export function Feature({ card }: { card: Card }) {
               Mark done
             </Button>
           )}
+          {run && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setToldOpen(true)}
+              aria-label="See this session's system prompt"
+              title="See the system prompt this session started with"
+            >
+              <ScrollText size={16} />
+            </button>
+          )}
           <button type="button" className="icon-btn" onClick={remove} aria-label="Delete this feature" title="Delete this feature">
             <Trash2 size={16} />
           </button>
@@ -182,6 +196,7 @@ export function Feature({ card }: { card: Card }) {
       ) : (
         <Design card={card} draft={draft} change={change} selected={designing} select={setDesigning} />
       )}
+      {toldOpen && run && <SessionToldDialog card={card} run={run} onClose={() => setToldOpen(false)} />}
     </div>
   );
 }
@@ -755,7 +770,7 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                   {leading.label} cannot start workers, so on it the architect would do everything itself. Pick another model for the architect, or remove the workers.
                 </p>
               )}
-              <Field label="Extra instructions" hint="Optional. Added to what the architect is told about leading its team.">
+              <Field label="Extra instructions" hint="Optional. Added to this feature's system prompt, after what every session is told and what the architect is told about leading its team.">
                 <SpeechArea
                   rows={5}
                   value={team.architect_instructions ?? ''}

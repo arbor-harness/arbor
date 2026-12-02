@@ -171,6 +171,20 @@ export interface RunView {
   plan: PlanView | null;
   /** Stopped in the middle of work without being asked to: Arbor was closed, or died. */
   interrupted: boolean;
+  /**
+   * What the architect was told from its start, word for word, on top of its CLI's own system
+   * prompt. Null when nothing was added, or for a session started before this was kept.
+   */
+  prompt: string | null;
+}
+
+/** What every session's architect is told from its start, before what its own feature adds. */
+export interface SessionPrompt {
+  /** The words in force. Empty when the person chose to have nothing said. */
+  text: string;
+  /** The words Arbor itself wrote, which `text` is unless the person changed it. */
+  usual: string;
+  changed: boolean;
 }
 
 export type ToolState =
@@ -259,6 +273,7 @@ export interface Snapshot {
   default_cwd: string;
   /** The first is offered by default. */
   providers: ProviderInfo[];
+  session_prompt: SessionPrompt;
   warnings: string[];
 }
 
@@ -271,6 +286,7 @@ export type Update = { seq: number } & (
   | { type: 'usage'; provider: string; rate_limit: RateLimit }
   | { type: 'providers'; providers: ProviderInfo[] }
   | ({ type: 'team_suggested'; request: number } & TeamSuggestion)
+  | { type: 'session_prompt'; prompt: SessionPrompt }
   | { type: 'notice'; level: Level; text: string }
 );
 
@@ -297,7 +313,9 @@ export type Command =
   | { type: 'remove_account'; provider: string }
   /** Have the architect propose its own team. `request` is the asker's number for the answer. */
   | { type: 'suggest_team'; request: number; description: string; cwd: string; provider: string; model: string | null; effort: string | null }
-  | { type: 'cancel_suggestion'; request: number };
+  | { type: 'cancel_suggestion'; request: number }
+  /** What every session is told from its start, from now on. Null puts Arbor's own words back. */
+  | { type: 'set_session_prompt'; text: string | null };
 
 /** A speech model dictation can use. */
 export interface VoiceModel {

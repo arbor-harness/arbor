@@ -3,7 +3,7 @@
 import { create } from 'zustand';
 import { type Backend, connect } from './api';
 import { useDictation } from './dictation';
-import type { Card, Column, Command, Entry, Level, ProviderInfo, RateLimit, RunView, Schedule, Snapshot, TeamSuggestion, Update } from './types';
+import type { Card, Column, Command, Entry, Level, ProviderInfo, RateLimit, RunView, Schedule, SessionPrompt, Snapshot, TeamSuggestion, Update } from './types';
 
 export type View = { kind: 'board' } | { kind: 'schedules' } | { kind: 'feature'; card: number };
 
@@ -58,6 +58,8 @@ interface State {
   defaultCwd: string;
   /** The CLIs that can run agents. The first is offered by default. */
   providers: ProviderInfo[];
+  /** What every session is told from its start. */
+  sessionPrompt: SessionPrompt;
   /** Teams architects have proposed for the feature being described, by the request's number. */
   suggested: Record<number, TeamSuggestion>;
 
@@ -67,6 +69,8 @@ interface State {
   newFeatureOpen: boolean;
   /** The dialog for who is signed in to each provider. */
   accountsOpen: boolean;
+  /** The dialog for what every session is told from its start. */
+  sessionPromptOpen: boolean;
   /** A feature was just created to be started: open it as soon as it exists. */
   openNewCard: boolean;
   confirm: Confirm | null;
@@ -78,6 +82,7 @@ interface State {
   selectNode(card: number, node: number): void;
   setNewFeatureOpen(open: boolean): void;
   setAccountsOpen(open: boolean): void;
+  setSessionPromptOpen(open: boolean): void;
   /**
    * Show who is signed in to what and, if nobody is signed in to `provider`, start signing in
    * to it there and then: the browser opens without anything more being asked.
@@ -104,11 +109,13 @@ export const useStore = create<State>()((set, get) => ({
   usage: {},
   defaultCwd: '',
   providers: [],
+  sessionPrompt: { text: '', usual: '', changed: false },
   suggested: {},
   view: { kind: 'board' },
   selectedNode: {},
   newFeatureOpen: false,
   accountsOpen: false,
+  sessionPromptOpen: false,
   openNewCard: false,
   confirm: null,
   toasts: [],
@@ -157,6 +164,7 @@ export const useStore = create<State>()((set, get) => ({
   // What was suggested for one feature is of no use to the next.
   setNewFeatureOpen: (open) => set({ newFeatureOpen: open, suggested: {} }),
   setAccountsOpen: (open) => set({ accountsOpen: open }),
+  setSessionPromptOpen: (open) => set({ sessionPromptOpen: open }),
   account(provider) {
     set({ accountsOpen: true });
     const known = get().providers.find((p) => p.id === provider);
@@ -196,6 +204,7 @@ function fromSnapshot(snapshot: Snapshot): Partial<State> {
     usage: Object.fromEntries(snapshot.usage.map(({ provider, rate_limit }) => [provider, rate_limit])),
     defaultCwd: snapshot.default_cwd,
     providers: snapshot.providers,
+    sessionPrompt: snapshot.session_prompt,
   };
 }
 
@@ -241,6 +250,8 @@ function applyUpdate(state: State, update: Update): Partial<State> {
       const { team, reasoning, problem } = update;
       return { seq, suggested: { ...state.suggested, [update.request]: { team, reasoning, problem } } };
     }
+    case 'session_prompt':
+      return { seq, sessionPrompt: update.prompt };
     case 'notice': {
       const toast = { id: nextToast++, level: update.level, text: update.text };
       setTimeout(() => useStore.getState().dismissToast(toast.id), update.level === 'error' ? 12000 : 6000);

@@ -30,6 +30,9 @@ pub enum Record {
         team: Vec<Role>,
         stages: Vec<Stage>,
         resumed: bool,
+        /// What the architect was told from its start, on top of its CLI's own system prompt.
+        #[serde(default)]
+        prompt: Option<String>,
     },
     /// Something an agent reported.
     Event(AgentEvent),

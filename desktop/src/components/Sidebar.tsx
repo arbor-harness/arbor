@@ -1,4 +1,4 @@
-import { CalendarClock, Mic, SquareKanban } from 'lucide-react';
+import { CalendarClock, Mic, ScrollText, SquareKanban } from 'lucide-react';
 import { chosenModel, dictationProblem, useDictation } from '../dictation';
 import { useStore } from '../store';
 import type { RateLimit } from '../types';
@@ -85,6 +85,7 @@ export function Sidebar() {
       </div>
 
       <div className="side-foot">
+        <SystemPromptRow />
         <DictationRow />
         {inOrder(providers).map((provider) => (
           <div key={provider.id} className="provider-block">
@@ -119,6 +120,19 @@ export function Sidebar() {
         ))}
       </div>
     </aside>
+  );
+}
+
+/** Whose words every session starts with, and the way to read and change them. */
+function SystemPromptRow() {
+  const changed = useStore((s) => s.sessionPrompt.changed);
+  const open = useStore((s) => s.setSessionPromptOpen);
+  return (
+    <button type="button" className="provider" title="See and change what every session is told from its start" onClick={() => open(true)}>
+      <ScrollText size={12} />
+      <span>System prompt</span>
+      <span className="provider-auth">{changed ? 'yours' : 'Arbor’s own'}</span>
+    </button>
   );
 }
 

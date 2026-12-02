@@ -272,6 +272,17 @@ pub trait Provider: Send + Sync {
     /// Start an agent. Must be called from within a Tokio runtime.
     fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError>;
 
+    /// What an agent started with `spec` is told from its start, on top of the CLI's own system
+    /// prompt: the words exactly as [`Provider::spawn`] hands them over, for showing the person.
+    /// `None` when nothing is added.
+    fn brief(&self, spec: &AgentSpec) -> Option<String> {
+        spec.instructions
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    }
+
     /// Find out what this provider's CLI offers on this machine right now: whether it is
     /// installed and logged in, and which models it has. This runs the CLI, so it takes a
     /// moment. Must be called from within a Tokio runtime.

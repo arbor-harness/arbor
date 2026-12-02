@@ -559,6 +559,10 @@ impl Provider for ClaudeCode {
         })
     }
 
+    fn brief(&self, spec: &AgentSpec) -> Option<String> {
+        architect_brief(&spec.team, &spec.stages, spec.instructions.as_deref())
+    }
+
     fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError> {
         if !spec.cwd.is_dir() {
             return Err(SpawnError::BadCwd(spec.cwd.clone()));

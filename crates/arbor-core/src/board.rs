@@ -200,6 +200,10 @@ pub struct Board {
     /// Accounts added beyond each CLI's usual one.
     #[serde(default)]
     pub accounts: Vec<Account>,
+    /// What every session's architect is told from its start, in the person's own words.
+    /// `None` leaves it as the application wrote it; empty tells it nothing.
+    #[serde(default)]
+    pub session_prompt: Option<String>,
     #[serde(default)]
     next_id: u64,
     #[serde(default)]
