@@ -1,3 +1,6 @@
 /target
 *.wire.ndjson
 arbor-board.json
+# What tool servers were given, kept beside a board, and a copy set aside as unreadable.
+*.secrets.json
+*.secrets.damaged-*.json

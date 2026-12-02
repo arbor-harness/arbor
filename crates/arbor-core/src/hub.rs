@@ -19,8 +19,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::agent::{
-    AgentSpec, PermissionMode, Provider, ProviderInfo, ProviderStatus, SignIn, ToolServer,
-    WorkerModels,
+    AgentSpec, PermissionMode, Provider, ProviderInfo, ProviderStatus, ServerReport, SignIn,
+    ToolServer, WorkerModels,
 };
 use crate::board::{Account, Board, Card, CardDraft, Column, ProgressNote, TeamDesign};
 use crate::shipped::{self, Shipped};
@@ -31,6 +31,7 @@ use crate::event::{
 };
 use crate::run::{Run, RunStatus};
 use crate::schedule::{self, Schedule, ScheduleDraft, ScheduleRun};
+use crate::servers::{self, Reach, Secrets, Server, ServerDraft};
 use crate::signin;
 use crate::suggest::{self, Suggestion};
 use crate::tools::{self, Callers, ToolCall, ToolReply, ToolSpec};
@@ -59,7 +60,7 @@ const MAX_SUGGESTIONS: usize = 4;
 /// What the agent a person talks to is called in its tree.
 const ROOT_TITLE: &str = "architect";
 /// The name agents know the application's own tools by.
-const TOOL_SERVER: &str = "arbor";
+const TOOL_SERVER: &str = servers::OWN;
 
 /// Something an interface asks for.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -184,6 +185,35 @@ pub enum Command {
         #[serde(default)]
         text: Option<String>,
     },
+    /// Set up a tool server for every agent to use, or with `id` change the one there is.
+    /// Agents are given it the next time they are started or continued. The CLIs are asked to
+    /// try it straight away: see [`Command::CheckServers`].
+    SaveServer {
+        #[serde(default)]
+        id: Option<u64>,
+        draft: ServerDraft,
+        /// The asker's own number for this request. With one, whether it was saved is
+        /// answered with a [`Change::ServerSaved`] carrying it, so that a form can stay open
+        /// on what was typed until it knows. Without, a refusal is a notice like any other.
+        #[serde(default)]
+        request: Option<u64>,
+    },
+    /// Switch a tool server off, so that no agent is given it, or back on.
+    SetServerEnabled {
+        id: u64,
+        enabled: bool,
+    },
+    /// Forget a tool server, and what it was trusted with.
+    DeleteServer {
+        id: u64,
+    },
+    /// Have each CLI try a tool server, or without `id` all of them, as its agents would reach
+    /// it: whether it answers, and what tools it offers. No agent is started and no model is
+    /// asked anything. The answers arrive as [`Change::Servers`].
+    CheckServers {
+        #[serde(default)]
+        id: Option<u64>,
+    },
 }
 
 /// One change to what an interface shows. `seq` orders updates and lets an interface that
@@ -241,6 +271,15 @@ pub enum Change {
     SessionPrompt {
         prompt: SessionPrompt,
     },
+    /// The tool servers the person set up, or what is known of them, changed.
+    Servers {
+        servers: Vec<ServerView>,
+    },
+    /// The answer to a [`Command::SaveServer`] that gave a number: saved, or why not.
+    ServerSaved {
+        request: u64,
+        problem: Option<String>,
+    },
     /// Something to tell the person that belongs to no card.
     Notice {
         level: NoticeLevel,
@@ -271,6 +310,34 @@ impl SessionPrompt {
             changed: board.session_prompt.is_some(),
         }
     }
+}
+
+/// A tool server the person set up, as an interface is shown it. What it is trusted with is
+/// here by name only: the values never leave the application for an interface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ServerView {
+    #[serde(flatten)]
+    pub server: Server,
+    /// Why agents are not given it as it stands, if they are not: something it needs is no
+    /// longer on this machine.
+    pub problem: Option<String>,
+    /// The CLIs are being asked to try it.
+    pub checking: bool,
+    /// What each CLI made of it when last tried, in the order the CLIs are listed. Empty until
+    /// it has been tried.
+    pub checks: Vec<ServerCheck>,
+}
+
+/// What one CLI made of a tool server when asked to try it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ServerCheck {
+    /// The CLI, by its provider's name, and by what people call it.
+    pub provider: String,
+    pub label: String,
+    /// The tools it found there.
+    pub tools: Vec<String>,
+    /// Why it could not reach the server, in its own words. `None` when it did.
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -361,6 +428,8 @@ pub struct Snapshot {
     pub providers: Vec<ProviderInfo>,
     /// What every session is told from its start.
     pub session_prompt: SessionPrompt,
+    /// The tool servers the person set up for every agent to use.
+    pub servers: Vec<ServerView>,
     /// Problems found while starting up, such as a board file that could not be read.
     pub warnings: Vec<String>,
 }
@@ -401,6 +470,7 @@ impl Hub {
         let (updates, _) = broadcast::channel(1024);
         let mut warnings = Vec::new();
         let board = load_board(&config.store, &mut warnings);
+        let board_set_aside = !warnings.is_empty();
 
         // The accounts added last time, each the same CLI in a home of its own.
         let homes = config
@@ -423,6 +493,28 @@ impl Hub {
                 )),
             }
         }
+
+        // What the person's tool servers are trusted with, kept beside the board.
+        let secrets_path = config.store.with_extension("secrets.json");
+        let aside = || secrets_path.with_extension(format!("damaged-{}.json", now_ms()));
+        if board_set_aside {
+            // It belongs with the board that could not be read, and is kept with it: put back
+            // together, the two are whole again. It is not for the servers of a new board.
+            let _ = std::fs::rename(&secrets_path, aside());
+        }
+        let mut secrets = match Secrets::load(&secrets_path) {
+            Ok(secrets) => secrets,
+            Err(error) => {
+                let _ = std::fs::rename(&secrets_path, aside());
+                warnings.push(format!(
+                    "The keys your tool servers were given could not be read ({error}), so each \
+                     needs entering again under MCP servers."
+                ));
+                Secrets::default()
+            }
+        };
+        // Whatever is kept for a server that is no longer on the board goes.
+        let secrets_dirty = secrets.keep_only(&board.servers);
 
         // The tools agents use to reach other sessions. Without them everything else still works.
         let callers = Callers::default();
@@ -515,6 +607,12 @@ impl Hub {
             next_ask: 0,
             suggestions: HashMap::new(),
             due: HashMap::new(),
+            secrets,
+            secrets_path,
+            secrets_dirty,
+            servers_dirty: false,
+            tried: HashMap::new(),
+            next_try: 0,
         };
         // Runs that came due while the app was closed are not made up for: the timing starts
         // again from now.
@@ -703,6 +801,12 @@ enum Message {
     },
     /// A provider's CLI has said what it offers.
     Described(ProviderInfo),
+    /// A provider's CLI has tried the tool servers it was asked to, as the `attempt`-th try.
+    ServersTried {
+        attempt: u64,
+        provider: String,
+        reports: Vec<ServerReport>,
+    },
     /// A sign-in under way has something to report.
     SignIn {
         provider: String,
@@ -814,6 +918,23 @@ struct State {
     suggestions: HashMap<u64, oneshot::Sender<()>>,
     /// When each switched-on schedule next comes due, in milliseconds since the Unix epoch.
     due: HashMap<u64, u64>,
+    /// What the person's tool servers are trusted with, and the file it is kept in.
+    secrets: Secrets,
+    secrets_path: PathBuf,
+    secrets_dirty: bool,
+    servers_dirty: bool,
+    /// What the CLIs made of each tool server when it was last tried, by the server's id.
+    tried: HashMap<u64, Tried>,
+    next_try: u64,
+}
+
+/// One try of a tool server by the CLIs.
+struct Tried {
+    /// Tells the answers to this try from those to an earlier one.
+    attempt: u64,
+    /// The CLIs that have yet to answer, by their providers' names.
+    waiting: Vec<String>,
+    checks: Vec<ServerCheck>,
 }
 
 impl Drop for State {
@@ -862,6 +983,9 @@ impl State {
                     }
                     Some(Message::SignIn { provider, attempt, progress }) => {
                         self.sign_in_progress(&provider, attempt, progress);
+                    }
+                    Some(Message::ServersTried { attempt, provider, reports }) => {
+                        self.servers_tried(attempt, &provider, reports);
                     }
                     Some(Message::Snapshot(reply)) => {
                         self.flush();
@@ -1071,6 +1195,49 @@ impl State {
                     self.outbox.push(Change::SessionPrompt {
                         prompt: SessionPrompt::of(&self.board),
                     });
+                }
+            }
+            Command::SaveServer { id, draft, request } => {
+                let refused = self.save_server(id, draft).err();
+                match (request, refused) {
+                    (Some(request), problem) => {
+                        self.outbox.push(Change::ServerSaved { request, problem });
+                    }
+                    (None, Some(why)) => self.notify(NoticeLevel::Error, &why),
+                    (None, None) => {}
+                }
+            }
+            Command::SetServerEnabled { id, enabled } => {
+                if let Some(server) = self.board.server_mut(id)
+                    && server.enabled != enabled
+                {
+                    server.enabled = enabled;
+                    self.board_dirty = true;
+                    self.servers_dirty = true;
+                }
+            }
+            Command::DeleteServer { id } => {
+                if self.board.remove_server(id) {
+                    self.secrets_dirty |= self.secrets.keep_only(&self.board.servers);
+                    self.tried.remove(&id);
+                    self.board_dirty = true;
+                    self.servers_dirty = true;
+                }
+            }
+            Command::CheckServers { id } => {
+                let mut which = match id {
+                    Some(id) => vec![id],
+                    None => self.board.servers.iter().map(|server| server.id).collect(),
+                };
+                // One that is being tried already is not tried twice at once: each try starts
+                // every CLI, and asking again does not make them any quicker.
+                which.retain(|id| {
+                    self.tried
+                        .get(id)
+                        .is_none_or(|tried| tried.waiting.is_empty())
+                });
+                if !which.is_empty() {
+                    self.try_servers(&which);
                 }
             }
         }
@@ -1328,14 +1495,19 @@ impl State {
             generation,
             may_ask: true,
         };
-        spec.tool_servers = self.tool_server_for(caller).into_iter().collect();
+        let own = self.tool_server_for(caller).map(|(server, _)| server);
+        let reaches_arbor = own.is_some();
+        spec.tool_servers = own.into_iter().collect();
+        // The tool servers the person set up, and what to say of any this agent goes without.
+        let (theirs, without) = self.servers_for(provider.as_ref());
+        spec.tool_servers.extend(theirs);
 
         // What every session is told from its start, ahead of this feature's own instructions:
         // the person's words for it if they wrote any, and otherwise to keep the feature's
         // note of where the work stands, if the architect can reach it.
         let standing = match &self.board.session_prompt {
             Some(own) => own.as_str(),
-            None if !spec.tool_servers.is_empty() => PROGRESS_BRIEF,
+            None if reaches_arbor => PROGRESS_BRIEF,
             None => "",
         };
         let own = spec.instructions.take().unwrap_or_default();
@@ -1409,6 +1581,9 @@ impl State {
                     run.send(&card.brief());
                 }
             }
+        }
+        for why in without {
+            run.notice(NoticeLevel::Warn, &why);
         }
         if let (Some(pid), Some(history)) = (run.pid, &mut self.history) {
             history.agent_started(id, pid, &provider.executable());
@@ -1794,21 +1969,203 @@ impl State {
 
     // ---------------------------------------------------------------- tools for agents
 
-    /// The tool server as one particular agent should be given it, with a token that says who
-    /// it is. `None` if there is no server or no randomness to make a token from.
-    fn tool_server_for(&mut self, caller: Caller) -> Option<ToolServer> {
+    /// The application's own tool server as one particular agent should be given it, and the
+    /// token in it that says who that agent is. `None` if there is no server or no randomness
+    /// to make a token from.
+    fn tool_server_for(&mut self, caller: Caller) -> Option<(ToolServer, String)> {
         let url = self.tool_url.clone()?;
         let token = random_token()?;
         self.callers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(token.clone(), caller);
-        Some(ToolServer {
-            name: TOOL_SERVER.to_owned(),
-            url,
-            token,
-            call_timeout_secs: ASK_DEADLINE.as_secs(),
-        })
+        let server = ToolServer::own(TOOL_SERVER, &url, &token, ASK_DEADLINE.as_secs());
+        Some((server, token))
+    }
+
+    // ---------------------------------------------------------------- the person's tool servers
+
+    /// The tool servers the person set up and has switched on, as an agent of `provider` is
+    /// given them, and what to say in that agent's terminal of any it goes without.
+    fn servers_for(&self, provider: &dyn Provider) -> (Vec<ToolServer>, Vec<String>) {
+        let wanted: Vec<&Server> = self
+            .board
+            .servers
+            .iter()
+            .filter(|server| server.enabled)
+            .collect();
+        if !provider.takes_servers() {
+            let names: Vec<&str> = wanted.iter().map(|server| server.name.as_str()).collect();
+            let without = (!names.is_empty()).then(|| {
+                format!(
+                    "{} agents are not given the tool servers set up in Arbor yet, so this one \
+                     goes without: {}.",
+                    provider.label(),
+                    names.join(", ")
+                )
+            });
+            return (Vec::new(), without.into_iter().collect());
+        }
+        let (mut given, mut without) = (Vec::new(), Vec::new());
+        for server in wanted {
+            match server.tool(self.secrets.of(server.id)) {
+                Ok(tool) => given.push(tool),
+                Err(why) => without.push(format!(
+                    "These agents go without the \"{}\" tools. {why}",
+                    server.name
+                )),
+            }
+        }
+        (given, without)
+    }
+
+    /// Set up a tool server, or with `id` change the one there is. Says why not if it cannot
+    /// be saved as it is.
+    fn save_server(&mut self, id: Option<u64>, draft: ServerDraft) -> Result<(), String> {
+        if let Some(id) = id
+            && self.board.server(id).is_none()
+        {
+            return Err("That server no longer exists.".to_owned());
+        }
+        let kept = id.and_then(|id| self.secrets.of(id)).cloned();
+        let taken: Vec<&str> = self
+            .board
+            .servers
+            .iter()
+            .filter(|server| Some(server.id) != id)
+            .map(|server| server.name.as_str())
+            .collect();
+        if let Some(problem) = draft.problem(&taken, kept.as_ref()) {
+            return Err(problem);
+        }
+        let id = id.unwrap_or_else(|| self.board.new_server_id());
+        let (server, values) = draft.settle(id, kept.as_ref());
+        match self.board.server_mut(id) {
+            Some(saved) => *saved = server,
+            None => self.board.servers.push(server),
+        }
+        self.secrets_dirty |= self.secrets.set(id, values);
+        self.board_dirty = true;
+        self.servers_dirty = true;
+        // Whether it works is the first thing anyone wants to know of it.
+        self.try_servers(&[id]);
+        Ok(())
+    }
+
+    /// Have each CLI that is given tool servers try the ones numbered `which`, in one go.
+    fn try_servers(&mut self, which: &[u64]) {
+        let Some(messages) = self.messages.upgrade() else {
+            return;
+        };
+        // One that is missing something is not tried: what it is missing is already shown.
+        let (ids, tools): (Vec<u64>, Vec<ToolServer>) = self
+            .board
+            .servers
+            .iter()
+            .filter(|server| which.contains(&server.id))
+            .filter_map(|server| Some((server.id, server.tool(self.secrets.of(server.id)).ok()?)))
+            .unzip();
+        self.servers_dirty = true;
+        if ids.is_empty() {
+            return;
+        }
+        // From the folder new features are offered, as good a place as any agent starts in.
+        let cwd = Some(PathBuf::from(&self.config.default_cwd))
+            .filter(|folder| folder.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        self.next_try += 1;
+        let attempt = self.next_try;
+        let mut waiting = Vec::new();
+        for provider in &self.config.providers {
+            // Each CLI once: an account added beyond its usual one runs the same program. And
+            // not one that is known not to be set up: it would only say so of every server.
+            let known = self.providers.iter().find(|known| known.id == provider.name());
+            if provider.name() != provider.kind()
+                || known.is_some_and(|known| known.status == ProviderStatus::Unavailable)
+            {
+                continue;
+            }
+            let Some(trying) = provider.check_servers(&tools, &cwd) else {
+                continue;
+            };
+            let name = provider.name().to_owned();
+            waiting.push(name.clone());
+            let messages = messages.clone();
+            tokio::spawn(async move {
+                let reports = trying.await;
+                let _ = messages.send(Message::ServersTried {
+                    attempt,
+                    provider: name,
+                    reports,
+                });
+            });
+        }
+        for id in ids {
+            self.tried.insert(
+                id,
+                Tried {
+                    attempt,
+                    waiting: waiting.clone(),
+                    checks: Vec::new(),
+                },
+            );
+        }
+    }
+
+    /// A CLI has said what it made of the tool servers it was asked to try.
+    fn servers_tried(&mut self, attempt: u64, provider: &str, reports: Vec<ServerReport>) {
+        let label = self
+            .provider(provider)
+            .map_or_else(|| provider.to_owned(), |known| known.label().to_owned());
+        let order: Vec<&str> = self.config.providers.iter().map(|p| p.name()).collect();
+        for server in &self.board.servers {
+            // Unless it has been tried again since, or changed and tried again.
+            let Some(tried) = self
+                .tried
+                .get_mut(&server.id)
+                .filter(|tried| tried.attempt == attempt && tried.waiting.iter().any(|w| w == provider))
+            else {
+                continue;
+            };
+            tried.waiting.retain(|waiting| waiting != provider);
+            let report = reports.iter().find(|report| report.name == server.name);
+            // Why a CLI could not reach it tends to quote its address, which can have a key
+            // in it. An interface is shown the site, as it is everywhere else.
+            let said = |why: &String| match &server.reach {
+                Reach::Url { url, .. } => crate::agent::without_address(why, url),
+                Reach::Command { .. } => why.clone(),
+            };
+            tried.checks.push(ServerCheck {
+                provider: provider.to_owned(),
+                label: label.clone(),
+                tools: report.map(|report| report.tools.clone()).unwrap_or_default(),
+                problem: match report {
+                    Some(report) => report.problem.as_ref().map(said),
+                    None => Some(format!("{label} did not say what became of it.")),
+                },
+            });
+            // In the order the CLIs are listed, whichever answered first.
+            tried.checks.sort_by_key(|check| {
+                order.iter().position(|name| *name == check.provider.as_str())
+            });
+            self.servers_dirty = true;
+        }
+    }
+
+    fn server_views(&self) -> Vec<ServerView> {
+        self.board
+            .servers
+            .iter()
+            .map(|server| {
+                let tried = self.tried.get(&server.id);
+                ServerView {
+                    server: server.clone(),
+                    problem: server.tool(self.secrets.of(server.id)).err(),
+                    checking: tried.is_some_and(|tried| !tried.waiting.is_empty()),
+                    checks: tried.map(|tried| tried.checks.clone()).unwrap_or_default(),
+                }
+            })
+            .collect()
     }
 
     /// Withdraw the tokens of a run that is gone.
@@ -2078,8 +2435,9 @@ impl State {
             generation: 0,
             may_ask: false,
         };
-        let server = self.tool_server_for(copy);
-        let token = server.as_ref().map(|server| server.token.clone());
+        // The application's own tools only. The servers the person set up are for agents at
+        // work: a copy made to answer a question is to change nothing, anywhere.
+        let (server, token) = self.tool_server_for(copy).unzip();
         spec.tool_servers = server.into_iter().collect();
 
         // Shown in the asked session too, so the person can see who asked it what.
@@ -2375,6 +2733,18 @@ impl State {
             self.keep_card(card);
         }
         let mut changes = std::mem::take(&mut self.outbox);
+        // Before the board: a server is never saved ahead of what it needs.
+        if std::mem::take(&mut self.secrets_dirty)
+            && let Err(error) = self.secrets.save(&self.secrets_path)
+        {
+            changes.push(Change::Notice {
+                level: NoticeLevel::Error,
+                text: format!(
+                    "What your tool servers were given could not be saved to {}: {error}",
+                    self.secrets_path.display()
+                ),
+            });
+        }
         if self.board_dirty {
             self.board_dirty = false;
             changes.push(Change::Board {
@@ -2393,6 +2763,11 @@ impl State {
         if std::mem::take(&mut self.schedules_dirty) {
             changes.push(Change::Schedules {
                 schedules: self.schedule_views(),
+            });
+        }
+        if std::mem::take(&mut self.servers_dirty) {
+            changes.push(Change::Servers {
+                servers: self.server_views(),
             });
         }
         let mut cards: Vec<u64> = self.runs.keys().copied().collect();
@@ -2496,6 +2871,7 @@ impl State {
             default_cwd: self.config.default_cwd.clone(),
             providers: self.providers.clone(),
             session_prompt: SessionPrompt::of(&self.board),
+            servers: self.server_views(),
             warnings: self.warnings.clone(),
         }
     }
@@ -2700,12 +3076,15 @@ fn run_view(tracked: &Tracked) -> RunView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{AgentCommand, AgentHandle, AgentSpec, PermissionMode, Role, SpawnError};
+    use crate::agent::{
+        AgentCommand, AgentHandle, AgentSpec, PermissionMode, Role, SpawnError, Transport,
+    };
     use crate::board::TeamDesign;
     use crate::event::{Auth, PermissionRequest, TextKind};
     use crate::tools::tests::post;
     use crate::transcript::{Sender, ToolState};
     use serde_json::json;
+    use std::collections::BTreeMap;
     use std::sync::Mutex;
     use tempfile::TempDir;
 
@@ -2719,6 +3098,10 @@ mod tests {
         label: &'static str,
         spawned: Arc<Mutex<Vec<AgentSpec>>>,
     }
+
+    /// How many times the pretend CLIs have been asked to try tool servers, by the folder they
+    /// were asked from.
+    static TRIES: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
 
     /// Long enough that the hub reports the agent as working before it reports the answer.
     const THINKING: Duration = Duration::from_millis(100);
@@ -2777,6 +3160,56 @@ mod tests {
                 "claude" => WorkerModels::Fixed,
                 _ => WorkerModels::Told,
             }
+        }
+
+        // As the real ones differ: one CLI is not given the servers a person sets up.
+        fn takes_servers(&self) -> bool {
+            self.kind() != "gemini"
+        }
+
+        fn check_servers(
+            &self,
+            servers: &[ToolServer],
+            _cwd: &Path,
+        ) -> Option<std::pin::Pin<Box<dyn Future<Output = Vec<ServerReport>> + Send>>> {
+            if !self.takes_servers() {
+                return None;
+            }
+            // Each try is counted against the folder it was made from, which is a test's own.
+            *TRIES
+                .lock()
+                .unwrap()
+                .entry(_cwd.to_owned())
+                .or_default() += 1;
+            // It reaches every server but one called broken, which it cannot start, and one
+            // called refused, of which it says what a CLI says: the address, in full.
+            let kind = self.kind().to_owned();
+            let reports = servers
+                .iter()
+                .map(|server| {
+                    let problem = match &server.transport {
+                        _ if server.name.contains("broken") => {
+                            Some(format!("{kind} could not start it."))
+                        }
+                        Transport::Http { url, .. } if server.name.contains("refused") => {
+                            Some(format!("error sending request for url ({url}): 401"))
+                        }
+                        _ => None,
+                    };
+                    ServerReport {
+                        name: server.name.clone(),
+                        tools: match problem {
+                            Some(_) => Vec::new(),
+                            None => vec!["read".to_owned(), "write".to_owned()],
+                        },
+                        problem,
+                    }
+                })
+                .collect();
+            Some(Box::pin(async move {
+                tokio::time::sleep(THINKING).await;
+                reports
+            }))
         }
 
         fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError> {
@@ -3048,18 +3481,29 @@ mod tests {
         })
     }
 
+    /// Where the application's own tool server is, and what an agent given it says to be let
+    /// in: its address, and the `Authorization` header that goes with every call.
+    fn reach(server: &ToolServer) -> (&str, &str) {
+        let Transport::Http { url, headers } = &server.transport else {
+            panic!("the application's own tools are served over HTTP: {server:?}");
+        };
+        assert_eq!(headers.len(), 1, "{server:?}");
+        assert_eq!(headers[0].0, "Authorization");
+        (url, &headers[0].1)
+    }
+
     /// Call one of the hub's tools the way an agent does: over HTTP, with the token it was given.
     async fn call_tool(
         server: &ToolServer,
         name: &str,
         arguments: Value,
     ) -> Result<String, String> {
-        let auth = format!("Bearer {}", server.token);
+        let (url, auth) = reach(server);
         let request = json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": { "name": name, "arguments": arguments },
         });
-        let (status, reply) = post(&server.url, &[("Authorization", &auth)], &request).await;
+        let (status, reply) = post(url, &[("Authorization", auth)], &request).await;
         assert_eq!(status, 200, "{reply}");
         let text = reply["result"]["content"][0]["text"]
             .as_str()
@@ -3486,12 +3930,10 @@ mod tests {
         let _ = checkout;
 
         // Once it has answered, the copy's token is good for nothing.
+        let (url, auth) = reach(&copy.tool_servers[0]);
         let (status, _) = post(
-            &copy.tool_servers[0].url,
-            &[(
-                "Authorization",
-                &format!("Bearer {}", copy.tool_servers[0].token),
-            )],
+            url,
+            &[("Authorization", auth)],
             &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
         )
         .await;
@@ -4788,6 +5230,534 @@ mod tests {
         }
     }
 
+    // ---------------------------------------------------------------- the person's tool servers
+
+    use crate::servers::{ReachDraft, Secret};
+
+    fn secret(name: &str, value: Option<&str>) -> Secret {
+        Secret {
+            name: name.into(),
+            value: value.map(str::to_owned),
+        }
+    }
+
+    /// A server at a web address, given `key` to present there.
+    fn at(name: &str, url: &str, key: Option<&str>) -> ServerDraft {
+        ServerDraft {
+            name: name.into(),
+            enabled: true,
+            trusted: false,
+            reach: ReachDraft::Url {
+                url: url.into(),
+                headers: key
+                    .map(|key| secret("Authorization", Some(&format!("Bearer {key}"))))
+                    .into_iter()
+                    .collect(),
+            },
+        }
+    }
+
+    /// A server run as a command, with one variable in its environment.
+    fn running(name: &str, command: &str, key: Option<&str>) -> ServerDraft {
+        ServerDraft {
+            name: name.into(),
+            enabled: true,
+            trusted: true,
+            reach: ReachDraft::Command {
+                command: command.into(),
+                env: vec![secret("NOTES_KEY", key)],
+            },
+        }
+    }
+
+    fn names(spec: &AgentSpec) -> Vec<&str> {
+        spec.tool_servers
+            .iter()
+            .map(|server| server.name.as_str())
+            .collect()
+    }
+
+    fn notices(entries: &[Entry]) -> Vec<&str> {
+        entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Notice { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    impl Fixture {
+        /// Set a server up, or change the one numbered `id`.
+        fn save(&self, id: Option<u64>, draft: ServerDraft) {
+            self.hub.command(Command::SaveServer {
+                id,
+                draft,
+                request: None,
+            });
+        }
+
+        /// The servers once they are as `wanted`.
+        async fn servers(
+            &mut self,
+            mut wanted: impl FnMut(&[ServerView]) -> bool,
+        ) -> Vec<ServerView> {
+            self.next(|change| match change {
+                Change::Servers { servers } if wanted(servers) => Some(servers.clone()),
+                _ => None,
+            })
+            .await
+        }
+
+        /// The servers once there are `count` of them and every CLI has tried each.
+        async fn tried(&mut self, count: usize) -> Vec<ServerView> {
+            self.servers(|servers| {
+                servers.len() == count
+                    && servers
+                        .iter()
+                        .all(|server| !server.checking && !server.checks.is_empty())
+            })
+            .await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tool_server_set_up_once_is_given_to_the_agents_of_every_cli() {
+        let mut f = fixture();
+        f.save(None, at("linear", "https://mcp.linear.app/mcp", Some("lin_k3y")));
+        let servers = f.tried(1).await;
+        assert_eq!(servers[0].server.name, "linear");
+        assert!(servers[0].server.enabled && !servers[0].server.trusted);
+        assert_eq!(servers[0].problem, None);
+        // Each CLI tried it straight away, and says what it found, in the order they are listed.
+        let tried: Vec<(&str, &[String], Option<&str>)> = servers[0]
+            .checks
+            .iter()
+            .map(|check| {
+                (
+                    check.provider.as_str(),
+                    check.tools.as_slice(),
+                    check.problem.as_deref(),
+                )
+            })
+            .collect();
+        let found = ["read".to_owned(), "write".to_owned()];
+        assert_eq!(
+            tried,
+            [("claude", &found[..], None), ("codex", &found[..], None)]
+        );
+
+        // An interface is told what the key goes under, and never the key.
+        let shown = serde_json::to_string(&servers).unwrap();
+        assert!(shown.contains("Authorization") && !shown.contains("lin_k3y"), "{shown}");
+        let snapshot = serde_json::to_string(&f.hub.snapshot().await.unwrap()).unwrap();
+        assert!(snapshot.contains("mcp.linear.app") && !snapshot.contains("lin_k3y"));
+
+        // On disk the board says what the server is, and the key is kept apart from it. Only
+        // this user can read either: an address can have a key in it too.
+        let board = f.dir.path().join("board.json");
+        let kept = f.dir.path().join("board.secrets.json");
+        let saved = std::fs::read_to_string(&board).unwrap();
+        assert!(saved.contains("mcp.linear.app") && !saved.contains("lin_k3y"), "{saved}");
+        assert!(std::fs::read_to_string(&kept).unwrap().contains("Bearer lin_k3y"));
+        #[cfg(unix)]
+        assert_eq!((mode(&board), mode(&kept)), (0o600, 0o600));
+
+        // A feature on each CLI: both architects are given it, with what it has to present,
+        // beside Arbor's own tools. Its tools are asked about first; Arbor's own are not.
+        f.finished("Checkout page").await;
+        f.hub.command(Command::CreateCard {
+            draft: on("codex", "Payments API"),
+            start: true,
+        });
+        let payments = f
+            .next(|change| match change {
+                Change::Board { cards } => cards
+                    .iter()
+                    .find(|c| c.title == "Payments API" && c.column == Column::Review)
+                    .cloned(),
+                _ => None,
+            })
+            .await;
+        for spawned in [&f.spawned, &f.on_codex] {
+            let spec = spawned.lock().unwrap()[0].clone();
+            assert_eq!(names(&spec), ["arbor", "linear"]);
+            assert!(spec.tool_servers[0].trusted && !spec.tool_servers[1].trusted);
+            assert_eq!(
+                spec.tool_servers[1].transport,
+                Transport::Http {
+                    url: "https://mcp.linear.app/mcp".into(),
+                    headers: vec![("Authorization".into(), "Bearer lin_k3y".into())],
+                }
+            );
+            // What it is given is not in anything that gets printed.
+            assert!(!format!("{spec:?}").contains("lin_k3y"));
+        }
+
+        // A copy made to answer another session's question is to change nothing anywhere, so
+        // it is given Arbor's own tools and no more.
+        let question = json!({ "session": payments.id.to_string(), "question": "Which endpoint?" });
+        call_tool(&f.tools_of(0), "ask_session", question)
+            .await
+            .unwrap();
+        let copy = f.on_codex.lock().unwrap().iter().find(|s| s.fork).cloned();
+        assert_eq!(names(&copy.expect("a copy answered")), ["arbor"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_switched_off_or_missing_what_it_needs_is_left_out_and_said() {
+        let mut f = fixture();
+        f.save(None, running("notes", "notes-server --root 'my notes'", Some("k3y")));
+        f.save(None, at("linear", "https://mcp.linear.app/mcp", Some("lin_k3y")));
+        let servers = f.tried(2).await;
+        let linear = servers.iter().find(|s| s.server.name == "linear").unwrap();
+
+        f.hub.command(Command::SetServerEnabled {
+            id: linear.server.id,
+            enabled: false,
+        });
+        f.servers(|servers| servers.iter().any(|s| !s.server.enabled))
+            .await;
+        let card = f.finished("First").await;
+        let spec = f.spawned.lock().unwrap()[0].clone();
+        assert_eq!(names(&spec), ["arbor", "notes"]);
+        assert!(spec.tool_servers[1].trusted);
+        assert_eq!(
+            spec.tool_servers[1].transport,
+            Transport::Command {
+                program: "notes-server".into(),
+                args: vec!["--root".into(), "my notes".into()],
+                env: vec![("NOTES_KEY".into(), "k3y".into())],
+            }
+        );
+        assert!(notices(&f.root_entries(card.id).await).is_empty());
+
+        // What the servers were given is lost: the file it is kept in is gone.
+        f.hub.shutdown().await;
+        std::fs::remove_file(f.dir.path().join("board.secrets.json")).unwrap();
+        let reopened = start_with(&f.dir, &f.spawned);
+        let snapshot = reopened.snapshot().await.unwrap();
+        let notes = snapshot.servers.iter().find(|s| s.server.name == "notes").unwrap();
+        let problem = notes.problem.as_deref().unwrap();
+        assert!(problem.contains("NOTES_KEY") && problem.contains("enter it again"), "{problem}");
+        // What it is and how it is reached is still there, to be given its key again.
+        assert_eq!(
+            notes.server.reach,
+            Reach::Command {
+                command: "notes-server --root 'my notes'".into(),
+                env: vec!["NOTES_KEY".into()],
+            }
+        );
+
+        // Agents started now go without it, and their terminal says so and why.
+        reopened.command(Command::StartCard { id: card.id });
+        while f.spawned.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(names(&f.spawned.lock().unwrap()[1]), ["arbor"]);
+        let snapshot = reopened.snapshot().await.unwrap();
+        let said = snapshot.runs[0].transcripts[ROOT].clone();
+        let said = notices(&said).join("\n");
+        assert!(said.contains("go without the \"notes\" tools"), "{said}");
+        assert!(said.contains("enter it again"), "{said}");
+        // The one that is switched off is not spoken of: nobody expects it.
+        assert!(!said.contains("linear"), "{said}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cli_that_is_not_given_tool_servers_says_so_in_its_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let (on_claude, on_gemini) = (Arc::default(), Arc::default());
+        let provider = |name, spawned: &Arc<Mutex<Vec<AgentSpec>>>| -> Arc<dyn Provider> {
+            Arc::new(FakeProvider {
+                name,
+                of: None,
+                label: "Fake",
+                spawned: spawned.clone(),
+            })
+        };
+        let hub = Hub::start(HubConfig {
+            providers: vec![provider("claude", &on_claude), provider("gemini", &on_gemini)],
+            store: dir.path().join("board.json"),
+            default_cwd: dir.path().display().to_string(),
+        });
+        let mut f = Fixture {
+            updates: hub.subscribe(),
+            hub,
+            dir,
+            spawned: on_claude,
+            on_codex: on_gemini,
+        };
+        // Which CLIs are given them is said of each, for an interface to say in turn.
+        let providers = f.hub.snapshot().await.unwrap().providers;
+        assert!(providers[0].tool_servers && !providers[1].tool_servers);
+
+        f.save(None, at("linear", "https://mcp.linear.app/mcp", Some("lin_k3y")));
+        // Only the CLI that can be given it is asked to try it.
+        let servers = f.tried(1).await;
+        assert_eq!(servers[0].checks.len(), 1);
+        assert_eq!(servers[0].checks[0].provider, "claude");
+
+        f.hub.command(Command::CreateCard {
+            draft: on("gemini", "On Gemini"),
+            start: true,
+        });
+        let card = f
+            .next(|change| match change {
+                Change::Board { cards } => cards
+                    .iter()
+                    .find(|c| c.title == "On Gemini" && c.column == Column::Review)
+                    .cloned(),
+                _ => None,
+            })
+            .await;
+        assert_eq!(names(&f.on_codex.lock().unwrap()[0]), ["arbor"]);
+        let said = f.root_entries(card.id).await;
+        assert_eq!(
+            notices(&said),
+            ["Fake agents are not given the tool servers set up in Arbor yet, so this one goes \
+              without: linear."]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_can_be_changed_without_its_key_being_typed_again_and_forgotten() {
+        let mut f = fixture();
+        // One that cannot work is refused, with the reason, and nothing is kept of it.
+        f.save(None, at("my server", "https://example.test/mcp", None));
+        assert!(f.notice().await.contains("may only use"));
+        f.save(None, at("arbor", "https://example.test/mcp", None));
+        assert!(f.notice().await.contains("own tools"));
+        f.save(None, at("linear", "mcp.linear.app", None));
+        assert!(f.notice().await.contains("https://"));
+        f.save(Some(41), at("linear", "https://mcp.linear.app/mcp", None));
+        assert!(f.notice().await.contains("no longer exists"));
+        assert!(f.hub.snapshot().await.unwrap().servers.is_empty());
+        assert!(!f.dir.path().join("board.secrets.json").exists());
+
+        f.save(None, at("linear", "https://mcp.linear.app/mcp", Some("lin_k3y")));
+        let id = f.tried(1).await[0].server.id;
+        // A second one may not take its name.
+        f.save(None, at("Linear", "https://other.test/mcp", None));
+        assert!(f.notice().await.contains("already"));
+
+        // Changed: another address and name, a header more, and the key left as it was. An
+        // interface cannot send the key back, since it was never told it.
+        let mut changed = at("tracker", "https://mcp.linear.app/v2", None);
+        changed.trusted = true;
+        changed.reach = ReachDraft::Url {
+            url: "https://mcp.linear.app/v2".into(),
+            headers: vec![secret("Authorization", None), secret("X-Team", Some("blue"))],
+        };
+        f.save(Some(id), changed);
+        let servers = f
+            .servers(|servers| servers[0].server.name == "tracker" && !servers[0].checking)
+            .await;
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].server.id, id);
+        assert!(servers[0].server.trusted);
+        // It was tried again as it now is.
+        assert_eq!(servers[0].checks.len(), 2);
+
+        f.finished("Sort the backlog").await;
+        let spec = f.spawned.lock().unwrap()[0].clone();
+        assert_eq!(names(&spec), ["arbor", "tracker"]);
+        assert!(spec.tool_servers[1].trusted);
+        assert_eq!(
+            spec.tool_servers[1].transport,
+            Transport::Http {
+                url: "https://mcp.linear.app/v2".into(),
+                headers: vec![
+                    ("Authorization".into(), "Bearer lin_k3y".into()),
+                    ("X-Team".into(), "blue".into()),
+                ],
+            }
+        );
+
+        // Forgotten, and what it was given with it.
+        f.hub.command(Command::DeleteServer { id });
+        assert!(f.servers(|_| true).await.is_empty());
+        assert!(!f.dir.path().join("board.secrets.json").exists());
+        assert!(!std::fs::read_to_string(f.dir.path().join("board.json"))
+            .unwrap()
+            .contains("tracker"));
+        // A new one never gets the number of one that was forgotten, nor what that one kept.
+        f.save(None, at("fresh", "https://example.test/mcp", None));
+        assert!(f.tried(1).await[0].server.id > id);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_servers_were_given_is_set_aside_rather_than_lost_or_handed_to_another() {
+        let set_aside = |dir: &TempDir| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.contains("damaged"))
+                .collect();
+            names.sort();
+            names
+        };
+
+        // The board cannot be read. What its servers were given goes aside with it, so that
+        // the two can be put back together, and is not there for a new board's servers.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("board.json"), "{ not json").unwrap();
+        std::fs::write(
+            dir.path().join("board.secrets.json"),
+            r#"{ "1": { "Authorization": "Bearer old-k3y" } }"#,
+        )
+        .unwrap();
+        let hub = start(&dir);
+        let snapshot = hub.snapshot().await.unwrap();
+        assert!(snapshot.servers.is_empty());
+        assert_eq!(snapshot.warnings.len(), 1, "{:?}", snapshot.warnings);
+        assert!(!dir.path().join("board.secrets.json").exists());
+        let aside = set_aside(&dir);
+        assert_eq!(aside.len(), 2, "{aside:?}");
+        let kept = aside.iter().find(|name| name.contains("secrets")).unwrap();
+        assert!(std::fs::read_to_string(dir.path().join(kept)).unwrap().contains("old-k3y"));
+
+        // The file itself cannot be read: said, kept aside, and the servers are still there
+        // to be given their keys again.
+        let mut f = fixture();
+        f.save(None, at("linear", "https://mcp.linear.app/mcp", Some("lin_k3y")));
+        f.tried(1).await;
+        f.hub.shutdown().await;
+        std::fs::write(f.dir.path().join("board.secrets.json"), "{ not json").unwrap();
+        let snapshot = start(&f.dir).snapshot().await.unwrap();
+        assert!(snapshot.warnings[0].contains("needs entering again"), "{:?}", snapshot.warnings);
+        assert_eq!(set_aside(&f.dir).len(), 1);
+        let problem = snapshot.servers[0].problem.as_deref().unwrap();
+        assert!(problem.contains("header Authorization"), "{problem}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_form_is_told_whether_what_it_sent_was_saved() {
+        let mut f = fixture();
+        let verdict = |change: &Change| match change {
+            Change::ServerSaved { request, problem } => Some((*request, problem.clone())),
+            _ => None,
+        };
+        // Refused: the form that asked is told why, under its own number, and can stay open
+        // on what was typed. Nobody else is bothered with a notice.
+        f.hub.command(Command::SaveServer {
+            id: None,
+            draft: running("notes", "notes-server 'never closed", Some("k3y")),
+            request: Some(41),
+        });
+        let (request, problem) = f.next(verdict).await;
+        assert_eq!(request, 41);
+        assert!(problem.unwrap().contains("quote"));
+        assert!(f.hub.snapshot().await.unwrap().servers.is_empty());
+
+        // Put right, it is saved, and told so.
+        f.hub.command(Command::SaveServer {
+            id: None,
+            draft: running("notes", "notes-server 'closed now'", Some("k3y")),
+            request: Some(42),
+        });
+        let mut notices = Vec::new();
+        let saved = f
+            .next(|change| {
+                if let Change::Notice { text, .. } = change {
+                    notices.push(text.clone());
+                }
+                verdict(change)
+            })
+            .await;
+        assert_eq!(saved, (42, None));
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(f.tried(1).await[0].server.name, "notes");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_being_tried_is_not_tried_again_on_top() {
+        let mut f = fixture();
+        let tries = |f: &Fixture| TRIES.lock().unwrap().get(f.dir.path()).copied().unwrap_or(0);
+        f.save(None, at("linear", "https://mcp.linear.app/mcp", None));
+        f.servers(|servers| servers.len() == 1 && servers[0].checking)
+            .await;
+        // One try, of each of the two CLIs.
+        assert_eq!(tries(&f), 2);
+        // Asked for again and again while that is under way: nothing more is started.
+        for _ in 0..5 {
+            f.hub.command(Command::CheckServers { id: None });
+        }
+        let id = f.tried(1).await[0].server.id;
+        assert_eq!(tries(&f), 2);
+        // Once it has been, it can be asked for again.
+        f.hub.command(Command::CheckServers { id: Some(id) });
+        f.servers(|servers| servers[0].checking).await;
+        f.tried(1).await;
+        assert_eq!(tries(&f), 4);
+        // And one that was changed is tried as it now is, whatever was under way.
+        f.save(Some(id), at("linear", "https://mcp.linear.app/v2", None));
+        f.save(Some(id), at("linear", "https://mcp.linear.app/v3", None));
+        f.tried(1).await;
+        assert_eq!(tries(&f), 8);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_a_cli_says_of_a_server_is_shown_without_the_servers_address() {
+        let mut f = fixture();
+        f.save(
+            None,
+            at("refused", "https://mcp.example.com/s/k3y-in-the-address/mcp", None),
+        );
+        let servers = f.tried(1).await;
+        for check in &servers[0].checks {
+            assert_eq!(
+                check.problem.as_deref(),
+                Some("error sending request for url (https://mcp.example.com/…): 401")
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_cli_says_what_it_made_of_a_server_and_can_be_asked_again() {
+        let mut f = fixture();
+        f.save(None, running("broken-notes", "no-such-program", Some("k")));
+        // Saved, it shows as being tried before either CLI has answered.
+        let servers = f.servers(|servers| servers.len() == 1).await;
+        assert!(servers[0].checking && servers[0].checks.is_empty());
+        let servers = f.tried(1).await;
+        let said: Vec<Option<&str>> = servers[0]
+            .checks
+            .iter()
+            .map(|check| check.problem.as_deref())
+            .collect();
+        assert_eq!(
+            said,
+            [Some("claude could not start it."), Some("codex could not start it.")]
+        );
+        assert!(servers[0].checks.iter().all(|check| check.tools.is_empty()));
+        assert!(servers[0].checks.iter().all(|check| check.label == "Fake"));
+
+        // Asked again, for all of them: they are tried afresh, a second one with them.
+        f.save(None, at("linear", "https://mcp.linear.app/mcp", None));
+        f.tried(2).await;
+        f.hub.command(Command::CheckServers { id: None });
+        let servers = f.servers(|servers| servers.iter().all(|s| s.checking)).await;
+        assert!(servers.iter().all(|server| server.checks.is_empty()));
+        let servers = f.tried(2).await;
+        assert!(servers[0].checks[0].problem.is_some());
+        assert_eq!(servers[1].checks[0].tools, ["read", "write"]);
+        // And one alone, by its number.
+        f.hub.command(Command::CheckServers {
+            id: Some(servers[1].server.id),
+        });
+        let servers = f.servers(|servers| servers[1].checking).await;
+        assert!(!servers[0].checking && servers[0].checks.len() == 2);
+        f.tried(2).await;
+    }
+
     #[test]
     fn updates_and_commands_have_the_json_shape_the_interface_expects() {
         let update = Update {
@@ -4870,6 +5840,7 @@ mod tests {
                         url: Some("https://example.test/sign-in".into()),
                         accepts_code: true,
                     }),
+                    tool_servers: true,
                 }],
             },
         };
@@ -4883,12 +5854,135 @@ mod tests {
                              "resolved": null, "efforts": ["low", "high"], "default_effort": "low" }],
                 "needs_sign_in": true,
                 "sign_in": { "url": "https://example.test/sign-in", "accepts_code": true },
+                "tool_servers": true,
             }] })
         );
         assert_eq!(
             serde_json::from_value::<Command>(json!({ "type": "check_providers" })).unwrap(),
             Command::CheckProviders
         );
+
+        // Tool servers: what an interface is shown of one, and what it sends to set one up.
+        let servers = Update {
+            seq: 10,
+            change: Change::Servers {
+                servers: vec![ServerView {
+                    server: Server {
+                        id: 2,
+                        name: "linear".into(),
+                        enabled: true,
+                        trusted: false,
+                        reach: Reach::Url {
+                            url: "https://mcp.linear.app/mcp".into(),
+                            headers: vec!["Authorization".into()],
+                        },
+                    },
+                    problem: None,
+                    checking: false,
+                    checks: vec![ServerCheck {
+                        provider: "codex".into(),
+                        label: "Codex".into(),
+                        tools: vec!["list_issues".into()],
+                        problem: None,
+                    }],
+                }],
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&servers).unwrap(),
+            json!({ "seq": 10, "type": "servers", "servers": [{
+                "id": 2, "name": "linear", "enabled": true, "trusted": false,
+                "kind": "url", "url": "https://mcp.linear.app/mcp", "headers": ["Authorization"],
+                "problem": null, "checking": false,
+                "checks": [{ "provider": "codex", "label": "Codex", "tools": ["list_issues"], "problem": null }],
+            }] })
+        );
+        assert_eq!(
+            serde_json::from_value::<Command>(json!({
+                "type": "save_server", "id": 2,
+                "draft": { "name": "notes", "enabled": true, "trusted": true, "kind": "command",
+                           "command": "notes-server ~/notes",
+                           "env": [{ "name": "NOTES_KEY", "value": "k" }, { "name": "KEPT", "value": null }] },
+            }))
+            .unwrap(),
+            Command::SaveServer {
+                id: Some(2),
+                draft: ServerDraft {
+                    name: "notes".into(),
+                    enabled: true,
+                    trusted: true,
+                    reach: ReachDraft::Command {
+                        command: "notes-server ~/notes".into(),
+                        env: vec![secret("NOTES_KEY", Some("k")), secret("KEPT", None)],
+                    },
+                },
+                request: None,
+            }
+        );
+        // A new one: no id, and what is left out is as a person would expect. A form gives
+        // its own number, to be told whether it was saved.
+        assert_eq!(
+            serde_json::from_value::<Command>(json!({
+                "type": "save_server", "request": 7,
+                "draft": { "name": "linear", "kind": "url", "url": "https://mcp.linear.app/mcp" },
+            }))
+            .unwrap(),
+            Command::SaveServer {
+                id: None,
+                draft: at("linear", "https://mcp.linear.app/mcp", None),
+                request: Some(7),
+            }
+        );
+        let saved = Update {
+            seq: 11,
+            change: Change::ServerSaved {
+                request: 7,
+                problem: Some("There is already a server named \"linear\".".into()),
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap(),
+            json!({ "seq": 11, "type": "server_saved", "request": 7,
+                    "problem": "There is already a server named \"linear\"." })
+        );
+        for (sent, command) in [
+            (
+                json!({ "type": "set_server_enabled", "id": 2, "enabled": false }),
+                Command::SetServerEnabled {
+                    id: 2,
+                    enabled: false,
+                },
+            ),
+            (
+                json!({ "type": "delete_server", "id": 2 }),
+                Command::DeleteServer { id: 2 },
+            ),
+            (
+                json!({ "type": "check_servers", "id": 2 }),
+                Command::CheckServers { id: Some(2) },
+            ),
+            (
+                json!({ "type": "check_servers" }),
+                Command::CheckServers { id: None },
+            ),
+        ] {
+            assert_eq!(serde_json::from_value::<Command>(sent).unwrap(), command);
+        }
+        // A command is never printed with what it carries.
+        let printed = format!(
+            "{:?}",
+            Command::SaveServer {
+                id: None,
+                draft: at(
+                    "linear",
+                    "https://mcp.linear.app/s/k3y-in-path/mcp",
+                    Some("lin_k3y")
+                ),
+                request: None,
+            }
+        );
+        assert!(!printed.contains("k3y"), "{printed}");
+        assert!(printed.contains("https://mcp.linear.app"), "{printed}");
         assert_eq!(
             serde_json::from_value::<Command>(json!({ "type": "sign_in", "provider": "claude" }))
                 .unwrap(),

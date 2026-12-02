@@ -565,12 +565,12 @@ mod tests {
     #[test]
     fn tool_servers_and_never_asking_are_settings_of_the_process() {
         let spec = AgentSpec {
-            tool_servers: vec![ToolServer {
-                name: "arbor".into(),
-                url: "http://127.0.0.1:4000/mcp".into(),
-                token: "s3cret-token".into(),
-                call_timeout_secs: 150,
-            }],
+            tool_servers: vec![ToolServer::own(
+                "arbor",
+                "http://127.0.0.1:4000/mcp",
+                "s3cret-token",
+                150,
+            )],
             permission_mode: PermissionMode::Bypass,
             ..AgentSpec::new("/work")
         };

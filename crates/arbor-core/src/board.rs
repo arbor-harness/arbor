@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{AgentSpec, PermissionMode, Role, Stage};
 use crate::schedule::{Schedule, ScheduleDraft};
+use crate::servers::Server;
 use crate::shipped::Shipped;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -236,10 +237,16 @@ pub struct Board {
     /// `None` leaves it as the application wrote it; empty tells it nothing.
     #[serde(default)]
     pub session_prompt: Option<String>,
+    /// Tool servers the person set up for every agent to use. Their secrets are kept apart:
+    /// see [`crate::servers`].
+    #[serde(default)]
+    pub servers: Vec<Server>,
     #[serde(default)]
     next_id: u64,
     #[serde(default)]
     next_schedule_id: u64,
+    #[serde(default)]
+    next_server_id: u64,
 }
 
 impl Board {
@@ -254,17 +261,13 @@ impl Board {
     }
 
     /// Write the board to `path`, replacing the file in one step so that a crash mid-write
-    /// cannot leave half a board behind.
+    /// cannot leave half a board behind. Only this user can read it: the address of a tool
+    /// server can have a key in it.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let staged = path.with_extension("json.tmp");
-        std::fs::write(
-            &staged,
-            serde_json::to_vec_pretty(self).map_err(io::Error::other)?,
-        )?;
-        std::fs::rename(staged, path)
+        crate::servers::write_private(
+            path,
+            &serde_json::to_vec_pretty(self).map_err(io::Error::other)?,
+        )
     }
 
     pub fn card(&self, id: u64) -> Option<&Card> {
@@ -382,6 +385,28 @@ impl Board {
         let before = self.schedules.len();
         self.schedules.retain(|schedule| schedule.id != id);
         self.schedules.len() != before
+    }
+
+    pub fn server(&self, id: u64) -> Option<&Server> {
+        self.servers.iter().find(|server| server.id == id)
+    }
+
+    pub fn server_mut(&mut self, id: u64) -> Option<&mut Server> {
+        self.servers.iter_mut().find(|server| server.id == id)
+    }
+
+    /// An id for a tool server that is about to be added. Ids are never used twice, so the
+    /// secrets kept for one that was removed cannot become another's.
+    pub fn new_server_id(&mut self) -> u64 {
+        let highest = self.servers.iter().map(|s| s.id).max().unwrap_or(0);
+        self.next_server_id = self.next_server_id.max(highest) + 1;
+        self.next_server_id
+    }
+
+    pub fn remove_server(&mut self, id: u64) -> bool {
+        let before = self.servers.len();
+        self.servers.retain(|server| server.id != id);
+        self.servers.len() != before
     }
 }
 

@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use crate::agent::{AgentCommand, AgentSpec, PermissionMode};
+use crate::agent::{Addresses, AgentCommand, AgentSpec, PermissionMode, ToolServer, Transport};
 use crate::event::{
     AgentEvent, Auth, NoticeLevel, PermissionRequest, RateLimit, RateWindow, SessionInfo,
     SubagentOutcome, TextKind, TurnOutcome, TurnSummary,
@@ -48,11 +48,69 @@ pub(crate) struct Opening {
     pub ephemeral: bool,
     /// The team's roles, each as (how its name appears in a task name, its name).
     pub roles: Vec<(String, String)>,
-    /// Tool servers the application itself provides. Their tools need no one's approval.
-    pub own_servers: Vec<String>,
+    /// The tool servers the agent is given, as the CLI's own settings write them.
+    pub servers: ServerSettings,
+    /// Those of them whose tools need no one's approval: the application's own, and any the
+    /// person said need not be asked about.
+    pub trusted_servers: Vec<String>,
+    /// Where those servers are, to be kept out of what is shown of the agent's work.
+    pub addresses: Addresses,
     /// Refuse to run on anything but a ChatGPT login.
     pub subscription_only: bool,
 }
+
+/// Tool servers as Codex's settings write them: what goes under `mcp_servers`, by name. It is
+/// said over the CLI's input when a conversation is opened, never on its command line, since
+/// it holds what each server is sent: keys and all.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct ServerSettings(pub serde_json::Map<String, Value>);
+
+impl ServerSettings {
+    /// `servers` in Codex's words. With `never_asks`, as for an agent that asks nothing of
+    /// anyone, their tools are all approved ahead of time: otherwise Codex refuses a tool it
+    /// would have had to ask about.
+    pub fn of(servers: &[ToolServer], never_asks: bool) -> Self {
+        let pairs = |pairs: &[(String, String)]| -> serde_json::Map<String, Value> {
+            pairs
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone().into()))
+                .collect()
+        };
+        let settings = servers.iter().map(|server| {
+            let mut settings = match &server.transport {
+                Transport::Http { url, headers } => {
+                    json!({ "url": url, "http_headers": pairs(headers) })
+                }
+                Transport::Command { program, args, env } => {
+                    json!({ "command": program, "args": args, "env": pairs(env) })
+                }
+            };
+            settings["tool_timeout_sec"] = (server.call_timeout_secs + 30).into();
+            // Codex gives a server ten seconds to start, which one that has to be fetched
+            // first does not always manage.
+            settings["startup_timeout_sec"] = STARTUP_SECS.into();
+            // Otherwise it asks before any tool the server does not mark as only reading.
+            settings["default_tools_approval_mode"] = if server.trusted || never_asks {
+                "approve"
+            } else {
+                "writes"
+            }
+            .into();
+            (server.name.clone(), settings)
+        });
+        Self(settings.collect())
+    }
+}
+
+/// Never what the servers are sent.
+impl std::fmt::Debug for ServerSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.0.keys()).finish()
+    }
+}
+
+/// How long a tool server gets to start, in seconds.
+const STARTUP_SECS: u64 = 30;
 
 impl Opening {
     pub fn new(spec: &AgentSpec, instructions: Option<String>, subscription_only: bool) -> Self {
@@ -69,11 +127,17 @@ impl Opening {
                 .iter()
                 .map(|role| (task_prefix(&role.name), role.name.clone()))
                 .collect(),
-            own_servers: spec
+            servers: ServerSettings::of(
+                &spec.tool_servers,
+                spec.permission_mode == PermissionMode::Bypass,
+            ),
+            trusted_servers: spec
                 .tool_servers
                 .iter()
+                .filter(|server| server.trusted)
                 .map(|server| server.name.clone())
                 .collect(),
+            addresses: Addresses::of(&spec.tool_servers),
             subscription_only,
         }
     }
@@ -216,6 +280,11 @@ impl Decoder {
             version: None,
             dead: false,
         }
+    }
+
+    /// Where the servers this agent was given are.
+    pub fn addresses(&self) -> &Addresses {
+        &self.opening.addresses
     }
 
     /// Say hello. The server answers nothing else until this is done.
@@ -506,6 +575,11 @@ impl Decoder {
         });
         if let Some(model) = &opening.model {
             params["model"] = model.clone().into();
+        }
+        // On top of the servers the person's own Codex settings name. Said however the
+        // conversation is opened: servers belong to this run of it, not to the conversation.
+        if !opening.servers.0.is_empty() {
+            params["config"] = json!({ "mcp_servers": opening.servers.0 });
         }
         let method = match (&opening.resume, opening.fork) {
             (Some(thread), true) => {
@@ -1262,8 +1336,9 @@ impl Decoder {
                     );
                     return out.events.push(notice(NoticeLevel::Warn, &text));
                 }
-                if self.opening.own_servers.iter().any(|own| own == server) {
-                    // The application answers for its own tools; nobody needs to be asked.
+                if self.opening.trusted_servers.iter().any(|own| own == server) {
+                    // The application answers for its own tools, and the person said these
+                    // others need not be asked about.
                     return out.replies.push(json!({
                         "id": id,
                         "result": { "action": "accept", "content": {}, "_meta": { "persist": "session" } },

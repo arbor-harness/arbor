@@ -22,7 +22,7 @@ use tokio::time::timeout;
 
 use crate::agent::{
     AgentCommand, AgentHandle, AgentSpec, ModelChoice, Provider, ProviderInfo, ProviderStatus,
-    Role, SignInCommand, SpawnError, Stage, WorkerModels,
+    Role, ServerReport, SignInCommand, SpawnError, Stage, ToolServer, WorkerModels,
 };
 use crate::event::{AgentEvent, NoticeLevel};
 use crate::process::{Io, pump, remember, terminate, write_line};
@@ -100,27 +100,11 @@ impl Codex {
         }
     }
 
+    /// The CLI as an agent for `spec` is started. Its tool servers are not on this command
+    /// line, which every user of the machine can read, nor in its environment: they are said
+    /// over its input when the conversation is opened.
     fn command(&self, spec: &AgentSpec) -> Command {
         let mut command = self.server();
-        for (at, server) in spec.tool_servers.iter().enumerate() {
-            // The token goes in through the environment and is referred to by name here:
-            // command lines are visible to every user of the machine, environments are not.
-            let variable = format!("ARBOR_TOOL_TOKEN_{at}");
-            command.args([
-                "-c",
-                &format!(
-                    // Codex asks before calling a tool server's tools unless told the server
-                    // is approved. These are the application's own, which it answers for.
-                    "mcp_servers.{}={{ url = {}, bearer_token_env_var = {}, tool_timeout_sec = {}, \
-                     default_tools_approval_mode = \"approve\" }}",
-                    server.name,
-                    toml_string(&server.url),
-                    toml_string(&variable),
-                    server.call_timeout_secs + 30,
-                ),
-            ]);
-            command.env(variable, &server.token);
-        }
         if let Some(effort) = spec.effort.as_deref().filter(|e| !e.trim().is_empty()) {
             // As a setting rather than with each turn, so that it holds however the
             // conversation is opened: new, continued or copied.
@@ -267,6 +251,41 @@ impl Provider for Codex {
 
     fn worker_models(&self) -> WorkerModels {
         WorkerModels::Told
+    }
+
+    fn takes_servers(&self) -> bool {
+        true
+    }
+
+    fn check_servers(
+        &self,
+        servers: &[ToolServer],
+        cwd: &Path,
+    ) -> Option<Pin<Box<dyn Future<Output = Vec<ServerReport>> + Send>>> {
+        let mut command = self.server();
+        // What it logs as it goes is not read here, and unread it would fill up and stop it.
+        command.current_dir(cwd).stderr(Stdio::null());
+        // Nothing of a server is on the command line: it is said over the CLI's input.
+        let settings = decode::ServerSettings::of(servers, false);
+        let names: Vec<String> = servers.iter().map(|server| server.name.clone()).collect();
+        let cwd = cwd.display().to_string();
+        Some(Box::pin(async move {
+            let found = match command.spawn() {
+                Ok(child) => try_servers(child, &names, settings, cwd).await,
+                Err(error) => Err(format!("Codex could not be started: {error}")),
+            };
+            names
+                .into_iter()
+                .map(|name| match &found {
+                    Ok(found) => found.report(name),
+                    Err(why) => ServerReport {
+                        name,
+                        tools: Vec::new(),
+                        problem: Some(why.clone()),
+                    },
+                })
+                .collect()
+        }))
     }
 
     fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError> {
@@ -435,6 +454,212 @@ fn str_field(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
 
+/// How long the CLI gets to reach the servers it is asked to try. A server run through a
+/// package runner may have to be fetched first.
+const CHECK_DEADLINE: Duration = Duration::from_secs(45);
+
+/// What an app server said of the tool servers it was asked to try.
+#[derive(Default)]
+struct Tried {
+    /// How each one's start ended, by name: `None` for one that started, else why it did not.
+    started: Vec<(String, Option<String>)>,
+    /// What it lists of every server it has, once they have started.
+    listed: Vec<Value>,
+}
+
+impl Tried {
+    fn report(&self, name: String) -> ServerReport {
+        let failed = |problem: String| ServerReport {
+            name: name.clone(),
+            tools: Vec::new(),
+            problem: Some(problem),
+        };
+        let listed = self.listed.iter().find(|server| server["name"] == name.as_str());
+        let wants_sign_in = listed.is_some_and(|server| {
+            server["runtimeStatus"] == "authenticationRequired"
+                || server["authStatus"] == "notLoggedIn"
+        });
+        match self.started.iter().find(|(started, _)| *started == name) {
+            _ if wants_sign_in => failed(
+                "It wants signing in to in a browser, which cannot be done from Arbor yet. If \
+                 it takes a key instead, give it one."
+                    .to_owned(),
+            ),
+            Some((_, Some(why))) => failed(why.clone()),
+            None => failed("It had not answered when Codex stopped waiting.".to_owned()),
+            Some((_, None)) => {
+                // Tools are listed by name; older releases gave a list of them instead.
+                let tools = match listed.map(|server| &server["tools"]) {
+                    Some(Value::Object(tools)) => tools.keys().cloned().collect(),
+                    Some(Value::Array(tools)) => tools
+                        .iter()
+                        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                ServerReport {
+                    name,
+                    tools,
+                    problem: None,
+                }
+            }
+        }
+    }
+}
+
+/// Have a freshly started app server open a conversation with the tool servers in `settings`
+/// and nothing to do, watch them start, ask once what tools they have, and let it go. Says why
+/// not if it would not open one at all.
+async fn try_servers(
+    mut child: Child,
+    names: &[String],
+    settings: decode::ServerSettings,
+    cwd: String,
+) -> Result<Tried, String> {
+    let quiet = || "Codex stopped answering.".to_owned();
+    let mut stdin = child.stdin.take().ok_or_else(quiet)?;
+    let mut lines = BufReader::new(child.stdout.take().ok_or_else(quiet)?).lines();
+    let mut tried = Tried::default();
+    let mut talk = Talk {
+        stdin: &mut stdin,
+        lines: &mut lines,
+        names,
+        next: 0,
+    };
+
+    // Opening a conversation is what starts the servers. It is never kept, and nothing is
+    // asked in it.
+    let deadline = tokio::time::Instant::now() + CHECK_DEADLINE;
+    let opened = tokio::time::timeout_at(deadline, async {
+        let hello = json!({ "clientInfo": { "name": "arbor", "title": "Arbor", "version": env!("CARGO_PKG_VERSION") } });
+        talk.ask("initialize", hello, &mut tried).await?;
+        talk.say(json!({ "method": "initialized" })).await?;
+        let start = json!({
+            "cwd": cwd,
+            "approvalPolicy": "never",
+            "sandbox": "read-only",
+            "ephemeral": true,
+            "config": { "mcp_servers": settings.0 },
+        });
+        let opened = talk.ask("thread/start", start, &mut tried).await?;
+        Ok::<Value, String>(opened["thread"]["id"].clone())
+    })
+    .await
+    .unwrap_or_else(|_| Err("Codex did not open a conversation in time.".to_owned()));
+
+    let outcome = match opened {
+        Ok(thread) => {
+            // Until each has started or failed to, or time is up: whatever has not by then is
+            // reported as not answering.
+            let _ = tokio::time::timeout_at(deadline, talk.until_started(&mut tried)).await;
+            // Asked once, and given a little while of its own: it is what says which tools.
+            let list = talk.ask("mcpServerStatus/list", json!({ "threadId": thread }), &mut tried);
+            if let Ok(Ok(listed)) = timeout(LIST_DEADLINE, list).await {
+                tried.listed = listed["data"].as_array().cloned().unwrap_or_default();
+            }
+            Ok(tried)
+        }
+        Err(why) => Err(why),
+    };
+    drop(stdin);
+    terminate(&mut child).await;
+    outcome
+}
+
+/// How long the app server gets to list what its servers offer, once they have started.
+const LIST_DEADLINE: Duration = Duration::from_secs(15);
+
+/// One side of a conversation with an app server that is trying tool servers.
+struct Talk<'a> {
+    stdin: &'a mut ChildStdin,
+    lines: &'a mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    /// The servers being tried, by name.
+    names: &'a [String],
+    next: u64,
+}
+
+impl Talk<'_> {
+    async fn say(&mut self, message: Value) -> Result<(), String> {
+        write_line(self.stdin, &message)
+            .await
+            .map_err(|_| "Codex stopped answering.".to_owned())
+    }
+
+    /// The next thing the app server says, with how any server's start ended noted in `tried`.
+    async fn hear(&mut self, tried: &mut Tried) -> Result<Value, String> {
+        loop {
+            let line = match self.lines.next_line().await {
+                Ok(Some(line)) => line,
+                _ => return Err("Codex stopped answering.".to_owned()),
+            };
+            if let Ok(message) = serde_json::from_str::<Value>(&line) {
+                note_start(&message, self.names, tried);
+                return Ok(message);
+            }
+        }
+    }
+
+    /// Ask for `method` and return its result, or why it was refused.
+    async fn ask(&mut self, method: &str, params: Value, tried: &mut Tried) -> Result<Value, String> {
+        self.next += 1;
+        let id = self.next;
+        self.say(json!({ "id": id, "method": method, "params": params }))
+            .await?;
+        loop {
+            let message = self.hear(tried).await?;
+            if message["id"].as_u64() == Some(id) && message.get("method").is_none() {
+                return match message["error"]["message"].as_str() {
+                    Some(why) => Err(why.trim().to_owned()),
+                    None => Ok(message["result"].clone()),
+                };
+            }
+        }
+    }
+
+    /// Listen until every server being tried has started or failed to.
+    async fn until_started(&mut self, tried: &mut Tried) {
+        let started = |tried: &Tried| {
+            self.names
+                .iter()
+                .all(|name| tried.started.iter().any(|(started, _)| started == name))
+        };
+        while !started(tried) {
+            if self.hear(tried).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// If `message` is the app server saying how the start of one of the servers called `names`
+/// ended, keep that.
+fn note_start(message: &Value, names: &[String], tried: &mut Tried) {
+    if message["method"] != "mcpServer/startupStatus/updated" {
+        return;
+    }
+    let params = &message["params"];
+    let Some(name) = params["name"]
+        .as_str()
+        .filter(|name| names.iter().any(|known| known == name))
+    else {
+        return;
+    };
+    let ended = match params["status"].as_str() {
+        Some("ready") => None,
+        Some("failed") => Some(match params["error"].as_str().map(str::trim) {
+            Some(why) if why.contains("No such file or directory") => {
+                "Its command was not found on this computer.".to_owned()
+            }
+            Some(why) if !why.is_empty() => why.to_owned(),
+            _ => "It could not be started.".to_owned(),
+        }),
+        Some("cancelled") => Some("Codex gave up starting it.".to_owned()),
+        _ => return,
+    };
+    tried.started.retain(|(started, _)| started != name);
+    tried.started.push((name.to_owned(), ended));
+}
+
 struct Found {
     version: Option<String>,
     /// The answer to `account/read`.
@@ -567,6 +792,9 @@ async fn run(
     let mut last_errors: VecDeque<String> = VecDeque::new();
     // Whether stopping was this side's idea, as opposed to the CLI going away by itself.
     let mut stopping = false;
+    // What Codex and its servers say in their own words can quote a server's address, key and
+    // all: it is cut back to the site before anything is shown or kept.
+    let addresses = decoder.addresses().clone();
 
     decoder.start(&mut out);
     'session: loop {
@@ -576,7 +804,7 @@ async fn run(
             }
         }
         for event in out.events.drain(..) {
-            if events.send(event).is_err() {
+            if events.send(addresses.hide_in(event)).is_err() {
                 stopping = true;
                 break 'session;
             }
@@ -617,7 +845,7 @@ async fn run(
         }
     }
     for event in out.events.drain(..) {
-        let _ = events.send(event);
+        let _ = events.send(addresses.hide_in(event));
     }
     if !stopping {
         let mut text = "Codex stopped by itself.".to_owned();
@@ -625,10 +853,10 @@ async fn run(
             text.push('\n');
             text.push_str(line);
         }
-        let _ = events.send(AgentEvent::Notice {
+        let _ = events.send(addresses.hide_in(AgentEvent::Notice {
             level: NoticeLevel::Error,
             text,
-        });
+        }));
     }
     let _ = events.send(AgentEvent::Exited { code });
 }
@@ -638,7 +866,6 @@ mod tests {
     use super::*;
     use crate::agent::ToolServer;
     use crate::process::STDERR_KEPT;
-    use std::ffi::OsStr;
 
     fn args(command: &Command) -> Vec<String> {
         command
@@ -667,39 +894,135 @@ mod tests {
         );
     }
 
+    fn servers() -> Vec<ToolServer> {
+        use crate::agent::Transport;
+        vec![
+            ToolServer::own("arbor", "http://127.0.0.1:4000/mcp", "s3cret-token", 150),
+            // One the person set up at a web address, to be asked about first.
+            ToolServer {
+                name: "linear".into(),
+                transport: Transport::Http {
+                    url: "https://mcp.example.com/mcp".into(),
+                    headers: vec![("X-Api-Key".into(), "h3ader-key".into())],
+                },
+                trusted: false,
+                call_timeout_secs: 60,
+            },
+            // And one run as a command, which they said need not be asked about.
+            ToolServer {
+                name: "notes".into(),
+                transport: Transport::Command {
+                    program: "notes-server".into(),
+                    args: vec!["--root".into(), "/home/me/notes".into()],
+                    env: vec![("NOTES_KEY".into(), "env-k3y".into())],
+                },
+                trusted: true,
+                call_timeout_secs: 60,
+            },
+        ]
+    }
+
     #[test]
-    fn tool_servers_are_configured_without_putting_their_token_on_the_command_line() {
+    fn tool_servers_are_neither_on_the_command_line_nor_in_the_environment() {
         let spec = AgentSpec {
-            tool_servers: vec![ToolServer {
-                name: "arbor".into(),
-                url: "http://127.0.0.1:4000/mcp".into(),
-                token: "s3cret-token".into(),
-                call_timeout_secs: 150,
-            }],
+            tool_servers: servers(),
             ..AgentSpec::new("/work")
         };
-        let command = Codex::default().command(&spec);
-        let args = args(&command);
-        assert!(
-            args.iter().all(|arg| !arg.contains("s3cret-token")),
-            "{args:?}"
-        );
+        let codex = Codex::default();
+        let command = codex.command(&spec);
+        // They are said over the CLI's input when the conversation is opened.
+        assert_eq!(args(&command), ["app-server"]);
+        assert_eq!(command.as_std().get_envs().count(), 0);
+
+        let opening = codex.opening(&spec);
         assert_eq!(
-            args,
-            [
-                "app-server",
-                "-c",
-                "mcp_servers.arbor={ url = \"http://127.0.0.1:4000/mcp\", \
-                 bearer_token_env_var = \"ARBOR_TOOL_TOKEN_0\", tool_timeout_sec = 180, \
-                 default_tools_approval_mode = \"approve\" }",
-            ]
+            Value::Object(opening.servers.0.clone()),
+            json!({
+                "arbor": {
+                    "url": "http://127.0.0.1:4000/mcp",
+                    "http_headers": { "Authorization": "Bearer s3cret-token" },
+                    "tool_timeout_sec": 180,
+                    "startup_timeout_sec": 30,
+                    "default_tools_approval_mode": "approve",
+                },
+                "linear": {
+                    "url": "https://mcp.example.com/mcp",
+                    "http_headers": { "X-Api-Key": "h3ader-key" },
+                    "tool_timeout_sec": 90,
+                    "startup_timeout_sec": 30,
+                    // Codex asks before any tool the server does not mark as only reading.
+                    "default_tools_approval_mode": "writes",
+                },
+                "notes": {
+                    "command": "notes-server",
+                    "args": ["--root", "/home/me/notes"],
+                    "env": { "NOTES_KEY": "env-k3y" },
+                    "tool_timeout_sec": 90,
+                    "startup_timeout_sec": 30,
+                    "default_tools_approval_mode": "approve",
+                },
+            })
         );
-        let token = command
-            .as_std()
-            .get_envs()
-            .find(|(key, _)| *key == OsStr::new("ARBOR_TOOL_TOKEN_0"))
-            .and_then(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()));
-        assert_eq!(token.as_deref(), Some("s3cret-token"));
+        assert_eq!(opening.trusted_servers, ["arbor", "notes"]);
+        // What they are sent is not in anything that gets printed.
+        let printed = format!("{opening:?}");
+        assert!(!printed.contains("k3y") && !printed.contains("s3cret"), "{printed}");
+        assert!(printed.contains("linear"), "{printed}");
+
+        // An agent that asks nothing of anyone would be refused every tool it had to ask
+        // about, so for it they are all approved ahead of time.
+        let never_asks = AgentSpec {
+            permission_mode: crate::agent::PermissionMode::Bypass,
+            ..spec
+        };
+        let opening = codex.opening(&never_asks);
+        assert_eq!(
+            opening.servers.0["linear"]["default_tools_approval_mode"],
+            "approve"
+        );
+    }
+
+    #[test]
+    fn what_codex_says_of_the_servers_it_tried_becomes_a_report_for_each() {
+        let names = ["linear".to_owned(), "notes".to_owned(), "slow".to_owned(), "locked".to_owned()];
+        let mut tried = Tried::default();
+        let started = |name: &str, status: &str, error: Value| {
+            json!({ "method": "mcpServer/startupStatus/updated",
+                    "params": { "name": name, "status": status, "error": error } })
+        };
+        for message in [
+            started("linear", "starting", Value::Null),
+            started("linear", "ready", Value::Null),
+            started("notes", "failed", json!("MCP startup failed: No such file or directory (os error 2)")),
+            started("locked", "ready", Value::Null),
+            // A server of the person's own Codex settings, which nobody asked about.
+            started("node_repl", "failed", json!("boom")),
+            json!({ "method": "thread/started", "params": {} }),
+        ] {
+            note_start(&message, &names, &mut tried);
+        }
+        tried.listed = vec![
+            json!({ "name": "linear", "runtimeStatus": "connected", "authStatus": "bearerToken",
+                    "tools": { "list_issues": {}, "create_issue": {} } }),
+            json!({ "name": "locked", "runtimeStatus": "authenticationRequired",
+                    "authStatus": "notLoggedIn", "tools": {} }),
+        ];
+
+        let linear = tried.report("linear".into());
+        assert_eq!(linear.problem, None);
+        assert_eq!(linear.tools, ["create_issue", "list_issues"]);
+        let problem = |tried: &Tried, name: &str| tried.report(name.into()).problem.unwrap();
+        assert_eq!(
+            problem(&tried, "notes"),
+            "Its command was not found on this computer."
+        );
+        assert!(problem(&tried, "slow").contains("had not answered"));
+        assert!(problem(&tried, "locked").contains("signing in"));
+        assert_eq!(tried.started.len(), 3, "{:?}", tried.started);
+
+        // Failing after having started is what counts, and the reason is Codex's own.
+        note_start(&started("linear", "failed", json!(" HTTP 401 ")), &names, &mut tried);
+        assert_eq!(problem(&tried, "linear"), "HTTP 401");
     }
 
     #[test]

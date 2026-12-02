@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import { type Backend, connect } from './api';
 import { useDictation } from './dictation';
 import { projectOf, rememberProject, rememberProjects, rememberedProject, rememberedProjects } from './projects';
-import type { Card, Column, Command, Entry, Level, ProviderInfo, RateLimit, RunView, Schedule, SessionPrompt, Snapshot, TeamSuggestion, Update } from './types';
+import type { Card, Column, Command, Entry, Level, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamSuggestion, Update } from './types';
 
 export type View = { kind: 'board' } | { kind: 'schedules' } | { kind: 'feature'; card: number };
 
@@ -61,6 +61,10 @@ interface State {
   providers: ProviderInfo[];
   /** What every session is told from its start. */
   sessionPrompt: SessionPrompt;
+  /** The tool servers set up for every agent to use. */
+  servers: Server[];
+  /** Whether each server a form sent was saved, by the form's own number: null, or why not. */
+  serverSaved: Record<number, string | null>;
   /** Teams architects have proposed for the feature being described, by the request's number. */
   suggested: Record<number, TeamSuggestion>;
 
@@ -76,6 +80,8 @@ interface State {
   accountsOpen: boolean;
   /** The dialog for what every session is told from its start. */
   sessionPromptOpen: boolean;
+  /** The dialog for the tool servers every agent is given. */
+  serversOpen: boolean;
   /** A feature was just created to be started: open it as soon as it exists. */
   openNewCard: boolean;
   confirm: Confirm | null;
@@ -96,6 +102,7 @@ interface State {
   setNewFeatureOpen(open: boolean): void;
   setAccountsOpen(open: boolean): void;
   setSessionPromptOpen(open: boolean): void;
+  setServersOpen(open: boolean): void;
   /**
    * Show who is signed in to what and, if nobody is signed in to `provider`, start signing in
    * to it there and then: the browser opens without anything more being asked.
@@ -127,6 +134,8 @@ export const useStore = create<State>()((set, get) => ({
   defaultCwd: '',
   providers: [],
   sessionPrompt: { text: '', usual: '', changed: false },
+  servers: [],
+  serverSaved: {},
   suggested: {},
   view: { kind: 'board' },
   project: rememberedProject(),
@@ -135,6 +144,7 @@ export const useStore = create<State>()((set, get) => ({
   newFeatureOpen: false,
   accountsOpen: false,
   sessionPromptOpen: false,
+  serversOpen: false,
   openNewCard: false,
   confirm: null,
   toasts: [],
@@ -215,6 +225,7 @@ export const useStore = create<State>()((set, get) => ({
   setNewFeatureOpen: (open) => set({ newFeatureOpen: open, suggested: {} }),
   setAccountsOpen: (open) => set({ accountsOpen: open }),
   setSessionPromptOpen: (open) => set({ sessionPromptOpen: open }),
+  setServersOpen: (open) => set({ serversOpen: open }),
   account(provider) {
     set({ accountsOpen: true });
     const known = get().providers.find((p) => p.id === provider);
@@ -255,6 +266,7 @@ function fromSnapshot(snapshot: Snapshot): Partial<State> {
     defaultCwd: snapshot.default_cwd,
     providers: snapshot.providers,
     sessionPrompt: snapshot.session_prompt,
+    servers: snapshot.servers,
   };
 }
 
@@ -302,6 +314,10 @@ function applyUpdate(state: State, update: Update): Partial<State> {
     }
     case 'session_prompt':
       return { seq, sessionPrompt: update.prompt };
+    case 'servers':
+      return { seq, servers: update.servers };
+    case 'server_saved':
+      return { seq, serverSaved: { ...state.serverSaved, [update.request]: update.problem } };
     case 'notice': {
       const toast = { id: nextToast++, level: update.level, text: update.text };
       setTimeout(() => useStore.getState().dismissToast(toast.id), update.level === 'error' ? 12000 : 6000);

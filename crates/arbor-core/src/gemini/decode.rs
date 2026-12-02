@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use crate::agent::{AgentCommand, AgentSpec, PermissionMode};
+use crate::agent::{AgentCommand, AgentSpec, PermissionMode, Transport};
 use crate::event::{
     AgentEvent, Auth, NoticeLevel, PermissionRequest, SessionInfo, TextKind, TurnOutcome,
     TurnSummary,
@@ -49,7 +49,8 @@ pub(crate) struct Output {
 pub(crate) struct OwnServer {
     pub name: String,
     pub url: String,
-    pub token: String,
+    /// Sent with every call, as (name, value).
+    pub headers: Vec<(String, String)>,
 }
 
 /// What a session is opened with. Everything the decoder needs from an [`AgentSpec`].
@@ -85,13 +86,19 @@ impl Opening {
             instructions,
             resume: spec.resume.clone(),
             fork: spec.fork,
+            // The application's own only. The servers a person sets up are not handed to this
+            // CLI yet, and the application does not offer it any.
             servers: spec
                 .tool_servers
                 .iter()
-                .map(|server| OwnServer {
-                    name: server.name.clone(),
-                    url: server.url.clone(),
-                    token: server.token.clone(),
+                .filter(|server| server.trusted)
+                .filter_map(|server| match &server.transport {
+                    Transport::Http { url, headers } => Some(OwnServer {
+                        name: server.name.clone(),
+                        url: url.clone(),
+                        headers: headers.clone(),
+                    }),
+                    Transport::Command { .. } => None,
                 })
                 .collect(),
             subscription_only,
@@ -470,14 +477,16 @@ impl Decoder {
                 .servers
                 .iter()
                 .map(|server| {
+                    let headers: Vec<Value> = server
+                        .headers
+                        .iter()
+                        .map(|(name, value)| json!({ "name": name, "value": value }))
+                        .collect();
                     json!({
                         "type": "http",
                         "name": server.name,
                         "url": server.url,
-                        "headers": [{
-                            "name": "Authorization",
-                            "value": format!("Bearer {}", server.token),
-                        }],
+                        "headers": headers,
                     })
                 })
                 .collect()

@@ -9,11 +9,15 @@ use crate::event::{AgentEvent, NoticeLevel};
 pub(crate) const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_SUMMARY_CHARS: usize = 200;
 
-/// What a tool is called on screen. Tools from a tool server arrive as `mcp__server__tool`;
-/// the application's own read better as plain words.
+/// What a tool is called on screen. Tools from a tool server arrive as `mcp__server__tool`:
+/// the application's own read better as plain words, and another server's as the server and
+/// then the tool, each by the name it was given.
 pub(crate) fn display_name(tool: &str) -> String {
-    match tool.strip_prefix("mcp__arbor__") {
-        Some(own) => {
+    let Some(rest) = tool.strip_prefix("mcp__") else {
+        return tool.to_owned();
+    };
+    match rest.split_once("__") {
+        Some(("arbor", own)) => {
             let words = own.replace('_', " ");
             let mut letters = words.chars();
             match letters.next() {
@@ -21,7 +25,10 @@ pub(crate) fn display_name(tool: &str) -> String {
                 None => tool.to_owned(),
             }
         }
-        None => tool.to_owned(),
+        Some((server, name)) if !server.is_empty() && !name.is_empty() => {
+            format!("{server}: {name}")
+        }
+        _ => tool.to_owned(),
     }
 }
 

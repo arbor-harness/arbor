@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use arbor_core::codex::Codex;
 use arbor_core::event::{AgentEvent, Auth, NoticeLevel, TurnOutcome};
-use arbor_core::{AgentHandle, AgentSpec, Provider, ProviderStatus, SpawnError};
+use arbor_core::{AgentHandle, AgentSpec, Provider, ProviderStatus, SpawnError, ToolServer, Transport};
 use tempfile::TempDir;
 
 /// Speaks just enough of the app server's protocol to open a conversation and run one turn
@@ -350,4 +350,149 @@ async fn describing_a_cli_that_does_not_answer_gives_up() {
     let info = describe(DIES, None, true).await;
     assert_eq!(info.status, ProviderStatus::Unavailable);
     assert!(info.problem.unwrap().contains("did not answer"));
+}
+
+/// Opens a conversation and says how the start of its tool servers went: one is reached, one
+/// has no such command, and one is refused, in words that quote its address. Keeps what it was
+/// started with and what it was told when the conversation was opened.
+const STARTS_SERVERS: &str = r#"#!/bin/sh
+printf '%s\n' "$*" > "$0.args"
+env > "$0.env"
+while IFS= read -r line; do
+  id=${line#*\"id\":}; id=${id%%,*}
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{\"id\":$id,\"result\":{\"userAgent\":\"arbor/9.9.9 (test)\"}}" ;;
+    *'"method":"account/read"'*)
+      echo "{\"id\":$id,\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":null,\"planType\":\"plus\"},\"requiresOpenaiAuth\":true}}" ;;
+    *'"method":"thread/start"'*)
+      printf '%s\n' "$line" > "$0.opened"
+      echo "{\"id\":$id,\"result\":{\"thread\":{\"id\":\"th1\"},\"model\":\"gpt-big\",\"cwd\":\"/x\"}}"
+      echo '{"method":"mcpServer/startupStatus/updated","params":{"threadId":"th1","name":"linear","status":"starting","error":null}}'
+      echo '{"method":"mcpServer/startupStatus/updated","params":{"threadId":"th1","name":"linear","status":"ready","error":null}}'
+      echo '{"method":"mcpServer/startupStatus/updated","params":{"threadId":"th1","name":"notes","status":"failed","error":"MCP startup failed: No such file or directory (os error 2)"}}'
+      echo '{"method":"mcpServer/startupStatus/updated","params":{"threadId":"th1","name":"refused","status":"failed","error":"error sending request for url (https://mcp.example.com/s/k3y-in-the-address/mcp): 401 Unauthorized"}}'
+      ;;
+    *'"method":"mcpServerStatus/list"'*)
+      echo "{\"id\":$id,\"result\":{\"data\":[{\"name\":\"linear\",\"runtimeStatus\":\"connected\",\"authStatus\":\"bearerToken\",\"tools\":{\"list_issues\":{},\"create_issue\":{}}},{\"name\":\"node_repl\",\"runtimeStatus\":\"connected\",\"tools\":{\"js\":{}}}]}}" ;;
+  esac
+done
+"#;
+
+fn servers() -> Vec<ToolServer> {
+    let at = |name: &str| ToolServer {
+        name: name.into(),
+        transport: Transport::Http {
+            url: "https://mcp.example.com/s/k3y-in-the-address/mcp".into(),
+            headers: vec![("Authorization".into(), "Bearer h3ader-key".into())],
+        },
+        trusted: false,
+        call_timeout_secs: 150,
+    };
+    vec![
+        at("linear"),
+        ToolServer {
+            name: "notes".into(),
+            transport: Transport::Command {
+                program: "no-such-notes-server".into(),
+                args: vec!["--root".into(), "/home/me/notes".into()],
+                env: vec![("NOTES_KEY".into(), "env-k3y".into())],
+            },
+            trusted: true,
+            call_timeout_secs: 150,
+        },
+        at("refused"),
+    ]
+}
+
+/// Nothing the servers are given is where another user, or anything the CLI starts, could
+/// see it: Codex is told over its input.
+fn nothing_in_sight(dir: &Path) {
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    let (args, env) = (read("codex.args"), read("codex.env"));
+    assert_eq!(args.trim(), "app-server");
+    for hidden in ["k3y-in-the-address", "h3ader-key", "env-k3y"] {
+        assert!(!env.contains(hidden), "{hidden} in the environment");
+    }
+    let opened: serde_json::Value = serde_json::from_str(&read("codex.opened")).unwrap();
+    let told = &opened["params"]["config"]["mcp_servers"];
+    assert_eq!(
+        told["linear"]["http_headers"]["Authorization"],
+        "Bearer h3ader-key"
+    );
+    assert_eq!(told["notes"]["env"]["NOTES_KEY"], "env-k3y");
+    assert_eq!(told["linear"]["default_tools_approval_mode"], "writes");
+    assert_eq!(told["notes"]["default_tools_approval_mode"], "approve");
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn trying_servers_says_what_codex_made_of_each() {
+    let _guard = SPAWN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (dir, codex) = stand_in(STARTS_SERVERS);
+    let trying = codex.check_servers(&servers(), dir.path()).unwrap();
+    let reports = tokio::time::timeout(Duration::from_secs(20), trying)
+        .await
+        .unwrap();
+
+    let said: Vec<(&str, &[String], Option<&str>)> = reports
+        .iter()
+        .map(|report| {
+            (
+                report.name.as_str(),
+                report.tools.as_slice(),
+                report.problem.as_deref(),
+            )
+        })
+        .collect();
+    let found = ["create_issue".to_owned(), "list_issues".to_owned()];
+    assert_eq!(
+        said,
+        [
+            ("linear", &found[..], None),
+            ("notes", &[][..], Some("Its command was not found on this computer.")),
+            (
+                "refused",
+                &[][..],
+                // In Codex's words. Whoever shows this cuts the address back to its site.
+                Some("error sending request for url (https://mcp.example.com/s/k3y-in-the-address/mcp): 401 Unauthorized")
+            ),
+        ]
+    );
+    nothing_in_sight(dir.path());
+}
+
+#[tokio::test]
+async fn an_agent_is_told_its_servers_over_its_input_and_shows_no_address_in_full() {
+    let (dir, mut agent) = {
+        let _guard = SPAWN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (dir, codex) = stand_in(STARTS_SERVERS);
+        let spec = AgentSpec {
+            tool_servers: servers(),
+            ..AgentSpec::new(dir.path())
+        };
+        let agent = codex.spawn(&spec).unwrap();
+        (dir, agent)
+    };
+    // Both servers that could not be started are said, each once.
+    let mut said = Vec::new();
+    while said.len() < 2 {
+        if let AgentEvent::Notice { level, text } = next(&mut agent).await {
+            assert_eq!(level, NoticeLevel::Warn, "{text}");
+            said.push(text);
+        }
+    }
+    assert!(said[0].contains("\"notes\""), "{said:?}");
+    // What Codex said of the other quoted its address, key and all. What is shown, and kept
+    // with the session, has the site and no more.
+    assert_eq!(
+        said[1],
+        "Codex could not reach the \"refused\" tools: error sending request for url \
+         (https://mcp.example.com/…): 401 Unauthorized"
+    );
+    nothing_in_sight(dir.path());
 }

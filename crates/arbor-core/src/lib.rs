@@ -14,6 +14,7 @@
 //! - [`raise`]: giving a worker more to think with when its task is beyond it.
 //! - [`document`]: reading a Markdown file an agent wrote, to be shown formatted.
 //! - [`schedule`]: questions put to a session on a timer.
+//! - [`servers`]: tool servers the person set up for every agent to use, whichever CLI runs it.
 //! - `signin`: running a CLI's own sign-in for the person.
 //! - [`suggest`]: having the architect propose its own team for a feature.
 //! - [`shipped`]: the commits and pull requests a feature's agents shipped, as links.
@@ -39,6 +40,7 @@ mod process;
 pub mod raise;
 pub mod run;
 pub mod schedule;
+pub mod servers;
 pub mod shipped;
 mod signin;
 pub mod suggest;
@@ -49,7 +51,8 @@ mod wire;
 
 pub use agent::{
     AgentCommand, AgentController, AgentHandle, AgentSpec, ModelChoice, PermissionMode, Provider,
-    ProviderInfo, ProviderStatus, Role, SignIn, SignInCommand, SpawnError, Stage,
+    ProviderInfo, ProviderStatus, Role, ServerReport, SignIn, SignInCommand, SpawnError, Stage,
+    ToolServer, Transport,
 };
 pub use event::AgentEvent;
 pub use transcript::Transcript;

@@ -11,7 +11,12 @@
 //! `--resume ID`, `--fork`, `--ephemeral`, `--wire-log DIR`, `--bin PATH`,
 //! `--codex-config key=value` (repeatable), `--allow-api-key`, `--interrupt-after SECONDS`,
 //! `--then TEXT` (a second message, sent when the first turn ends), `--linger SECONDS` (keep
-//! the agent for a while after its last turn, to see what its sub-agents go on to do).
+//! the agent for a while after its last turn, to see what its sub-agents go on to do),
+//! `--servers FILE` (tool servers to give the agent: a JSON list of them, each as
+//! `{"name": …, "trusted": false, "call_timeout_secs": 150, "transport": {"kind": "command",
+//! "program": …, "args": […], "env": [[name, value], …]}}` or with `"transport": {"kind":
+//! "http", "url": …, "headers": [[name, value], …]}`), `--check-servers` (instead of running
+//! an agent, have the CLI try those servers and print what it made of each).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,7 +26,7 @@ use arbor_core::claude::ClaudeCode;
 use arbor_core::codex::Codex;
 use arbor_core::gemini::Gemini;
 use arbor_core::event::AgentEvent;
-use arbor_core::{AgentSpec, PermissionMode, Provider, Role};
+use arbor_core::{AgentSpec, PermissionMode, Provider, Role, ToolServer};
 
 #[tokio::main]
 async fn main() {
@@ -36,6 +41,7 @@ async fn main() {
     let mut subscription_only = true;
     let mut interrupt_after = None;
     let mut linger = None;
+    let mut check_servers = false;
 
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -80,6 +86,15 @@ async fn main() {
             "--interrupt-after" => {
                 interrupt_after = Some(value().parse::<f64>().unwrap_or_else(|_| usage("seconds")));
             }
+            "--servers" => {
+                let file = value();
+                let text = std::fs::read_to_string(&file)
+                    .unwrap_or_else(|error| usage(&format!("{file}: {error}")));
+                let servers: Vec<ToolServer> = serde_json::from_str(&text)
+                    .unwrap_or_else(|error| usage(&format!("{file}: {error}")));
+                spec.tool_servers.extend(servers);
+            }
+            "--check-servers" => check_servers = true,
             "--then" => prompts.push(value()),
             "--linger" => {
                 linger = Some(value().parse::<f64>().unwrap_or_else(|_| usage("seconds")));
@@ -119,6 +134,18 @@ async fn main() {
         other => usage(&format!("unknown provider {other}")),
     };
 
+    if check_servers {
+        let Some(trying) = provider.check_servers(&spec.tool_servers, &spec.cwd) else {
+            usage("this provider cannot try tool servers");
+        };
+        for report in trying.await {
+            match report.problem {
+                Some(problem) => println!("{}: not reached. {problem}", report.name),
+                None => println!("{}: reached. Tools: {}", report.name, report.tools.join(", ")),
+            }
+        }
+        return;
+    }
     if prompts.is_empty() {
         // Nothing to say: report what the provider offers instead.
         let info = provider.describe().await;

@@ -2,6 +2,9 @@
 //! making sure it is gone when asked. Shared by every adapter.
 
 use std::collections::VecDeque;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
@@ -170,4 +173,239 @@ pub(crate) fn remember(kept: &mut VecDeque<String>, line: &str) {
         kept.pop_front();
     }
     kept.push_back(plain.to_owned());
+}
+
+/// A file only this user can read, for telling a CLI what must be neither on its command line,
+/// which every user of the machine can read, nor in its environment, which it hands on to
+/// everything it starts. The file is removed when this is dropped.
+#[derive(Debug)]
+pub(crate) struct PrivateFile(PathBuf);
+
+impl PrivateFile {
+    /// Write `contents` to a new file in a folder that is this user's alone.
+    pub fn new(contents: &[u8]) -> io::Result<Self> {
+        Self::within(&private_dir()?, contents)
+    }
+
+    fn within(dir: &Path, contents: &[u8]) -> io::Result<Self> {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+
+        sweep(dir);
+        let name = format!(
+            "{}-{}.json",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        );
+        Self::create(dir.join(name), contents)
+    }
+
+    fn create(path: PathBuf, contents: &[u8]) -> io::Result<Self> {
+        use std::io::Write;
+
+        let mut options = std::fs::OpenOptions::new();
+        // Never one that is already there: nothing put in its place is written through.
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&path) {
+            // Nothing of this copy's has had this name, so what has it was left by an earlier
+            // copy that was given the same process number and was killed before it could
+            // clear up. The sweep took it for this copy's own.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                std::fs::remove_file(&path)?;
+                options.open(&path)?
+            }
+            opened => opened?,
+        };
+        let kept = Self(path);
+        file.write_all(contents)?;
+        Ok(kept)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for PrivateFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The folder such files are kept in: one that nobody else can look into, made if need be. On
+/// Linux that is under the folder the system keeps for this user alone, which is never
+/// written to a disk and is emptied when they log out.
+fn private_dir() -> io::Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        let me = nix::unistd::getuid().as_raw();
+        let dir = match std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
+            Some(runtime) => PathBuf::from(runtime).join("arbor"),
+            None => std::env::temp_dir().join(format!("arbor-{me}")),
+        };
+        claim(&dir, me)?;
+        Ok(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        let dir = std::env::temp_dir().join("arbor");
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+}
+
+/// Make `dir` a folder that only the user numbered `me` can look into. One that is theirs
+/// already is closed to everyone else if it was not. One that is somebody else's, or not a
+/// folder at all, is refused: where anyone can make folders, anyone can make one of this name.
+#[cfg(unix)]
+fn claim(dir: &Path, me: u32) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let found = std::fs::symlink_metadata(dir)?;
+    if !found.is_dir() || found.uid() != me {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} is not a folder of this user's own, so nothing private can be kept there",
+                dir.display()
+            ),
+        ));
+    }
+    if found.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Remove the files left in `dir` by copies of the application that are no longer running:
+/// one that was killed never got to remove its own. Each file is named for the process that
+/// wrote it.
+fn sweep(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let writer = name
+            .to_string_lossy()
+            .split_once('-')
+            .and_then(|(pid, _)| pid.parse::<u32>().ok());
+        if writer.is_some_and(|pid| !is_running(pid)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+#[cfg(unix)]
+fn is_running(pid: u32) -> bool {
+    use nix::errno::Errno;
+    use nix::sys::signal::kill;
+    use nix::unistd::Pid;
+
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    // No signal is sent: this only asks whether there is anyone to send one to.
+    !matches!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH))
+}
+
+#[cfg(not(unix))]
+fn is_running(_pid: u32) -> bool {
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_private_file_is_this_users_alone_and_goes_when_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = PrivateFile::within(dir.path(), b"{\"key\":\"s3cret\"}").unwrap();
+        let path = file.path().to_owned();
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"key\":\"s3cret\"}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // Two at once do not share a name.
+        let other = PrivateFile::within(dir.path(), b"x").unwrap();
+        assert_ne!(other.path(), path);
+        drop(file);
+        assert!(!path.exists());
+        assert!(other.path().exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_left_by_a_copy_that_is_gone_are_swept_and_others_are_left() {
+        let dir = tempfile::tempdir().unwrap();
+        // No process has a number this high; this one, plainly, is running.
+        let gone = dir.path().join("4194999-0.json");
+        let ours = dir.path().join(format!("{}-999.json", std::process::id()));
+        let unrelated = dir.path().join("notes.txt");
+        for path in [&gone, &ours, &unrelated] {
+            std::fs::write(path, "x").unwrap();
+        }
+        let _file = PrivateFile::within(dir.path(), b"y").unwrap();
+        assert!(!gone.exists());
+        assert!(ours.exists() && unrelated.exists());
+    }
+
+    #[test]
+    fn a_file_left_under_this_copys_own_number_does_not_stand_in_the_way() {
+        // An earlier copy with the same process number was killed and left this behind. It
+        // looks like one of this copy's own, so it is never swept.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{}-0.json", std::process::id()));
+        std::fs::write(&path, "left behind").unwrap();
+        let file = PrivateFile::create(path.clone(), b"fresh").unwrap();
+        assert_eq!(std::fs::read(file.path()).unwrap(), b"fresh");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_for_private_files_is_closed_to_everyone_else() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |dir: &Path| std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+        let dir = private_dir().unwrap();
+        assert_eq!(mode(&dir) & 0o077, 0, "{}", dir.display());
+
+        let me = nix::unistd::getuid().as_raw();
+        let within = tempfile::tempdir().unwrap();
+        // Made if it is not there, and closed if it was this user's but open.
+        let fresh = within.path().join("fresh");
+        claim(&fresh, me).unwrap();
+        assert_eq!(mode(&fresh), 0o700);
+        let open = within.path().join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        claim(&open, me).unwrap();
+        assert_eq!(mode(&open), 0o700);
+        // Somebody else's, or no folder at all, is refused.
+        assert!(claim(&open, me + 1).is_err());
+        let file = within.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        assert!(claim(&file, me).is_err());
+        let link = within.path().join("link");
+        std::os::unix::fs::symlink(&open, &link).unwrap();
+        assert!(claim(&link, me).is_err());
+    }
 }

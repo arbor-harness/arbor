@@ -651,6 +651,69 @@ fn continuing_and_copying_a_conversation_use_their_own_requests() {
 }
 
 #[test]
+fn tool_servers_are_said_however_the_conversation_is_opened() {
+    use crate::agent::Transport;
+    let servers = vec![
+        ToolServer::own("arbor", "http://127.0.0.1:4000/mcp", "s3cret", 150),
+        ToolServer {
+            name: "notes".into(),
+            transport: Transport::Command {
+                program: "notes-server".into(),
+                args: vec!["--root".into(), "/home/me/notes".into()],
+                env: vec![("NOTES_KEY".into(), "k3y".into())],
+            },
+            trusted: false,
+            call_timeout_secs: 150,
+        },
+    ];
+    let opening_request = |resume: Option<&str>, fork: bool, servers: &[ToolServer]| {
+        let spec = AgentSpec {
+            resume: resume.map(str::to_owned),
+            fork,
+            tool_servers: servers.to_vec(),
+            ..spec()
+        };
+        let mut decoder = decoder(&spec);
+        let mut out = Output::default();
+        open(&mut decoder, &mut out, json!({ "type": "chatgpt" }));
+        out.replies[3].clone()
+    };
+    // New, continued or copied: the servers belong to this run of the conversation, and a
+    // conversation that is reopened does not bring the ones it had.
+    for (method, resume, fork) in [
+        ("thread/start", None, false),
+        ("thread/resume", Some("earlier"), false),
+        ("thread/fork", Some("earlier"), true),
+    ] {
+        let request = opening_request(resume, fork, &servers);
+        assert_eq!(request["method"], method);
+        assert_eq!(
+            request["params"]["config"],
+            json!({ "mcp_servers": {
+                "arbor": {
+                    "url": "http://127.0.0.1:4000/mcp",
+                    "http_headers": { "Authorization": "Bearer s3cret" },
+                    "tool_timeout_sec": 180,
+                    "startup_timeout_sec": 30,
+                    "default_tools_approval_mode": "approve",
+                },
+                "notes": {
+                    "command": "notes-server",
+                    "args": ["--root", "/home/me/notes"],
+                    "env": { "NOTES_KEY": "k3y" },
+                    "tool_timeout_sec": 180,
+                    "startup_timeout_sec": 30,
+                    "default_tools_approval_mode": "writes",
+                },
+            } }),
+            "{method}"
+        );
+    }
+    // With none, Codex's own settings are left exactly as they are.
+    assert!(opening_request(None, false, &[])["params"].get("config").is_none());
+}
+
+#[test]
 fn a_conversation_that_cannot_be_reopened_says_so_and_ends() {
     let spec = AgentSpec {
         resume: Some("gone".into()),
@@ -1229,7 +1292,8 @@ fn the_applications_own_tools_read_as_plain_words() {
         })
     );
 
-    // Another server's tools keep their full names, and a failure carries its reason.
+    // Another server's tools go by the server and then the tool, and a failure carries its
+    // reason.
     let mut out = Output::default();
     let other = |status: &str, error: Value| {
         json!({ "type": "mcpToolCall", "id": "m2", "server": "github", "tool": "search", "status": status,
@@ -1251,7 +1315,7 @@ fn the_applications_own_tools_read_as_plain_words() {
     );
     assert!(
         matches!(&out.events[0], AgentEvent::ToolCall { name, summary, .. }
-        if name == "mcp__github__search" && summary.is_empty())
+        if name == "github: search" && summary.is_empty())
     );
     assert_eq!(
         out.events.last(),
@@ -1344,12 +1408,7 @@ fn request_ids(out: &Output) -> Vec<String> {
 #[test]
 fn the_applications_own_tools_are_approved_without_asking_anyone() {
     let spec = AgentSpec {
-        tool_servers: vec![ToolServer {
-            name: "arbor".into(),
-            url: "http://127.0.0.1:1/mcp".into(),
-            token: "t".into(),
-            call_timeout_secs: 150,
-        }],
+        tool_servers: vec![ToolServer::own("arbor", "http://127.0.0.1:1/mcp", "t", 150)],
         ..spec()
     };
     let mut decoder = opened(&spec);
@@ -1367,6 +1426,31 @@ fn the_applications_own_tools_are_approved_without_asking_anyone() {
     assert!(out.events.is_empty());
     assert_eq!(out.replies[0]["id"], 7);
     assert_eq!(out.replies[0]["result"]["action"], "accept");
+
+    // So are those of a server the person set up and said need not be asked about. One they
+    // left to be asked about is put to them like anyone else's.
+    let theirs = |name: &str, trusted: bool| ToolServer {
+        name: name.into(),
+        transport: crate::agent::Transport::Http {
+            url: "https://example.test/mcp".into(),
+            headers: Vec::new(),
+        },
+        trusted,
+        call_timeout_secs: 150,
+    };
+    let mut set_up = opened(&AgentSpec {
+        tool_servers: vec![theirs("notes", true), theirs("linear", false)],
+        ..super::tests::spec()
+    });
+    let out = after(&mut set_up, ask("notes"));
+    assert!(out.events.is_empty());
+    assert_eq!(out.replies[0]["result"]["action"], "accept");
+    let out = after(&mut set_up, ask("linear"));
+    assert!(out.replies.is_empty());
+    assert!(matches!(
+        out.events.first(),
+        Some(AgentEvent::PermissionRequest(request)) if request.tool == "linear: search"
+    ));
 
     // Anyone else's tools are for the person to decide on.
     let out = after(&mut decoder, ask("github"));

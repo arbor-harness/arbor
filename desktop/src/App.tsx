@@ -7,6 +7,7 @@ import { DictationKeys, DictationSettings, DictationSetup } from './components/D
 import { Feature } from './components/Feature';
 import { NewFeatureDialog } from './components/NewFeature';
 import { Schedules } from './components/Schedules';
+import { ServersDialog } from './components/Servers';
 import { Sidebar } from './components/Sidebar';
 import { SessionPromptDialog } from './components/SystemPrompt';
 import { Spinner } from './components/ui';
@@ -43,6 +44,7 @@ export function App() {
       <NewFeatureDialog />
       <AccountsDialog />
       <SessionPromptDialog />
+      <ServersDialog />
       <DictationSetup />
       <DictationSettings />
       <DictationKeys />

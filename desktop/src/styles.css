@@ -2627,3 +2627,85 @@ select:focus {
 .move-when {
   color: var(--text-3);
 }
+
+/* ---------------------------------------------------------------- tool servers (MCP) */
+
+.servers-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--radius);
+  border: 1px dashed var(--border-strong);
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.servers-empty > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.servers-empty .mono {
+  color: var(--text-2);
+  user-select: text;
+  -webkit-user-select: text;
+}
+/* One server: its switch, its name and where it is, then what each provider made of it. */
+.server .account-head {
+  gap: 10px;
+}
+.server .account-head .icon-btn {
+  width: 26px;
+  height: 26px;
+}
+.server .account-head .icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.server .account-head .icon-btn + .icon-btn {
+  margin-left: -6px;
+}
+.server-where {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+.server.is-off .account-name,
+.server.is-off .server-where {
+  opacity: 0.55;
+}
+.server .account-line {
+  align-items: baseline;
+}
+.server .account-line > .dot,
+.server .account-line > .spinner {
+  align-self: center;
+}
+.server .account-line b {
+  font-weight: 600;
+  color: var(--text);
+}
+.server-note {
+  color: var(--text-3);
+  font-size: 12px;
+}
+/* The headers or variables of a server being set up: a name and a value each. */
+.secrets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.secret {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+/* What stands in the way of saving a server, at the foot of its form. */
+.server-problem {
+  margin-top: 14px;
+}

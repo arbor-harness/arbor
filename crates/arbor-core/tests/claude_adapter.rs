@@ -7,9 +7,11 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use tokio::time::timeout;
+
 use arbor_core::claude::ClaudeCode;
 use arbor_core::event::{AgentEvent, TurnOutcome};
-use arbor_core::{AgentHandle, AgentSpec, Provider, ProviderStatus, SpawnError};
+use arbor_core::{AgentHandle, AgentSpec, Provider, ProviderStatus, SpawnError, ToolServer, Transport};
 use tempfile::TempDir;
 
 /// Speaks just enough of the headless protocol for one turn that needs an approval.
@@ -310,4 +312,99 @@ async fn signing_in_runs_the_clis_own_sign_in() {
         .collect();
     assert_eq!(args, ["auth", "login"]);
     assert!(sign_in.accepts_code);
+}
+
+/// Keeps what it was started with for the test to read, and says of its tool servers that
+/// one is still being reached the first time it is asked, and reached the second.
+const TRIES_SERVERS: &str = r#"#!/bin/sh
+printf '%s\n' "$*" > "$0.args"
+env > "$0.env"
+prev=
+for arg in "$@"; do
+  if [ "$prev" = --mcp-config ]; then printf '%s' "$arg" > "$0.told"; cp "$arg" "$0.config"; fi
+  prev=$arg
+done
+asked=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"mcp_status"'*)
+      id=${line#*\"request_id\":\"}; id=${id%%\"*}
+      asked=$((asked + 1))
+      if [ "$asked" -lt 2 ]; then status=pending; else status=connected; fi
+      echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\",\"response\":{\"mcpServers\":[{\"name\":\"linear\",\"status\":\"$status\",\"tools\":[{\"name\":\"list_issues\"},{\"name\":\"create_issue\"}]},{\"name\":\"notes\",\"status\":\"failed\",\"error\":\"ENOENT: no such file or directory, posix_spawn\"}]}}}"
+      ;;
+  esac
+done
+"#;
+
+fn servers() -> Vec<ToolServer> {
+    vec![
+        ToolServer {
+            name: "linear".into(),
+            transport: Transport::Http {
+                url: "https://mcp.example.com/s/k3y-in-the-address/mcp".into(),
+                headers: vec![("Authorization".into(), "Bearer h3ader-key".into())],
+            },
+            trusted: false,
+            call_timeout_secs: 150,
+        },
+        ToolServer {
+            name: "notes".into(),
+            transport: Transport::Command {
+                program: "no-such-notes-server".into(),
+                args: vec!["--root".into(), "/home/me/notes".into()],
+                env: vec![("NOTES_KEY".into(), "env-k3y".into())],
+            },
+            trusted: true,
+            call_timeout_secs: 150,
+        },
+    ]
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn trying_servers_says_what_the_cli_made_of_each_and_keeps_their_keys_out_of_sight() {
+    let _guard = SPAWN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("claude");
+    std::fs::write(&binary, TRIES_SERVERS).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = ClaudeCode {
+        binary: binary.clone(),
+        ..ClaudeCode::default()
+    };
+    let trying = claude.check_servers(&servers(), dir.path()).unwrap();
+    let reports = timeout(Duration::from_secs(20), trying).await.unwrap();
+
+    // It was asked again until the one still being reached had been.
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[0].name, "linear");
+    assert_eq!(reports[0].problem, None);
+    assert_eq!(reports[0].tools, ["list_issues", "create_issue"]);
+    assert_eq!(reports[1].name, "notes");
+    assert!(reports[1].tools.is_empty());
+    assert_eq!(
+        reports[1].problem.as_deref(),
+        Some("Its command was not found on this computer.")
+    );
+
+    // What the servers are given was in a file only this user could read, and nowhere that
+    // another user, or anything the CLI starts, could see it.
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    let (args, env) = (read("claude.args"), read("claude.env"));
+    for hidden in ["k3y-in-the-address", "h3ader-key", "env-k3y"] {
+        assert!(!args.contains(hidden), "{hidden} on the command line: {args}");
+        assert!(!env.contains(hidden), "{hidden} in the environment");
+    }
+    assert!(args.contains("--strict-mcp-config"), "{args}");
+    let config: serde_json::Value = serde_json::from_str(&read("claude.config")).unwrap();
+    assert_eq!(
+        config["mcpServers"]["linear"]["headers"]["Authorization"],
+        "Bearer h3ader-key"
+    );
+    assert_eq!(config["mcpServers"]["notes"]["env"]["NOTES_KEY"], "env-k3y");
+    // The file is gone once the CLI has.
+    assert!(!Path::new(&read("claude.told")).exists());
 }

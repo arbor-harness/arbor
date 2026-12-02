@@ -285,7 +285,55 @@ export interface ProviderInfo {
   needs_sign_in: boolean;
   /** A sign-in that is under way. */
   sign_in: SignIn | null;
+  /** Whether its agents are given the tool servers set up in Arbor. */
+  tool_servers: boolean;
 }
+
+/** How a tool server is reached: by a command run on this computer, or at a web address. */
+export type Reach =
+  | { kind: 'command'; command: string; /** The environment variables it is given, by name. */ env: string[] }
+  | { kind: 'url'; url: string; /** The headers sent with every call, by name. */ headers: string[] };
+
+/** What one provider's app made of a tool server when it was asked to try it. */
+export interface ServerCheck {
+  provider: string;
+  label: string;
+  /** The tools it found there. */
+  tools: string[];
+  /** Why it could not reach the server; null when it did. */
+  problem: string | null;
+}
+
+/**
+ * A tool server (MCP) set up for every agent to use. What it is trusted with never comes here:
+ * only the names its keys and values go under.
+ */
+export type Server = {
+  id: number;
+  /** How its tools are named for agents. */
+  name: string;
+  /** Switched off, it is kept but no agent is given it. */
+  enabled: boolean;
+  /** Agents may use any of its tools without asking. */
+  trusted: boolean;
+  /** Why agents are not given it as it stands: something it needs is no longer on this computer. */
+  problem: string | null;
+  /** The providers' apps are being asked to try it. */
+  checking: boolean;
+  /** What each made of it when last tried. Empty until it has been tried. */
+  checks: ServerCheck[];
+} & Reach;
+
+/** One secret of a server: an environment variable or a header. Null keeps the value already saved. */
+export interface Secret {
+  name: string;
+  value: string | null;
+}
+
+export type ServerDraft = { name: string; enabled: boolean; trusted: boolean } & (
+  | { kind: 'command'; command: string; env: Secret[] }
+  | { kind: 'url'; url: string; headers: Secret[] }
+);
 
 export interface Snapshot {
   seq: number;
@@ -297,6 +345,7 @@ export interface Snapshot {
   /** The first is offered by default. */
   providers: ProviderInfo[];
   session_prompt: SessionPrompt;
+  servers: Server[];
   warnings: string[];
 }
 
@@ -310,6 +359,9 @@ export type Update = { seq: number } & (
   | { type: 'providers'; providers: ProviderInfo[] }
   | ({ type: 'team_suggested'; request: number } & TeamSuggestion)
   | { type: 'session_prompt'; prompt: SessionPrompt }
+  | { type: 'servers'; servers: Server[] }
+  /** Whether a server sent to be saved was: null, or why not. `request` is the form's own number. */
+  | { type: 'server_saved'; request: number; problem: string | null }
   | { type: 'notice'; level: Level; text: string }
 );
 
@@ -343,7 +395,16 @@ export type Command =
    * What one of a feature's agents runs on from here on: its architect, or the worker of that
    * name. Null leaves the choice to the CLI, or for a worker to the architect.
    */
-  | { type: 'set_agent_model'; id: number; worker: string | null; model: string | null; effort: string | null };
+  | { type: 'set_agent_model'; id: number; worker: string | null; model: string | null; effort: string | null }
+  /**
+   * Set up a tool server for every agent to use, or with an id change the one there is. With a
+   * `request` number of the asker's own, whether it was saved is answered under that number.
+   */
+  | { type: 'save_server'; id: number | null; draft: ServerDraft; request: number | null }
+  | { type: 'set_server_enabled'; id: number; enabled: boolean }
+  | { type: 'delete_server'; id: number }
+  /** Have each provider's app try a tool server, or with a null id all of them. */
+  | { type: 'check_servers'; id: number | null };
 
 /** A speech model dictation can use. */
 export interface VoiceModel {

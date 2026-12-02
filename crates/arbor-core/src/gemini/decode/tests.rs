@@ -131,12 +131,7 @@ fn finished(out: &Output) -> Option<&TurnSummary> {
 fn a_session_opens_with_the_instructions_and_tool_servers_it_was_given() {
     let spec = AgentSpec {
         instructions: Some("Prefer small changes.".into()),
-        tool_servers: vec![ToolServer {
-            name: "arbor".into(),
-            url: "http://127.0.0.1:4000/mcp".into(),
-            token: "s3cret".into(),
-            call_timeout_secs: 150,
-        }],
+        tool_servers: vec![ToolServer::own("arbor", "http://127.0.0.1:4000/mcp", "s3cret", 150)],
         ..spec()
     };
     let (_, out) = open(&spec);
@@ -436,12 +431,7 @@ fn a_permission_request_is_answered_with_the_option_that_means_once() {
 #[test]
 fn the_applications_own_tools_are_allowed_without_asking_and_nothing_else_is() {
     let spec = AgentSpec {
-        tool_servers: vec![ToolServer {
-            name: "arbor".into(),
-            url: "http://127.0.0.1:4000/mcp".into(),
-            token: "s3cret".into(),
-            call_timeout_secs: 150,
-        }],
+        tool_servers: vec![ToolServer::own("arbor", "http://127.0.0.1:4000/mcp", "s3cret", 150)],
         ..spec()
     };
     let ask = |input: Value| {

@@ -254,6 +254,15 @@ impl History {
             std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
         }
         let db = Connection::open(path).map_err(|error| error.to_string())?;
+        // Only this user can read it. It holds everything agents were shown and said, and
+        // the files kept beside it for writes under way take their access from it.
+        #[cfg(unix)]
+        for beside in ["", "-wal", "-shm"] {
+            use std::os::unix::fs::PermissionsExt;
+            let mut file = path.as_os_str().to_owned();
+            file.push(beside);
+            let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
+        }
         // Written to a log first and folded in later: quick, and safe against the
         // application being killed mid-write.
         db.pragma_update(None, "journal_mode", "WAL")
@@ -498,6 +507,20 @@ mod tests {
             text: text.into(),
             from: Sender::Person,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_history_is_this_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("arbor.db");
+        // One made before this was so is closed when it is next opened.
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let _history = History::open(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

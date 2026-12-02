@@ -75,17 +75,203 @@ impl Stage {
     }
 }
 
-/// A set of tools served over HTTP on this machine, in the Model Context Protocol. The agent may
-/// call them without asking the person, since the application answers for what they do.
+/// A set of tools an agent is given beyond its CLI's own, in the Model Context Protocol: the
+/// application's own, or one the person set up for every agent to use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolServer {
     /// How the tools are grouped and named for the agent. Letters, digits, `-` and `_`.
     pub name: String,
-    pub url: String,
-    /// Sent as a bearer token with every call. It says which agent is calling.
-    pub token: String,
+    pub transport: Transport,
+    /// Whether the agent may call any of its tools without asking the person. The application
+    /// answers for its own. For one the person set up it is theirs to say; unless they did, a
+    /// tool is asked about first, except one the server marks as only reading.
+    pub trusted: bool,
     /// The longest a single call may take, in seconds.
     pub call_timeout_secs: u64,
+}
+
+/// How a tool server is reached.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Transport {
+    /// Over HTTP, at `url`.
+    Http {
+        url: String,
+        /// Sent with every call, as (name, value): what says who is calling, such as
+        /// `Authorization` with a token. The values are secrets.
+        headers: Vec<(String, String)>,
+    },
+    /// A program the CLI starts on this machine and talks to over its input and output.
+    Command {
+        program: String,
+        args: Vec<String>,
+        /// Environment variables for it, on top of the CLI's own, as (name, value). The values
+        /// are secrets.
+        env: Vec<(String, String)>,
+    },
+}
+
+/// Without the secrets: this ends up wherever a spec is printed.
+impl std::fmt::Debug for Transport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names = |pairs: &[(String, String)]| -> Vec<String> {
+            pairs.iter().map(|(name, _)| name.clone()).collect()
+        };
+        match self {
+            // A web address can carry a key of its own, in its path or after a `?`.
+            Self::Http { url, headers } => f
+                .debug_struct("Http")
+                .field("url", &origin(url))
+                .field("headers", &names(headers))
+                .finish(),
+            Self::Command { program, args, env } => f
+                .debug_struct("Command")
+                .field("program", program)
+                .field("args", &args.len())
+                .field("env", &names(env))
+                .finish(),
+        }
+    }
+}
+
+/// The part of a web address that says which site it is, and nothing that could be a secret:
+/// `https://mcp.example.com` of `https://mcp.example.com/s/3f9a/mcp?key=…`.
+pub(crate) fn origin(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // Whatever comes before an `@` is a name and password.
+    let host = host.rsplit('@').next().unwrap_or_default();
+    match scheme {
+        "" => host.to_owned(),
+        scheme => format!("{scheme}://{host}"),
+    }
+}
+
+/// The web addresses of the tool servers an agent was given, for keeping them out of what is
+/// shown and kept of the agent's work. An address can have a key in it, and what a CLI says
+/// when it cannot reach a server tends to quote the address in full.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct Addresses(Vec<String>);
+
+impl Addresses {
+    pub fn of(servers: &[ToolServer]) -> Self {
+        let addresses = servers.iter().filter_map(|server| match &server.transport {
+            Transport::Http { url, .. } => Some(url.clone()),
+            Transport::Command { .. } => None,
+        });
+        Self(addresses.collect())
+    }
+
+    /// `text` with each of these addresses cut back to the site it is at.
+    pub fn hide(&self, text: &str) -> String {
+        let mut text = text.to_owned();
+        for address in &self.0 {
+            text = without_address(&text, address);
+        }
+        text
+    }
+
+    /// `event` with these addresses cut out of what a CLI or a server said in its own words:
+    /// a notice, and what a tool gave back.
+    pub fn hide_in(&self, mut event: AgentEvent) -> AgentEvent {
+        if self.0.is_empty() {
+            return event;
+        }
+        match &mut event {
+            AgentEvent::Notice { text, .. } => *text = self.hide(text),
+            AgentEvent::ToolResult { output, .. } => *output = self.hide(output),
+            _ => {}
+        }
+        event
+    }
+}
+
+/// Never the addresses themselves.
+impl std::fmt::Debug for Addresses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Addresses({})", self.0.len())
+    }
+}
+
+/// `text` with every mention of the web address `url` cut back to the site it is at:
+/// `https://mcp.example.com/…` for `https://mcp.example.com/s/3f9a/mcp?key=…`. A mention is
+/// recognised by the site, however the rest of it is written.
+pub(crate) fn without_address(text: &str, url: &str) -> String {
+    let site = origin(url);
+    let host = site.split_once("://").map_or(site.as_str(), |(_, host)| host);
+    if host.is_empty() {
+        return text.to_owned();
+    }
+    // Where a run of text that could be an address ends.
+    let ends = |c: char| {
+        c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | '`')
+    };
+    let mut hidden = String::with_capacity(text.len());
+    let mut word = String::new();
+    let settle = |word: &mut String, hidden: &mut String| {
+        let lower = word.to_ascii_lowercase();
+        match lower.find(&host.to_ascii_lowercase()) {
+            Some(at) => {
+                // The address begins at its scheme, if it is written with one. Whatever comes
+                // between that and the site is a name and password.
+                let begins = match lower[..at].rfind("://") {
+                    Some(colon) => lower[..colon]
+                        .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')))
+                        .map_or(0, |before| before + 1),
+                    None => at,
+                };
+                let more = word.len() > at + host.len();
+                if more || lower[begins..at].contains('@') {
+                    hidden.push_str(&word[..begins]);
+                    hidden.push_str(&site);
+                    if more {
+                        hidden.push_str("/…");
+                    }
+                } else {
+                    hidden.push_str(word);
+                }
+            }
+            None => hidden.push_str(word),
+        }
+        word.clear();
+    };
+    for c in text.chars() {
+        if ends(c) {
+            settle(&mut word, &mut hidden);
+            hidden.push(c);
+        } else {
+            word.push(c);
+        }
+    }
+    settle(&mut word, &mut hidden);
+    hidden
+}
+
+impl ToolServer {
+    /// The application's own tools, served on this machine at `url`. The `token` is sent with
+    /// every call and says which agent is calling. The agent need not ask before using them.
+    pub fn own(name: &str, url: &str, token: &str, call_timeout_secs: u64) -> Self {
+        Self {
+            name: name.to_owned(),
+            transport: Transport::Http {
+                url: url.to_owned(),
+                headers: vec![("Authorization".to_owned(), format!("Bearer {token}"))],
+            },
+            trusted: true,
+            call_timeout_secs,
+        }
+    }
+}
+
+/// What a CLI made of one tool server when asked to try it, without any agent being started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerReport {
+    /// The server, by the name it was given.
+    pub name: String,
+    /// The tools it offers, when it could be reached.
+    pub tools: Vec<String>,
+    /// Why it could not be reached, in the CLI's words. `None` when it was.
+    pub problem: Option<String>,
 }
 
 /// A kind of worker an agent can delegate to: typically a cheaper model given one narrow job.
@@ -321,6 +507,24 @@ pub trait Provider: Send + Sync {
     /// moment. Must be called from within a Tokio runtime.
     fn describe(&self) -> Pin<Box<dyn Future<Output = ProviderInfo> + Send>>;
 
+    /// Whether this CLI's agents can be given the tool servers the person set up: ones run as
+    /// a command as well as ones at a web address, with what each needs kept out of sight.
+    fn takes_servers(&self) -> bool {
+        false
+    }
+
+    /// Have the CLI try `servers` from the folder `cwd`, as an agent of its own would reach
+    /// them, without starting any work: no model is asked anything. One report for each
+    /// server, in the order given. `None` if this CLI has no way to say. Must be called from
+    /// within a Tokio runtime.
+    fn check_servers(
+        &self,
+        _servers: &[ToolServer],
+        _cwd: &std::path::Path,
+    ) -> Option<Pin<Box<dyn Future<Output = Vec<ServerReport>> + Send>>> {
+        None
+    }
+
     /// The CLI's own way of signing in, for running on the person's behalf: it opens their
     /// browser and waits there until they are done. `None` if this CLI has no such thing.
     fn sign_in(&self) -> Option<SignInCommand> {
@@ -376,6 +580,9 @@ pub struct ProviderInfo {
     /// A sign-in that is under way.
     #[serde(default)]
     pub sign_in: Option<SignIn>,
+    /// Whether its agents are given the tool servers the person set up in the application.
+    #[serde(default)]
+    pub tool_servers: bool,
 }
 
 /// A sign-in the person is in the middle of, in their browser.
@@ -403,6 +610,7 @@ impl ProviderInfo {
             models: Vec::new(),
             needs_sign_in: false,
             sign_in: None,
+            tool_servers: provider.takes_servers(),
         }
     }
 }
@@ -439,4 +647,116 @@ pub struct ModelChoice {
     /// The effort it uses when none is asked for, when the CLI says.
     #[serde(default)]
     pub default_effort: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_is_printed_without_what_it_is_given() {
+        let at = ToolServer {
+            name: "linear".into(),
+            transport: Transport::Http {
+                url: "https://user:pa55@mcp.example.com/s/k3y-in-path/mcp?key=k3y-in-query".into(),
+                headers: vec![("Authorization".into(), "Bearer t0ken".into())],
+            },
+            trusted: false,
+            call_timeout_secs: 150,
+        };
+        let printed = format!("{at:?}");
+        for hidden in ["pa55", "k3y-in-path", "k3y-in-query", "t0ken"] {
+            assert!(!printed.contains(hidden), "{printed}");
+        }
+        // What it is and where is still said.
+        assert!(printed.contains("linear") && printed.contains("https://mcp.example.com"));
+        assert!(printed.contains("Authorization"), "{printed}");
+
+        let run = ToolServer {
+            name: "notes".into(),
+            transport: Transport::Command {
+                program: "notes-server".into(),
+                args: vec!["--token".into(), "arg-s3cret".into()],
+                env: vec![("NOTES_KEY".into(), "env-s3cret".into())],
+            },
+            trusted: true,
+            call_timeout_secs: 150,
+        };
+        let printed = format!("{run:?}");
+        assert!(!printed.contains("s3cret"), "{printed}");
+        assert!(printed.contains("notes-server") && printed.contains("NOTES_KEY"));
+
+        assert_eq!(origin("http://127.0.0.1:4000/mcp"), "http://127.0.0.1:4000");
+        assert_eq!(origin("mcp.example.com/path"), "mcp.example.com");
+    }
+
+    #[test]
+    fn an_address_is_cut_back_to_its_site_wherever_a_cli_quotes_it() {
+        let url = "https://mcp.example.com/s/k3y-in-path/mcp?key=k3y-in-query";
+        let hide = |text: &str| without_address(text, url);
+        assert_eq!(
+            hide("error sending request for url (https://mcp.example.com/s/k3y-in-path/mcp?key=k3y-in-query): 401"),
+            "error sending request for url (https://mcp.example.com/…): 401"
+        );
+        // However it is written: with a name and password, another case, no scheme at all,
+        // or something stuck on in front.
+        assert_eq!(
+            hide("GET https://me:pa55@mcp.example.com/s/k3y-in-path failed"),
+            "GET https://mcp.example.com/… failed"
+        );
+        assert_eq!(hide("HTTPS://MCP.EXAMPLE.COM/S/K3Y"), "https://mcp.example.com/…");
+        assert_eq!(hide("url=https://mcp.example.com/s/k3y,"), "url=https://mcp.example.com/…");
+        assert_eq!(hide("at mcp.example.com/s/k3y-in-path now"), "at https://mcp.example.com/… now");
+        assert_eq!(hide("https://me:pa55@mcp.example.com"), "https://mcp.example.com");
+        // The site by itself gives nothing away, and other sites are not this one's business.
+        assert_eq!(hide("could not resolve mcp.example.com"), "could not resolve mcp.example.com");
+        assert_eq!(hide("see https://mcp.example.com."), "see https://mcp.example.com/…");
+        assert_eq!(hide("https://other.example.org/a/b?c=d"), "https://other.example.org/a/b?c=d");
+        assert_eq!(hide(""), "");
+
+        let given = Addresses::of(&[
+            ToolServer::own("arbor", "http://127.0.0.1:4000/mcp", "t0ken", 150),
+            ToolServer {
+                name: "linear".into(),
+                transport: Transport::Http {
+                    url: url.into(),
+                    headers: Vec::new(),
+                },
+                trusted: false,
+                call_timeout_secs: 150,
+            },
+        ]);
+        assert_eq!(format!("{given:?}"), "Addresses(2)");
+        let said = given.hide_in(AgentEvent::Notice {
+            level: crate::event::NoticeLevel::Warn,
+            text: format!("Codex could not reach the \"linear\" tools: 401 for url ({url})"),
+        });
+        assert_eq!(
+            said,
+            AgentEvent::Notice {
+                level: crate::event::NoticeLevel::Warn,
+                text: "Codex could not reach the \"linear\" tools: 401 for url (https://mcp.example.com/…)".into(),
+            }
+        );
+        let gave = given.hide_in(AgentEvent::ToolResult {
+            id: "t1".into(),
+            output: format!("fetch failed: {url}"),
+            is_error: true,
+        });
+        assert!(matches!(gave, AgentEvent::ToolResult { output, .. } if output == "fetch failed: https://mcp.example.com/…"));
+        // Anything else an agent reports is its own, and is left as it is.
+        let started = AgentEvent::TurnStarted;
+        assert_eq!(given.hide_in(started.clone()), started);
+
+        // The application's own: one header that says who is calling, and no asking.
+        let own = ToolServer::own("arbor", "http://127.0.0.1:4000/mcp", "t0ken", 150);
+        assert!(own.trusted);
+        assert_eq!(
+            own.transport,
+            Transport::Http {
+                url: "http://127.0.0.1:4000/mcp".into(),
+                headers: vec![("Authorization".into(), "Bearer t0ken".into())],
+            }
+        );
+    }
 }

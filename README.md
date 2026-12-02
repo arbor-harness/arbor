@@ -159,6 +159,10 @@ and `--provider gemini` on Gemini.
 - **Continue.** A feature whose agents have stopped can be continued: the architect comes back
   with the conversation it had. *Start again* throws that conversation away and begins from the
   brief.
+- **MCP servers.** *MCP servers* at the foot of the sidebar is where tools from outside Arbor
+  are set up for your agents: an issue tracker, a database, a script of your own. Set one up
+  once and Claude Code and Codex agents are both given it. See
+  [Tool servers](#tool-servers-mcp).
 - **Providers.** The foot of the sidebar shows each CLI, whether it is set up, and how much of
   its subscription limits is used. Click one to check it again, as after logging in.
 - **Dictation.** The microphone in the corner of every prompt box. See [Dictation](#dictation).
@@ -194,8 +198,9 @@ Where things are kept, all in the app's data folder beside each other (or beside
 
 | What | Where |
 | --- | --- |
-| Features, teams, stages, schedules, added accounts, progress notes, shipped links | `board.json`, rewritten whole on each change |
-| What every session's agents did | `arbor.db`, an SQLite database: one row per thing that happened |
+| Features, teams, stages, schedules, added accounts, progress notes, shipped links, tool servers | `board.json`, rewritten whole on each change. Only you can read it |
+| What your tool servers were given: keys, and the values of headers and variables | `board.secrets.json`. Only you can read it |
+| What every session's agents did | `arbor.db`, an SQLite database: one row per thing that happened. Only you can read it |
 | The architect's conversation itself | the CLI's own files; Arbor keeps its id |
 
 The database keeps what a terminal shows, not everything that passed through: text that arrived
@@ -251,6 +256,48 @@ An answer is another agent's output, and the asker is told to check it before re
 copy made to answer a question cannot ask questions itself, so questions never chain or loop.
 Each answer reads the other session's whole conversation, which counts against your usage like
 any other work.
+
+### Tool servers (MCP)
+
+Agents can be given tools beyond their CLI's own, from servers that speak MCP, the Model
+Context Protocol. Each CLI has its own place and its own format for setting these up. In Arbor
+a server is set up once, under *MCP servers* at the foot of the sidebar, and the agents of
+every feature are given it, whichever of Claude Code and Codex runs them. Gemini agents are
+not given them yet, and their terminal says so.
+
+- **Two kinds.** A server is either at a web address, such as Linear's
+  `https://mcp.linear.app/mcp`, with the API key it wants and any other headers, or a command
+  that runs on this computer, such as `npx -y @modelcontextprotocol/server-filesystem ~/notes`,
+  with the environment variables it reads. One you wrote yourself is set up the same way. The
+  command is written as in a terminal: quotes group words and `~` is your home folder, but
+  nothing else is filled in and no shell runs it.
+- **Tried by each CLI.** When a server is saved, and whenever you ask, Claude Code and Codex
+  are each started with it and say whether they reached it and which tools it offers. No agent
+  is started and no model is asked anything, so it costs none of your subscription. You know a
+  server works in both before a feature depends on it.
+- **Asking first.** Unless *Let agents use its tools without asking* is ticked, an agent asks
+  before using a tool that changes something, and a tool the server marks as only reading goes
+  ahead. It works the same on both CLIs. A feature set to *Never ask* is not asked either way.
+- **When it takes effect.** Agents are given a server, or a change to one, the next time they
+  are started or continued. One switched off is kept, and no agent is given it. One a CLI
+  cannot reach, or one whose key is no longer on this computer, is said in the agent's
+  terminal, and the agents go on without it.
+- **What Arbor keeps.** Every agent has to present a server's key, so Arbor keeps what you
+  enter: in a file beside the board that only you can read. The interface is never sent a
+  value back, which is why changing a server shows *Saved* where a key is. A CLI is handed the
+  values only when it starts an agent: Codex over its input, and Claude Code in a file only
+  you can read, which is removed when the agent stops. They are never on a command line, where
+  other users of the computer could read them, nor in the environment of the commands agents
+  run and the servers they start. There is one exception: an address, a command or a
+  variable's value with `${` in it reaches Claude Code through its environment, because
+  written in the file Claude Code would take it for a reference to a variable and change it. A
+  header's value it changes either way, so a key with `${` in it is not accepted at all.
+- **Who is not given them.** A copy of a session made to answer another session's question is
+  to change nothing anywhere, so it gets Arbor's own tools and no others. On Claude Code the
+  workers of a *lean* team start without any tool server's tools.
+- **Not yet.** A server that can only be signed in to in a browser, with no key to give it.
+
+Servers set up in a CLI itself are still used by that CLI's agents, as before.
 
 ### Schedules
 
@@ -315,8 +362,9 @@ Worth knowing:
 
 ## How your subscriptions are used
 
-Arbor never handles credentials. It starts each CLI in the mode meant for other programs to
-drive, and the CLI uses the login it already has.
+Arbor never handles the credentials of your subscriptions. It starts each CLI in the mode meant
+for other programs to drive, and the CLI uses the login it already has. The one thing it does
+keep is what you give a [tool server](#tool-servers-mcp) to present.
 
 **Claude Code** is run headless (`claude --print` with its JSON protocol). One thing would
 silently change who pays: with `ANTHROPIC_API_KEY` set in the environment, headless Claude Code
@@ -367,6 +415,10 @@ They are different programs, and some of that shows:
   driving it, so the sidebar shows none for Gemini.
 - **Arbor's tools on Gemini.** Antigravity asks before calling a tool server's tools. Arbor
   answers for its own when the request names the server; otherwise you are asked.
+- **Tool servers you set up.** Codex is told of them over its input when a conversation is
+  opened, and asks by itself before a tool the server does not mark as only reading. Claude
+  Code reads them from a file, and asks about every tool of a server; Arbor answers for the
+  ones marked as only reading, so that you are asked about the same tools on both.
 
 Workers are always sub-agents of the architect's own CLI. A team cannot yet mix them.
 
@@ -397,6 +449,18 @@ stopping) is written from the protocol's specification and from what the CLI its
 supports, and tested against a stand-in. The first things to check with a real sign-in: that
 `agy models` is read correctly, that Gemini 4 Neon is chosen when asked for, and what a turn
 looks like (`drive -- gemini --wire-log DIR "…"` below keeps the CLI's raw output).
+
+Tool servers have been run against the real Claude Code (2.1.322) and Codex (0.173.0) CLIs on
+Linux, with real subscriptions and two stand-in servers, one run as a command and one at a web
+address on the same machine. Through the browser interface: setting each up, both CLIs trying
+them, a feature on each CLI calling their tools, a tool that only reads going ahead and one
+that writes being asked about, a server marked as needing no asking, a stopped Codex session
+continued with its servers, and a server changed, switched off and removed. What each agent's
+process was started with was read back, to see that nothing a server was given is on its
+command line or in its environment. Outside the interface: a Claude Code worker using a
+server its architect was given, read and write alike, through Arbor's adapter from the command
+line; and a Codex sub-agent doing the same, with Codex driven by hand. Not tried: a real
+service such as Linear, for want of a key; the desktop window as against the browser; macOS.
 
 Dictation has been run end to end on Linux, in the browser interface and in the desktop window,
 with a virtual microphone and synthesised speech: the download, recording through PulseAudio,
@@ -432,6 +496,7 @@ crates/arbor-core      Everything the app does, with no interface.
   src/run.rs             One session: its tree, whether it is working, what it is blocked on.
   src/board.rs           The Kanban board, each card's team design, and the schedules.
   src/schedule.rs        Cron timing for questions put to a session.
+  src/servers.rs         Tool servers the person set up, and what each was given to present.
   src/tools.rs           The tool server agents use to reach the application.
   src/plan.rs            The stages a team works in, and following a team through them.
   src/history.rs         What every session did, kept in SQLite as it happens.
@@ -507,3 +572,5 @@ prints the words as they would be shown, with when; add `-- --nocapture` to see 
 
 To see what an adapter makes of a CLI, `cargo run -p arbor-core --example drive -- codex "List
 the files"` prints every event of one turn; `--wire-log DIR` keeps the CLI's raw output.
+`--servers FILE` gives the agent tool servers, and with `--check-servers` the CLI only tries
+them and says what it found.

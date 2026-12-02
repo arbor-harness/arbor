@@ -7,11 +7,12 @@
 //! The format gains fields and event types between Claude Code releases, so everything is read
 //! leniently from `serde_json::Value` and anything unrecognised is skipped.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use crate::agent::AgentCommand;
+use crate::agent::{Addresses, AgentCommand, AgentSpec, ServerReport};
 use crate::event::{
     AgentEvent, Auth, NoticeLevel, PermissionRequest, RateLimit, RateWindow, SessionInfo,
     SubagentOutcome, TextKind, TurnOutcome, TurnSummary,
@@ -45,6 +46,28 @@ pub(crate) struct Decoder {
     /// Changes of model or effort the CLI was asked for and has not answered: request id ->
     /// what was asked, in words.
     switching: HashMap<String, &'static str>,
+    /// The tool servers this agent was given, by name.
+    servers: Vec<String>,
+    /// Those of them whose tools are asked about first, except the ones that only read.
+    asking: Vec<String>,
+    /// For each of those the CLI has been asked about: the tools it marks as only reading.
+    /// Forgotten as each turn begins, so that a server which changes what it says of a tool
+    /// is believed for no longer than a turn.
+    reading: HashMap<String, HashSet<String>>,
+    /// The CLI's other servers, by name, as it last listed them. A tool belongs to the server
+    /// with the longest name that fits, and one of these may fit better than one of ours.
+    others: Vec<String>,
+    /// The question to the CLI of what its servers' tools are, while it is unanswered.
+    listing: Option<String>,
+    /// The CLI will not say what its servers' tools are: it refused, or never answered. It
+    /// is not asked again, and every tool of those servers is put to the person.
+    silent: bool,
+    /// Requests to use a tool that wait for that answer, each as the CLI sent it.
+    held: Vec<Value>,
+    /// Servers that have been said not to be reachable, so that it is said once.
+    unreachable: HashSet<String>,
+    /// Where the servers this agent was given are, to be kept out of what is shown of it.
+    addresses: Addresses,
     next_id: u64,
 }
 
@@ -66,6 +89,30 @@ struct OpenBlock {
 }
 
 impl Decoder {
+    /// For an agent started with `spec`.
+    pub fn new(spec: &AgentSpec) -> Self {
+        Self {
+            servers: spec
+                .tool_servers
+                .iter()
+                .map(|server| server.name.clone())
+                .collect(),
+            asking: spec
+                .tool_servers
+                .iter()
+                .filter(|server| !server.trusted)
+                .map(|server| server.name.clone())
+                .collect(),
+            addresses: Addresses::of(&spec.tool_servers),
+            ..Self::default()
+        }
+    }
+
+    /// Where the servers this agent was given are.
+    pub fn addresses(&self) -> &Addresses {
+        &self.addresses
+    }
+
     pub fn line(&mut self, line: &str, out: &mut Output) {
         let line = line.trim();
         if line.is_empty() {
@@ -85,9 +132,12 @@ impl Decoder {
             "control_request" => self.control_request(&v, out),
             "control_response" => self.control_response(&v["response"], out),
             "control_cancel_request" => {
-                if let Some(id) = v["request_id"].as_str()
-                    && self.pending.remove(id).is_some()
-                {
+                let Some(id) = v["request_id"].as_str() else {
+                    return;
+                };
+                // One that was never shown is simply dropped.
+                self.held.retain(|held| held["request_id"] != id);
+                if self.pending.remove(id).is_some() {
                     out.events
                         .push(AgentEvent::PermissionCancelled { id: id.to_owned() });
                 }
@@ -153,9 +203,13 @@ impl Decoder {
         }
     }
 
-    /// The CLI's answer to something it was asked. Only a change of model or effort is waited
-    /// on: one that took is shown at once, and one that did not is said.
+    /// The CLI's answer to something it was asked: what tools its servers have, or a change of
+    /// model or effort, where one that took is shown at once and one that did not is said.
     fn control_response(&mut self, response: &Value, out: &mut Output) {
+        if self.listing.as_deref() == Some(str_of(&response["request_id"])) {
+            self.listing = None;
+            return self.listed(response, out);
+        }
         let Some(what) = self.switching.remove(str_of(&response["request_id"])) else {
             return;
         };
@@ -206,6 +260,8 @@ impl Decoder {
                     self.announced = Some(info.clone());
                     out.events.push(AgentEvent::SessionStarted(info));
                 }
+                self.reading.clear();
+                self.servers_reported(&v["mcp_servers"], out);
             }
             "status" => {
                 if v["status"].is_string() {
@@ -566,15 +622,29 @@ impl Decoder {
                     out.replies.push(control_success(request_id, decision));
                     return;
                 }
-                out.events
-                    .push(AgentEvent::PermissionRequest(PermissionRequest {
-                        id: request_id.to_owned(),
-                        tool: owned(&request["display_name"]).unwrap_or_else(|| tool.to_owned()),
-                        tool_call_id: owned(&request["tool_use_id"]),
-                        summary: summarize(tool, &input, self.cwd()),
-                        detail: describe(tool, &input, self.cwd()),
-                    }));
-                self.pending.insert(request_id.to_owned(), input);
+                match self.only_reads(tool) {
+                    Some(true) => {
+                        // Nothing is changed by it, so nobody need be asked.
+                        let decision = json!({ "behavior": "allow", "updatedInput": input });
+                        out.replies.push(control_success(request_id, decision));
+                    }
+                    Some(false) => self.ask(request_id, request, out),
+                    None => {
+                        // Not known yet which of that server's tools only read: the CLI is
+                        // asked, and this waits for its answer.
+                        self.held.push(v.clone());
+                        if self.listing.is_none() {
+                            self.next_id += 1;
+                            let id = format!("arbor-{}", self.next_id);
+                            out.replies.push(json!({
+                                "type": "control_request",
+                                "request_id": id,
+                                "request": { "subtype": "mcp_status" },
+                            }));
+                            self.listing = Some(id);
+                        }
+                    }
+                }
             }
             other => out.replies.push(json!({
                 "type": "control_response",
@@ -587,8 +657,224 @@ impl Decoder {
         }
     }
 
+    /// Put a request to use a tool to the person.
+    fn ask(&mut self, request_id: &str, request: &Value, out: &mut Output) {
+        let tool = str_of(&request["tool_name"]);
+        let input = request["input"].clone();
+        // A tool server's tool by its server as well: the CLI's own name for it leaves that out.
+        let shown = match tool.starts_with("mcp__") {
+            true => display_name(tool),
+            false => owned(&request["display_name"]).unwrap_or_else(|| tool.to_owned()),
+        };
+        out.events
+            .push(AgentEvent::PermissionRequest(PermissionRequest {
+                id: request_id.to_owned(),
+                tool: shown,
+                tool_call_id: owned(&request["tool_use_id"]),
+                summary: summarize(tool, &input, self.cwd()),
+                detail: describe(tool, &input, self.cwd()),
+            }));
+        self.pending.insert(request_id.to_owned(), input);
+    }
+
+    /// Whether `tool` is one that need not be asked about because it only reads: `Some(true)`
+    /// for a tool its server marks so, where that server is one the person set up and left to
+    /// be asked about. `Some(false)` for everything that is asked about as usual. `None` when
+    /// the CLI has yet to say what that server's tools are.
+    fn only_reads(&self, tool: &str) -> Option<bool> {
+        let Some((server, name)) = self.asked_about(tool) else {
+            return Some(false);
+        };
+        if self.silent {
+            return Some(false);
+        }
+        self.reading.get(server).map(|reads| reads.contains(name))
+    }
+
+    /// If `tool` is a tool of a server the person set up and left to be asked about: that
+    /// server, and the tool by its own name.
+    fn asked_about<'a>(&'a self, tool: &'a str) -> Option<(&'a str, &'a str)> {
+        let of = |server: &str| -> Option<&'a str> {
+            tool.strip_prefix("mcp__")?
+                .strip_prefix(server)?
+                .strip_prefix("__")
+        };
+        let (server, name) = self
+            .asking
+            .iter()
+            .find_map(|server| Some((server.as_str(), of(server)?)))?;
+        // `mcp__linear__x__search` is the tool `search` of a server called `linear__x`, if the
+        // CLI has one, and not our `linear`'s.
+        let anothers = self
+            .others
+            .iter()
+            .any(|other| other.len() > server.len() && of(other).is_some());
+        (!anothers).then_some((server, name))
+    }
+
+    /// Whether the CLI has been asked what its servers' tools are and has yet to answer.
+    pub fn is_listing(&self) -> bool {
+        self.listing.is_some()
+    }
+
+    /// The CLI has been too long over saying what its servers' tools are. The requests that
+    /// waited on it are put to the person, and it is not waited on for those servers again.
+    pub fn give_up_listing(&mut self, out: &mut Output) {
+        if self.listing.take().is_some() {
+            self.silent = true;
+            self.listed(&Value::Null, out);
+        }
+    }
+
+    /// The CLI has said what tools its servers have, or that it cannot say. Either way the
+    /// requests that waited on it are settled now.
+    fn listed(&mut self, response: &Value, out: &mut Output) {
+        // An older CLI does not know the question, and says so.
+        if response["subtype"] == "error" {
+            self.silent = true;
+        }
+        let servers = response["response"]["mcpServers"].as_array();
+        if let Some(servers) = servers {
+            self.others = servers
+                .iter()
+                .filter_map(|server| owned(&server["name"]))
+                .filter(|name| !self.asking.contains(name))
+                .collect();
+        }
+        for server in servers
+            .into_iter()
+            .flatten()
+            .filter(|server| server["status"] == "connected")
+        {
+            let name = str_of(&server["name"]);
+            if !self.asking.iter().any(|asking| asking == name) {
+                continue;
+            }
+            let reads = server["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|tool| tool["annotations"]["readOnly"].as_bool().unwrap_or(false))
+                .filter_map(|tool| owned(&tool["name"]))
+                .collect();
+            self.reading.insert(name.to_owned(), reads);
+        }
+        for held in std::mem::take(&mut self.held) {
+            let (Some(request_id), request) = (held["request_id"].as_str(), &held["request"])
+            else {
+                continue;
+            };
+            let tool = str_of(&request["tool_name"]);
+            match self.only_reads(tool) {
+                Some(true) => {
+                    let decision = json!({ "behavior": "allow", "updatedInput": request["input"] });
+                    out.replies.push(control_success(request_id, decision));
+                }
+                Some(false) => self.ask(request_id, request, out),
+                None => {
+                    // The CLI said nothing of that server, as an older one that does not know
+                    // the question would not. Its tools are all asked about from here on.
+                    if let Some(server) = self.asked_about(tool).map(|(server, _)| server.to_owned()) {
+                        self.reading.insert(server, HashSet::new());
+                    }
+                    self.ask(request_id, request, out);
+                }
+            }
+        }
+    }
+
+    /// What the CLI says, as each turn begins, of the tool servers it has. One of those this
+    /// agent was given that cannot be reached is said, once for as long as it stays that way.
+    fn servers_reported(&mut self, servers: &Value, out: &mut Output) {
+        for server in servers.as_array().into_iter().flatten() {
+            let name = str_of(&server["name"]);
+            if !self.servers.iter().any(|given| given == name) {
+                continue;
+            }
+            let why = match str_of(&server["status"]) {
+                "failed" => "could not be reached",
+                "needs-auth" => "need signing in to in a browser, which cannot be done from here yet",
+                _ => {
+                    self.unreachable.remove(name);
+                    continue;
+                }
+            };
+            if self.unreachable.insert(name.to_owned()) {
+                out.events.push(notice(
+                    NoticeLevel::Warn,
+                    &format!("Claude Code is going without the \"{name}\" tools: they {why}."),
+                ));
+            }
+        }
+    }
+
     fn cwd(&self) -> Option<&str> {
         self.announced.as_ref()?.cwd.as_deref()
+    }
+}
+
+/// A line of the CLI's output as it may be kept in a log: what it says of its tool servers
+/// includes what each is sent, keys and all, and that part is left out.
+pub(crate) fn without_secrets(line: &str) -> Cow<'_, str> {
+    if !line.contains("\"mcpServers\"") {
+        return Cow::Borrowed(line);
+    }
+    let Ok(mut message) = serde_json::from_str::<Value>(line) else {
+        return Cow::Borrowed(line);
+    };
+    let servers = message
+        .pointer_mut("/response/response/mcpServers")
+        .and_then(Value::as_array_mut);
+    let Some(servers) = servers else {
+        return Cow::Borrowed(line);
+    };
+    for server in servers {
+        if let Some(server) = server.as_object_mut() {
+            server.remove("config");
+        }
+    }
+    Cow::Owned(message.to_string())
+}
+
+/// What the CLI `said` of the tool server called `name` when asked to try it, as a report.
+pub(crate) fn server_report(name: String, said: Option<&Value>) -> ServerReport {
+    let failed = |problem: String| ServerReport {
+        name: name.clone(),
+        tools: Vec::new(),
+        problem: Some(problem),
+    };
+    let Some(said) = said else {
+        return failed("Claude Code did not say what became of it.".to_owned());
+    };
+    match str_of(&said["status"]) {
+        "connected" => ServerReport {
+            name,
+            tools: said["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|tool| owned(&tool["name"]))
+                .collect(),
+            problem: None,
+        },
+        "failed" => {
+            let error = str_of(&said["error"]).trim();
+            failed(if error.contains("ENOENT") {
+                "Its command was not found on this computer.".to_owned()
+            } else if error.is_empty() {
+                "It could not be reached.".to_owned()
+            } else {
+                error.to_owned()
+            })
+        }
+        "needs-auth" => failed(
+            "It wants signing in to in a browser, which cannot be done from Arbor yet. If it \
+             takes a key instead, give it one."
+                .to_owned(),
+        ),
+        "pending" => failed("It had not answered when Claude Code stopped waiting.".to_owned()),
+        "disabled" => failed("Claude Code has it switched off.".to_owned()),
+        other => failed(format!("Claude Code says it is {other:?}.")),
     }
 }
 
@@ -1107,6 +1393,338 @@ mod tests {
         assert!(out.replies.is_empty());
     }
 
+    /// An agent given Arbor's own tools, a server the person set up to be asked about first
+    /// ("linear"), and one they said need not be ("notes").
+    fn with_servers() -> Decoder {
+        use crate::agent::{ToolServer, Transport};
+        let theirs = |name: &str, trusted: bool| ToolServer {
+            name: name.into(),
+            transport: Transport::Http {
+                url: "https://example.test/mcp".into(),
+                headers: Vec::new(),
+            },
+            trusted,
+            call_timeout_secs: 150,
+        };
+        Decoder::new(&AgentSpec {
+            tool_servers: vec![
+                ToolServer::own("arbor", "http://127.0.0.1:4000/mcp", "t", 150),
+                theirs("linear", false),
+                theirs("notes", true),
+            ],
+            ..AgentSpec::new("/work")
+        })
+    }
+
+    fn wants(id: &str, tool: &str) -> Value {
+        json!({
+            "type": "control_request",
+            "request_id": id,
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": tool,
+                "display_name": "Create Issue",
+                "input": { "title": "Fix it" },
+                "tool_use_id": format!("toolu_{id}"),
+            },
+        })
+    }
+
+    /// The CLI's answer to being asked what tools its servers have.
+    fn listing(request_id: &str) -> Value {
+        json!({ "type": "control_response", "response": {
+            "subtype": "success", "request_id": request_id,
+            "response": { "mcpServers": [
+                { "name": "arbor", "status": "connected", "tools": [{ "name": "list_sessions" }] },
+                { "name": "linear", "status": "connected",
+                  "config": { "type": "http", "headers": { "Authorization": "Bearer k3y" } },
+                  "tools": [
+                      { "name": "list_issues", "annotations": { "readOnly": true } },
+                      { "name": "create_issue", "annotations": { "destructive": true } },
+                      { "name": "comment" },
+                  ] },
+                // Not one this agent was given by Arbor to be asked about.
+                { "name": "github", "status": "connected",
+                  "tools": [{ "name": "search", "annotations": { "readOnly": true } }] },
+            ] },
+        } })
+    }
+
+    fn feed(decoder: &mut Decoder, line: Value) -> Output {
+        let mut out = Output::default();
+        decoder.line(&line.to_string(), &mut out);
+        out
+    }
+
+    fn asked(out: &Output) -> Vec<(&str, &str)> {
+        out.events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::PermissionRequest(request) => {
+                    Some((request.id.as_str(), request.tool.as_str()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn allowed(out: &Output) -> Vec<&str> {
+        out.replies
+            .iter()
+            .filter(|reply| reply["response"]["response"]["behavior"] == "allow")
+            .filter_map(|reply| reply["response"]["request_id"].as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_tool_that_only_reads_is_not_asked_about_and_one_that_changes_things_is() {
+        let mut decoder = with_servers();
+
+        // The first use of the server's tools: which of them only read is not known yet, so
+        // the CLI is asked, and the requests wait for its answer.
+        let out = feed(&mut decoder, wants("r1", "mcp__linear__list_issues"));
+        assert!(out.events.is_empty());
+        assert_eq!(out.replies.len(), 1);
+        assert_eq!(out.replies[0]["type"], "control_request");
+        assert_eq!(out.replies[0]["request"]["subtype"], "mcp_status");
+        let question = out.replies[0]["request_id"].as_str().unwrap().to_owned();
+        // A second request meanwhile waits on the same question.
+        let out = feed(&mut decoder, wants("r2", "mcp__linear__create_issue"));
+        assert!(out.events.is_empty() && out.replies.is_empty());
+
+        // Answered: the one that reads goes ahead with what it was given, the other is put
+        // to the person, by its server and its own name.
+        let out = feed(&mut decoder, listing(&question));
+        assert_eq!(allowed(&out), ["r1"]);
+        assert_eq!(
+            out.replies[0]["response"]["response"]["updatedInput"],
+            json!({ "title": "Fix it" })
+        );
+        assert_eq!(asked(&out), [("r2", "linear: create_issue")]);
+
+        // From here on it is known, and nothing more is asked of the CLI.
+        let out = feed(&mut decoder, wants("r3", "mcp__linear__list_issues"));
+        assert_eq!(allowed(&out), ["r3"]);
+        assert!(out.events.is_empty());
+        // A tool the server says nothing about is taken to change things.
+        let out = feed(&mut decoder, wants("r4", "mcp__linear__comment"));
+        assert!(out.replies.is_empty());
+        assert_eq!(asked(&out), [("r4", "linear: comment")]);
+        // So is one it did not list at all.
+        let out = feed(&mut decoder, wants("r5", "mcp__linear__new_tool"));
+        assert_eq!(asked(&out), [("r5", "linear: new_tool")]);
+
+        // What the person answers reaches the CLI as for any other tool.
+        let mut out = Output::default();
+        decoder.command(
+            AgentCommand::Permission {
+                id: "r2".into(),
+                allow: true,
+            },
+            &mut out,
+        );
+        assert_eq!(allowed(&out), ["r2"]);
+    }
+
+    #[test]
+    fn only_servers_the_person_left_to_be_asked_about_are_treated_so() {
+        let mut decoder = with_servers();
+        // A server of the CLI's own, or anyone else's: asked about as ever, whatever it says
+        // of its tools, and the CLI is not asked anything.
+        let out = feed(&mut decoder, wants("r1", "mcp__github__search"));
+        assert!(out.replies.is_empty());
+        assert_eq!(asked(&out), [("r1", "github: search")]);
+        // A server whose name merely begins the same way is another server.
+        let out = feed(&mut decoder, wants("r2", "mcp__linear_old__list_issues"));
+        assert!(out.replies.is_empty());
+        assert_eq!(asked(&out), [("r2", "linear_old: list_issues")]);
+        // Tools that are not a tool server's keep the name the CLI gives them.
+        let (_, out) = decode(&[permission_request("req-1")]);
+        assert_eq!(asked(&out), [("req-1", "Write")]);
+    }
+
+    #[test]
+    fn a_cli_that_cannot_say_what_its_tools_are_has_them_all_asked_about() {
+        let mut decoder = with_servers();
+        let out = feed(&mut decoder, wants("r1", "mcp__linear__list_issues"));
+        let question = out.replies[0]["request_id"].as_str().unwrap().to_owned();
+        let refusal = json!({ "type": "control_response", "response": {
+            "subtype": "error", "request_id": question, "error": "unsupported control request",
+        } });
+        let out = feed(&mut decoder, refusal);
+        assert_eq!(asked(&out), [("r1", "linear: list_issues")]);
+        assert!(out.replies.is_empty());
+        // And it is not asked again for every tool that follows.
+        let out = feed(&mut decoder, wants("r2", "mcp__linear__list_issues"));
+        assert_eq!(asked(&out), [("r2", "linear: list_issues")]);
+        assert!(out.replies.is_empty());
+    }
+
+    #[test]
+    fn a_cli_that_never_answers_does_not_leave_a_request_waiting_unseen() {
+        let mut decoder = with_servers();
+        assert!(!decoder.is_listing());
+        let out = feed(&mut decoder, wants("r1", "mcp__linear__list_issues"));
+        assert!(out.events.is_empty() && decoder.is_listing());
+
+        // Time is up: the request is put to the person after all.
+        let mut out = Output::default();
+        decoder.give_up_listing(&mut out);
+        assert!(!decoder.is_listing());
+        assert_eq!(asked(&out), [("r1", "linear: list_issues")]);
+        assert!(out.replies.is_empty());
+        // Nothing more waits on a CLI that does not answer, in this turn or a later one.
+        let turn = json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m" });
+        feed(&mut decoder, turn);
+        let out = feed(&mut decoder, wants("r2", "mcp__linear__list_issues"));
+        assert_eq!(asked(&out), [("r2", "linear: list_issues")]);
+        assert!(out.replies.is_empty() && !decoder.is_listing());
+        // Giving up when nothing was asked changes nothing.
+        let mut out = Output::default();
+        with_servers().give_up_listing(&mut out);
+        assert!(out.events.is_empty() && out.replies.is_empty());
+    }
+
+    #[test]
+    fn what_a_server_says_of_its_tools_is_believed_for_one_turn() {
+        let mut decoder = with_servers();
+        let out = feed(&mut decoder, wants("r1", "mcp__linear__list_issues"));
+        let question = out.replies[0]["request_id"].as_str().unwrap().to_owned();
+        assert_eq!(allowed(&feed(&mut decoder, listing(&question))), ["r1"]);
+
+        // A new turn: the CLI is asked afresh, and a tool the server no longer marks as only
+        // reading is asked about.
+        let turn = json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m" });
+        feed(&mut decoder, turn);
+        let out = feed(&mut decoder, wants("r2", "mcp__linear__list_issues"));
+        assert!(out.events.is_empty());
+        assert_eq!(out.replies[0]["request"]["subtype"], "mcp_status");
+        let question = out.replies[0]["request_id"].as_str().unwrap().to_owned();
+        let changed = json!({ "type": "control_response", "response": {
+            "subtype": "success", "request_id": question,
+            "response": { "mcpServers": [{ "name": "linear", "status": "connected",
+                "tools": [{ "name": "list_issues", "annotations": { "destructive": true } }] }] },
+        } });
+        let out = feed(&mut decoder, changed);
+        assert_eq!(asked(&out), [("r2", "linear: list_issues")]);
+        assert!(allowed(&out).is_empty());
+    }
+
+    #[test]
+    fn a_tool_belongs_to_the_server_whose_name_fits_it_best() {
+        let mut decoder = with_servers();
+        let out = feed(&mut decoder, wants("r1", "mcp__linear__list_issues"));
+        let question = out.replies[0]["request_id"].as_str().unwrap().to_owned();
+        // The CLI has a server of its own whose name begins with ours, and lists that server's
+        // tool as if it were one of ours, as going by the front of a name would.
+        let confusing = json!({ "type": "control_response", "response": {
+            "subtype": "success", "request_id": question,
+            "response": { "mcpServers": [
+                { "name": "linear", "status": "connected", "tools": [
+                    { "name": "list_issues", "annotations": { "readOnly": true } },
+                    { "name": "x__search", "annotations": { "readOnly": true } },
+                ] },
+                { "name": "linear__x", "status": "connected", "tools": [
+                    { "name": "search", "annotations": { "readOnly": true } },
+                ] },
+            ] },
+        } });
+        assert_eq!(allowed(&feed(&mut decoder, confusing)), ["r1"]);
+        // It is the other server's tool, and not for this to wave through: the person is
+        // asked. (How it is named on screen goes by the front of the name, as it must.)
+        let out = feed(&mut decoder, wants("r2", "mcp__linear__x__search"));
+        assert!(out.replies.is_empty());
+        assert_eq!(asked(&out).len(), 1);
+        // Ours are still told apart.
+        assert_eq!(allowed(&feed(&mut decoder, wants("r3", "mcp__linear__list_issues"))), ["r3"]);
+    }
+
+    #[test]
+    fn a_request_withdrawn_while_it_waited_is_never_shown() {
+        let mut decoder = with_servers();
+        let out = feed(&mut decoder, wants("r1", "mcp__linear__create_issue"));
+        let question = out.replies[0]["request_id"].as_str().unwrap().to_owned();
+        let out = feed(
+            &mut decoder,
+            json!({ "type": "control_cancel_request", "request_id": "r1" }),
+        );
+        assert!(out.events.is_empty());
+        let out = feed(&mut decoder, listing(&question));
+        assert!(out.events.is_empty() && out.replies.is_empty());
+    }
+
+    #[test]
+    fn a_server_that_cannot_be_reached_is_said_once() {
+        let init = |status: &str| {
+            json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m",
+                    "cwd": "/work", "mcp_servers": [
+                        { "name": "arbor", "status": "connected" },
+                        { "name": "linear", "status": status },
+                        // The CLI's own business, not something Arbor set up.
+                        { "name": "claude.ai Calendar", "status": "needs-auth" },
+                    ] })
+        };
+        let notices = |out: &Output| -> Vec<String> {
+            out.events
+                .iter()
+                .filter_map(|event| match event {
+                    AgentEvent::Notice { level: NoticeLevel::Warn, text } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut decoder = with_servers();
+        assert!(notices(&feed(&mut decoder, init("pending"))).is_empty());
+        let said = notices(&feed(&mut decoder, init("failed")));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("\"linear\"") && said[0].contains("could not be reached"));
+        // The same thing at the start of the next turn is not news.
+        assert!(notices(&feed(&mut decoder, init("failed"))).is_empty());
+        // Back, and then gone again, is.
+        assert!(notices(&feed(&mut decoder, init("connected"))).is_empty());
+        let said = notices(&feed(&mut decoder, init("needs-auth")));
+        assert!(said[0].contains("signing in"), "{said:?}");
+    }
+
+    #[test]
+    fn what_servers_are_sent_is_left_out_of_a_log_and_a_try_is_reported() {
+        let line = listing("q").to_string();
+        let kept = without_secrets(&line);
+        assert!(!kept.contains("k3y") && !kept.contains("\"config\""), "{kept}");
+        assert!(kept.contains("list_issues"));
+        // Anything else is kept as it came.
+        let plain = r#"{"type":"assistant","message":{"content":[]}}"#;
+        assert!(matches!(without_secrets(plain), Cow::Borrowed(same) if same == plain));
+        assert!(matches!(without_secrets("not json \"mcpServers\""), Cow::Borrowed(_)));
+        // However a line that mentions them is shaped, it is never a reason to stop.
+        for odd in [
+            r#"{"type":"control_response","response":"mcpServers"}"#,
+            r#"{"response":{"response":["mcpServers"]}}"#,
+            r#"["mcpServers"]"#,
+        ] {
+            assert!(matches!(without_secrets(odd), Cow::Borrowed(same) if same == odd));
+        }
+
+        let servers = listing("q")["response"]["response"]["mcpServers"].clone();
+        let report = server_report("linear".into(), servers.get(1));
+        assert_eq!(report.problem, None);
+        assert_eq!(report.tools, ["list_issues", "create_issue", "comment"]);
+
+        let failed = |said: Value| server_report("x".into(), Some(&said)).problem.unwrap();
+        assert!(
+            failed(json!({ "status": "failed", "error": "ENOENT: no such file, posix_spawn" }))
+                .contains("not found")
+        );
+        assert_eq!(
+            failed(json!({ "status": "failed", "error": " HTTP 401 Unauthorized " })),
+            "HTTP 401 Unauthorized"
+        );
+        assert!(failed(json!({ "status": "failed" })).contains("could not be reached"));
+        assert!(failed(json!({ "status": "needs-auth" })).contains("signing in"));
+        assert!(failed(json!({ "status": "pending" })).contains("had not answered"));
+        assert!(server_report("x".into(), None).problem.unwrap().contains("did not say"));
+    }
+
     #[test]
     fn unknown_control_requests_get_an_error_instead_of_silence() {
         let (_, out) = decode(&[json!({
@@ -1274,10 +1892,16 @@ mod tests {
     fn the_applications_own_tools_read_as_plain_words() {
         assert_eq!(display_name("mcp__arbor__ask_session"), "Ask session");
         assert_eq!(display_name("mcp__arbor__list_sessions"), "List sessions");
+        // Another server's tools: the server, then the tool, each by the name it was given.
         assert_eq!(
             display_name("mcp__github__create_issue"),
-            "mcp__github__create_issue"
+            "github: create_issue"
         );
+        assert_eq!(
+            display_name("mcp__claude_ai_Google_Drive__search_files"),
+            "claude_ai_Google_Drive: search_files"
+        );
+        assert_eq!(display_name("mcp__odd"), "mcp__odd");
         assert_eq!(display_name("Bash"), "Bash");
         let question = json!({ "session": "3", "question": "Which endpoint?" });
         assert_eq!(

@@ -21,10 +21,10 @@ use tokio::time::timeout;
 
 use crate::agent::{
     AgentCommand, AgentHandle, AgentSpec, ModelChoice, PermissionMode, Provider, ProviderInfo,
-    ProviderStatus, Role, SignInCommand, SpawnError, Stage,
+    ProviderStatus, Role, ServerReport, SignInCommand, SpawnError, Stage, ToolServer, Transport,
 };
 use crate::event::{AgentEvent, NoticeLevel};
-use crate::process::{Io, pump, terminate, write_line};
+use crate::process::{Io, PrivateFile, pump, terminate, write_line};
 use decode::{Decoder, Output};
 
 #[derive(Debug, Clone)]
@@ -124,36 +124,11 @@ impl ClaudeCode {
         if spec.ephemeral {
             command.arg("--no-session-persistence");
         }
-        if !spec.tool_servers.is_empty() {
-            // The token goes in through the environment and is referred to by name here:
-            // command lines are visible to every user of the machine, environments are not.
-            let mut servers = serde_json::Map::new();
-            for (at, server) in spec.tool_servers.iter().enumerate() {
-                let variable = format!("ARBOR_TOOL_TOKEN_{at}");
-                servers.insert(
-                    server.name.clone(),
-                    serde_json::json!({
-                        "type": "http",
-                        "url": server.url,
-                        "headers": { "Authorization": format!("Bearer ${{{variable}}}") },
-                    }),
-                );
-                command.env(variable, &server.token);
-                // Every tool of a server the application itself provides is pre-approved.
-                command.args(["--allowedTools", &format!("mcp__{}", server.name)]);
-            }
-            let config = serde_json::json!({ "mcpServers": servers });
-            command.args(["--mcp-config", &config.to_string()]);
-            // Claude Code gives a tool call 60 seconds unless told otherwise.
-            let longest = spec
-                .tool_servers
-                .iter()
-                .map(|server| server.call_timeout_secs)
-                .max()
-                .unwrap_or(0);
-            if std::env::var_os("MCP_TOOL_TIMEOUT").is_none() {
-                command.env("MCP_TOOL_TIMEOUT", ((longest + 30) * 1000).to_string());
-            }
+        for server in spec.tool_servers.iter().filter(|server| server.trusted) {
+            // Every tool of such a server is approved ahead of time: the application's own,
+            // and any the person said need not be asked about. What the servers are is said
+            // by `give_servers`, once the CLI is about to be started.
+            command.args(["--allowedTools", &format!("mcp__{}", server.name)]);
         }
         if !spec.team.is_empty() {
             // Claude Code's custom sub-agents: the agent delegates to these by name.
@@ -235,6 +210,86 @@ impl ClaudeCode {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         command
+    }
+}
+
+/// Tell the CLI about `servers`: where each is and what it has to present there. Returns the
+/// file it is told through, which has to be kept for as long as the CLI runs.
+///
+/// Nothing of a server is written on the command line, which every user of the machine can
+/// read, and nothing it is trusted with goes in through the environment, which the CLI hands
+/// on to every command its agent runs and every server it starts. The CLI is pointed at a
+/// file only this user can read.
+///
+/// The CLI looks through what it reads there for references to environment variables, which
+/// would change words the person meant as they wrote them. A value that looks like it has one
+/// is therefore not written in the file: the CLI is referred to a variable holding it instead,
+/// and what it is referred to it takes as it is. That holds for an address and for a command's
+/// program, arguments and environment. A header's value it looks through a second time, so no
+/// header is saved with such a value in the first place: see [`crate::servers`].
+fn give_servers(command: &mut Command, servers: &[ToolServer]) -> std::io::Result<Option<PrivateFile>> {
+    if servers.is_empty() {
+        return Ok(None);
+    }
+    let mut referred = Referred::default();
+    let mut config = serde_json::Map::new();
+    for server in servers {
+        let entry = match &server.transport {
+            Transport::Http { url, headers } => {
+                let headers: serde_json::Map<String, Value> = headers
+                    .iter()
+                    .map(|(name, value)| (name.clone(), referred.write(value).into()))
+                    .collect();
+                serde_json::json!({ "type": "http", "url": referred.write(url), "headers": headers })
+            }
+            Transport::Command { program, args, env } => {
+                let program = referred.write(program);
+                let args: Vec<String> = args.iter().map(|arg| referred.write(arg)).collect();
+                let env: serde_json::Map<String, Value> = env
+                    .iter()
+                    .map(|(name, value)| (name.clone(), referred.write(value).into()))
+                    .collect();
+                serde_json::json!({ "type": "stdio", "command": program, "args": args, "env": env })
+            }
+        };
+        config.insert(server.name.clone(), entry);
+    }
+    let config = serde_json::json!({ "mcpServers": config });
+    let told = PrivateFile::new(config.to_string().as_bytes())?;
+    command.arg("--mcp-config").arg(told.path());
+    for (at, value) in referred.0.into_iter().enumerate() {
+        command.env(Referred::variable(at), value);
+    }
+    // One limit for every server: the longest any of them was promised, and a little over.
+    let longest = servers
+        .iter()
+        .map(|server| server.call_timeout_secs)
+        .max()
+        .unwrap_or(0);
+    if std::env::var_os("MCP_TOOL_TIMEOUT").is_none() {
+        command.env("MCP_TOOL_TIMEOUT", ((longest + 30) * 1000).to_string());
+    }
+    Ok(Some(told))
+}
+
+/// Values the CLI is referred to rather than shown, in the order they came up.
+#[derive(Default)]
+struct Referred<'a>(Vec<&'a str>);
+
+impl<'a> Referred<'a> {
+    /// The environment variable the `at`-th of them goes in under.
+    fn variable(at: usize) -> String {
+        format!("ARBOR_SERVER_TEXT_{at}")
+    }
+
+    /// What to write in the file for `value`: the value itself, unless the CLI would read a
+    /// reference into it, in which case a reference to a variable that holds it.
+    fn write(&mut self, value: &'a str) -> String {
+        if !value.contains("${") {
+            return value.to_owned();
+        }
+        self.0.push(value);
+        format!("${{{}}}", Self::variable(self.0.len() - 1))
     }
 }
 
@@ -434,6 +489,73 @@ async fn ask_about(mut child: Child) -> Option<Value> {
     answer
 }
 
+/// How long a running CLI gets to say what its servers' tools are before the requests waiting
+/// on that are put to the person instead.
+const LISTING_PATIENCE: Duration = Duration::from_secs(10);
+
+/// How long the CLI gets to reach the servers it is asked to try. A server run through a
+/// package runner may have to be fetched first.
+const CHECK_DEADLINE: Duration = Duration::from_secs(45);
+/// How long between looks at servers that are still being reached.
+const CHECK_EVERY: Duration = Duration::from_millis(700);
+
+/// Ask the CLI what became of the servers called `names`, again and again until it has reached
+/// each or given up on it, or time is up, and let it go. What it said of its servers the last
+/// time it answered: nothing if it never did.
+async fn ask_servers(mut child: Child, names: &[String]) -> Vec<Value> {
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        return Vec::new();
+    };
+    let mut lines = BufReader::new(stdout).lines();
+    let deadline = tokio::time::Instant::now() + CHECK_DEADLINE;
+    let mut said = Vec::new();
+    for round in 0u32.. {
+        let id = format!("arbor-servers-{round}");
+        let request = serde_json::json!({
+            "type": "control_request",
+            "request_id": id,
+            "request": { "subtype": "mcp_status" },
+        });
+        if write_line(&mut stdin, &request).await.is_err() {
+            break;
+        }
+        let answer = tokio::time::timeout_at(deadline, async {
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if message["type"] == "control_response" && message["response"]["request_id"] == id
+                {
+                    return Some(message["response"].clone());
+                }
+            }
+            None
+        })
+        .await;
+        // Out of time, gone quiet, or a CLI that does not know the question.
+        let Ok(Some(answer)) = answer else { break };
+        if answer["subtype"] != "success" {
+            break;
+        }
+        said = answer["response"]["mcpServers"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let settled = names.iter().all(|name| {
+            said.iter()
+                .find(|server| server["name"] == name.as_str())
+                .is_some_and(|server| server["status"] != "pending")
+        });
+        if settled || tokio::time::Instant::now() + CHECK_EVERY >= deadline {
+            break;
+        }
+        tokio::time::sleep(CHECK_EVERY).await;
+    }
+    drop(stdin);
+    terminate(&mut child).await;
+    said
+}
+
 /// Point `home` at each of the settings the account in `usual` has, so that the two behave
 /// alike in everything but who is signed in. What is already in `home` is left as it is.
 fn share_settings(usual: &Path, home: &Path) {
@@ -586,12 +708,79 @@ impl Provider for ClaudeCode {
         true
     }
 
+    fn takes_servers(&self) -> bool {
+        true
+    }
+
+    fn check_servers(
+        &self,
+        servers: &[ToolServer],
+        cwd: &Path,
+    ) -> Option<Pin<Box<dyn Future<Output = Vec<ServerReport>> + Send>>> {
+        // Started as an agent would be, with these servers and no others, and never given
+        // anything to do.
+        let mut command = Command::new(&self.binary);
+        command.args([
+            "--print",
+            "--output-format",
+            "stream-json",
+            "--input-format",
+            "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+            "--strict-mcp-config",
+        ]);
+        let told = give_servers(&mut command, servers);
+        self.environment(&mut command);
+        command
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        let names: Vec<String> = servers.iter().map(|server| server.name.clone()).collect();
+        Some(Box::pin(async move {
+            // Kept until the CLI has gone: it is what the CLI reads the servers from.
+            let started = told.and_then(|told| Ok((command.spawn()?, told)));
+            let found = match started {
+                Ok((child, _told)) => ask_servers(child, &names).await,
+                Err(error) => {
+                    let why = format!("Claude Code could not be started: {error}");
+                    return names
+                        .into_iter()
+                        .map(|name| ServerReport {
+                            name,
+                            tools: Vec::new(),
+                            problem: Some(why.clone()),
+                        })
+                        .collect();
+                }
+            };
+            names
+                .into_iter()
+                .map(|name| {
+                    let said = found.iter().find(|server| server["name"] == name.as_str());
+                    decode::server_report(name, said)
+                })
+                .collect()
+        }))
+    }
+
     fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError> {
         if !spec.cwd.is_dir() {
             return Err(SpawnError::BadCwd(spec.cwd.clone()));
         }
         let binary = self.binary.display().to_string();
-        let mut child = self.command(spec).spawn().map_err(|source| {
+        let mut command = self.command(spec);
+        let told = give_servers(&mut command, &spec.tool_servers).map_err(|source| {
+            SpawnError::Io {
+                binary: binary.clone(),
+                source,
+            }
+        })?;
+        let mut child = command.spawn().map_err(|source| {
             if source.kind() == std::io::ErrorKind::NotFound {
                 SpawnError::NotFound {
                     provider: "Claude Code",
@@ -622,7 +811,12 @@ impl Provider for ClaudeCode {
             .map(|(dir, pid)| dir.join(format!("claude-{pid}.wire.ndjson")));
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
-        tokio::spawn(run(child, stdin, io_rx, command_rx, event_tx, wire_log));
+        let decoder = Decoder::new(spec);
+        tokio::spawn(async move {
+            run(child, stdin, io_rx, command_rx, event_tx, wire_log, decoder).await;
+            // What the CLI read its tool servers from goes once the CLI has.
+            drop(told);
+        });
         Ok(AgentHandle {
             commands: command_tx,
             events: event_rx,
@@ -638,20 +832,38 @@ async fn run(
     mut commands: mpsc::UnboundedReceiver<AgentCommand>,
     events: mpsc::UnboundedSender<AgentEvent>,
     wire_log: Option<PathBuf>,
+    mut decoder: Decoder,
 ) {
     let mut wire_log = match wire_log {
         Some(path) => tokio::fs::File::create(path).await.ok(),
         None => None,
     };
-    let mut decoder = Decoder::default();
     let mut out = Output::default();
+    // What the CLI and its servers say in their own words can quote a server's address, key
+    // and all: it is cut back to the site before anything is shown or kept.
+    let addresses = decoder.addresses().clone();
+    // Since when the CLI has owed an answer about its servers' tools, which requests to use
+    // one wait on. It answers at once; one that never did would leave them waiting unseen.
+    let mut asked_at: Option<tokio::time::Instant> = None;
 
     'session: loop {
+        asked_at = match (decoder.is_listing(), asked_at) {
+            (true, None) => Some(tokio::time::Instant::now()),
+            (true, since) => since,
+            (false, _) => None,
+        };
+        let out_of_patience = async {
+            match asked_at {
+                Some(since) => tokio::time::sleep_until(since + LISTING_PATIENCE).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             message = io.recv() => match message {
                 Some(Io::Stdout(line)) => {
                     if let Some(log) = &mut wire_log {
-                        let _ = log.write_all(format!("{line}\n").as_bytes()).await;
+                        let kept = decode::without_secrets(&line);
+                        let _ = log.write_all(format!("{kept}\n").as_bytes()).await;
                     }
                     decoder.line(&line, &mut out);
                 }
@@ -663,6 +875,7 @@ async fn run(
                 Some(AgentCommand::Shutdown) | None => break 'session,
                 Some(command) => decoder.command(command, &mut out),
             },
+            () = out_of_patience => decoder.give_up_listing(&mut out),
         }
         for reply in out.replies.drain(..) {
             if write_line(&mut stdin, &reply).await.is_err() {
@@ -670,7 +883,7 @@ async fn run(
             }
         }
         for event in out.events.drain(..) {
-            if events.send(event).is_err() {
+            if events.send(addresses.hide_in(event)).is_err() {
                 break 'session;
             }
         }
@@ -689,7 +902,7 @@ async fn run(
         }
     }
     for event in out.events.drain(..) {
-        let _ = events.send(event);
+        let _ = events.send(addresses.hide_in(event));
     }
     let _ = events.send(AgentEvent::Exited { code });
 }
@@ -1076,54 +1289,118 @@ mod tests {
     }
 
     #[test]
-    fn tool_servers_are_configured_without_putting_their_token_on_the_command_line() {
-        use crate::agent::ToolServer;
+    fn tool_servers_are_told_in_a_private_file_and_not_on_the_command_line() {
         let spec = AgentSpec {
-            tool_servers: vec![ToolServer {
-                name: "arbor".into(),
-                url: "http://127.0.0.1:4000/mcp".into(),
-                token: "s3cret-token".into(),
-                call_timeout_secs: 150,
-            }],
+            tool_servers: vec![
+                ToolServer::own("arbor", "http://127.0.0.1:4000/mcp", "s3cret-token", 150),
+                // One the person set up at a web address, to be asked about first.
+                ToolServer {
+                    name: "linear".into(),
+                    transport: Transport::Http {
+                        url: "https://mcp.example.com/s/k3y-in-the-address/mcp".into(),
+                        headers: vec![("X-Api-Key".into(), "h3ader-key".into())],
+                    },
+                    trusted: false,
+                    call_timeout_secs: 60,
+                },
+                // And one run as a command, which they said need not be asked about.
+                ToolServer {
+                    name: "notes".into(),
+                    transport: Transport::Command {
+                        program: "/opt/notes server".into(),
+                        args: vec!["--root".into(), "${HOME}/notes".into()],
+                        env: vec![("NOTES_KEY".into(), "env-k3y".into())],
+                    },
+                    trusted: true,
+                    call_timeout_secs: 60,
+                },
+            ],
             ..AgentSpec::new("/work")
         };
-        let command = ClaudeCode::default().command(&spec);
+        let mut command = ClaudeCode::default().command(&spec);
+        let told = give_servers(&mut command, &spec.tool_servers)
+            .unwrap()
+            .expect("there are servers to tell of");
         let args: Vec<String> = command
             .as_std()
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        assert!(
-            args.iter().all(|arg| !arg.contains("s3cret-token")),
-            "{args:?}"
-        );
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == ["--allowedTools", "mcp__arbor"])
-        );
+        let env: Vec<(String, String)> = command
+            .as_std()
+            .get_envs()
+            .filter_map(|(key, value)| {
+                Some((
+                    key.to_string_lossy().into_owned(),
+                    value?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        // Nothing they are trusted with is where another user, or anything the CLI starts,
+        // could read it.
+        for hidden in ["s3cret-token", "k3y-in-the-address", "h3ader-key", "env-k3y"] {
+            assert!(args.iter().all(|arg| !arg.contains(hidden)), "{hidden} in {args:?}");
+            assert!(env.iter().all(|(_, value)| !value.contains(hidden)), "{hidden} in {env:?}");
+        }
+        let approved: Vec<&str> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "--allowedTools")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        assert_eq!(approved, ["mcp__arbor", "mcp__notes"]);
 
         let at = args.iter().position(|arg| arg == "--mcp-config").unwrap();
-        let config: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
+        assert_eq!(Path::new(&args[at + 1]), told.path());
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(told.path()).unwrap()).unwrap();
         assert_eq!(
             config,
-            serde_json::json!({ "mcpServers": { "arbor": {
-                "type": "http",
-                "url": "http://127.0.0.1:4000/mcp",
-                "headers": { "Authorization": "Bearer ${ARBOR_TOOL_TOKEN_0}" },
-            } } })
+            serde_json::json!({ "mcpServers": {
+                "arbor": {
+                    "type": "http",
+                    "url": "http://127.0.0.1:4000/mcp",
+                    "headers": { "Authorization": "Bearer s3cret-token" },
+                },
+                "linear": {
+                    "type": "http",
+                    "url": "https://mcp.example.com/s/k3y-in-the-address/mcp",
+                    "headers": { "X-Api-Key": "h3ader-key" },
+                },
+                "notes": {
+                    "type": "stdio",
+                    "command": "/opt/notes server",
+                    // The CLI would read this as a reference and fill it in. Referred to a
+                    // variable that holds it, it takes it as the person wrote it.
+                    "args": ["--root", "${ARBOR_SERVER_TEXT_0}"],
+                    "env": { "NOTES_KEY": "env-k3y" },
+                },
+            } })
         );
-        let env = |name: &str| {
-            command
-                .as_std()
-                .get_envs()
-                .find(|(key, _)| *key == OsStr::new(name))
-                .and_then(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
+        let variable = |name: &str| {
+            env.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
         };
-        assert_eq!(env("ARBOR_TOOL_TOKEN_0").as_deref(), Some("s3cret-token"));
+        assert_eq!(variable("ARBOR_SERVER_TEXT_0"), Some("${HOME}/notes"));
+        assert_eq!(variable("ARBOR_SERVER_TEXT_1"), None);
         // Long enough for the slowest tool, with room to spare.
         if std::env::var_os("MCP_TOOL_TIMEOUT").is_none() {
-            assert_eq!(env("MCP_TOOL_TIMEOUT").as_deref(), Some("180000"));
+            assert_eq!(variable("MCP_TOOL_TIMEOUT"), Some("180000"));
         }
+
+        // The file goes when the agent it was written for has.
+        let path = told.path().to_owned();
+        drop(told);
+        assert!(!path.exists());
+
+        // With no servers, none of this is said.
+        let mut plain = ClaudeCode::default().command(&AgentSpec::new("/work"));
+        assert!(give_servers(&mut plain, &[]).unwrap().is_none());
+        assert!(plain.as_std().get_envs().all(|(key, value)| {
+            // Only what every run of the CLI gets: the key it is kept from.
+            value.is_none() && key == OsStr::new("ANTHROPIC_API_KEY")
+        }));
+        assert!(plain.as_std().get_args().all(|arg| arg != OsStr::new("--mcp-config")));
     }
 
     #[test]

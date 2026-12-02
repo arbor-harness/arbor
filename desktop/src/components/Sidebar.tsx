@@ -1,4 +1,4 @@
-import { CalendarClock, Folder, Mic, Plus, ScrollText, SquareKanban } from 'lucide-react';
+import { CalendarClock, Folder, Mic, Plug, Plus, ScrollText, SquareKanban } from 'lucide-react';
 import { chosenModel, dictationProblem, useDictation } from '../dictation';
 import { projectsOf } from '../projects';
 import { useStore } from '../store';
@@ -132,6 +132,7 @@ export function Sidebar() {
 
       <div className="side-foot">
         <SystemPromptRow />
+        <ServersRow />
         <DictationRow />
         {inOrder(providers).map((provider) => (
           <div key={provider.id} className="provider-block">
@@ -178,6 +179,23 @@ function SystemPromptRow() {
       <ScrollText size={12} />
       <span>System prompt</span>
       <span className="provider-auth">{changed ? 'yours' : 'Arbor’s own'}</span>
+    </button>
+  );
+}
+
+/** How many tool servers agents are given, and the way to set them up. */
+function ServersRow() {
+  const servers = useStore((s) => s.servers);
+  const open = useStore((s) => s.setServersOpen);
+  const on = servers.filter((server) => server.enabled);
+  // One that agents go without until it is given its key again is worth a look.
+  const broken = on.some((server) => server.problem);
+  const detail = servers.length === 0 ? 'none' : broken ? 'needs a key' : on.length === servers.length ? `${on.length} on` : `${on.length} of ${servers.length} on`;
+  return (
+    <button type="button" className="provider" title="Tools from outside Arbor that every agent can use, whichever provider runs it" onClick={() => open(true)}>
+      <Plug size={12} />
+      <span>MCP servers</span>
+      <span className={`provider-auth ${broken ? 'tone-red' : ''}`}>{detail}</span>
     </button>
   );
 }
