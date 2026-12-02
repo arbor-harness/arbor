@@ -151,25 +151,54 @@ export interface ProgressNote {
   at_ms: number;
 }
 
-/** A question put to a card's session on a timer. */
+/** How one run of a schedule went. */
+export interface ScheduleRun {
+  at_ms: number;
+  /** Whether the question reached the session, or the agent finished its task. */
+  delivered: boolean;
+  note: string;
+  /** What the agent reported when it was done, for a schedule that runs one. */
+  report: string | null;
+  /** What the agent did, a line for each thing. Kept for the latest run only. */
+  steps: string[];
+  took_ms: number | null;
+}
+
+/** An agent from the library, run by a schedule on a task of its own. */
+export interface AgentJob {
+  /** The library agent's id. */
+  agent: number;
+  cwd: string;
+  permission_mode: PermissionMode;
+}
+
+/** Something done on a timer: a question put to a card's session, or an agent run on a task. */
 export interface Schedule {
   id: number;
-  card: number;
+  /** The card whose session is asked; null for a schedule that runs an agent. */
+  card: number | null;
+  /** The question, or the agent's task. */
   question: string;
   /** Five-field cron expression, in this machine's local time. */
   cron: string;
   enabled: boolean;
-  last_run: { at_ms: number; delivered: boolean; note: string } | null;
+  job: AgentJob | null;
+  last_run: ScheduleRun | null;
+  /** The runs before the last, oldest first. */
+  earlier_runs: ScheduleRun[];
   /** The timing in words. */
   description: string;
   /** When it next comes due; null while switched off. */
   next_run_ms: number | null;
+  /** Its agent, while that is at work. */
+  running: { since_ms: number; doing: string | null } | null;
 }
 
 export interface ScheduleDraft {
-  card: number;
+  card: number | null;
   question: string;
   cron: string;
+  job: AgentJob | null;
 }
 
 export type NodeState = 'planned' | 'idle' | 'working' | 'done' | 'failed' | 'stopped';
@@ -589,6 +618,7 @@ export type Command =
   | { type: 'set_schedule_enabled'; id: number; enabled: boolean }
   | { type: 'delete_schedule'; id: number }
   | { type: 'run_schedule'; id: number }
+  | { type: 'stop_schedule'; id: number }
   | { type: 'check_providers' }
   | { type: 'sign_in'; provider: string }
   | { type: 'sign_in_code'; provider: string; code: string }

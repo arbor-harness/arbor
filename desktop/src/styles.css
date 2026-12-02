@@ -1821,8 +1821,82 @@ select:focus {
   font-size: 12px;
   font-weight: 500;
 }
+.schedule-session {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .schedule-session:hover {
   text-decoration: underline;
+}
+.schedule-folder {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.schedule-running {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--accent);
+}
+.schedule-runs {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+.schedule-run-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.schedule-run {
+  min-width: 0;
+}
+.schedule-run-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 16px;
+  margin-bottom: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.schedule-run-head > span:first-child {
+  font-weight: 600;
+}
+.schedule-run-head > span:first-child:not(.tone-red) {
+  color: var(--text-2);
+}
+.schedule-run-none {
+  color: var(--text-3);
+}
+.schedule-steps {
+  margin-top: 10px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.schedule-steps summary {
+  cursor: pointer;
+}
+.schedule-steps ol {
+  margin: 6px 0 0;
+  padding-left: 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.schedule-steps li {
+  overflow-wrap: anywhere;
 }
 .schedule-times {
   display: flex;

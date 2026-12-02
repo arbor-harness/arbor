@@ -49,6 +49,8 @@ impl State {
 
     pub(super) fn delete_agent(&mut self, id: u64) {
         if self.board.remove_agent(id) {
+            // The schedules that ran it went with it, and so do the runs under way.
+            self.forget_schedules_gone();
             self.board_dirty = true;
             self.agents_dirty = true;
         }

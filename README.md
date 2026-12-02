@@ -565,16 +565,37 @@ computer can do that, and what it does there costs nothing. Arbor hands it those
 
 ### Schedules
 
-*Schedules* in the sidebar puts a question to a session on a timer, such as a status summary
-every morning. Timing is a five-field cron expression in this computer's local time, with
-presets for the common cases.
+*Schedules* in the sidebar does things on a timer. A schedule either runs an agent from your
+library on a task of its own, or puts a question to a feature's session. Timing is a five-field
+cron expression in this computer's local time, with presets for the common cases.
 
-A scheduled question is delivered to the session itself, as if you had typed it: it joins the
-conversation, the architect answers in its terminal, and it may act on what was asked. If the
-session's agents are stopped, they are brought back first. *Ask now* delivers it immediately.
+**Run an agent.** Pick an agent from the [library](#the-agent-library), a folder, and the task
+it is given, such as merging the pull requests that are approved every hour, or looking for new
+tickets every morning and adding them to the board. Each time the schedule comes due, Arbor
+starts that agent afresh in the folder, as the library has it then: its instructions, its
+model, its effort. It belongs to no feature and has no architect. It is given the task, told
+that a timer sent it, and shown what it reported the time before, so it can go on from there.
 
-Schedules only run while Arbor is open. Runs that came due while it was closed are skipped, not
-made up for.
+- **Its report.** Its last words are kept with the schedule as its report. *Reports* on the
+  schedule's row shows the latest, the steps it took, how long it took, and the ten runs before.
+- **Permissions.** Nobody is there to ask when it runs, so you choose what it may do when you
+  make the schedule. Whatever it would have asked about beyond that is refused, and shows among
+  its steps.
+- **What it can reach.** The folder as it is (not a copy of the project), the tool servers you
+  set up, and Arbor's own tools, so it can add a feature to the board or ask a session
+  something. An agent set to run on "whatever the feature runs on" runs on the first CLI that
+  is ready.
+- **While it is at work** the row says what it is doing, and *Stop* ends that run. A schedule
+  that comes due while its last run is still going skips that turn. A run has 45 minutes.
+- Deleting an agent from the library deletes the schedules that ran it.
+
+**Ask a session.** A scheduled question is delivered to the session itself, as if you had typed
+it: it joins the conversation, the architect answers in its terminal, and it may act on what
+was asked. If the session's agents are stopped, they are brought back first.
+
+*Run now* and *Ask now* do it immediately. Schedules only run while Arbor is open. Runs that
+came due while it was closed are skipped, not made up for, and an agent at work when Arbor
+closes is stopped.
 
 ### Dictation
 
@@ -794,7 +815,7 @@ crates/arbor-core      Everything the app does, with no interface.
   src/tree.rs            A session's agents as a tree, each with its own transcript.
   src/run.rs             One session: its tree, whether it is working, what it is blocked on.
   src/board.rs           The Kanban board, each card's team design, and the schedules.
-  src/schedule.rs        Cron timing for questions put to a session.
+  src/schedule.rs        What is done on a timer: questions put to a session, agents run on a task.
   src/servers.rs         Tool servers the person set up, and what each was given to present.
   src/local/             Models on the person's own computer: finding them, asking them, and
                          the worker that does one task with one.
@@ -804,6 +825,7 @@ crates/arbor-core      Everything the app does, with no interface.
   src/document.rs        Reading a Markdown file an agent wrote, to be shown formatted.
   src/hub.rs             All of it as one running application: commands in, updates out.
   src/hub/local.rs       The hub's part in local models: setting them up, handing them tasks.
+  src/hub/jobs.rs        The hub's part in schedules that run an agent: starting it, keeping its report.
   examples/drive.rs      Runs one agent from the command line and prints its events.
   examples/local.rs      Finds model servers, tries a model, or hands one a task.
 crates/arbor-voice     Dictation, with no interface: commands in, updates out.

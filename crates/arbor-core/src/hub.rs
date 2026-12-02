@@ -48,6 +48,7 @@ use crate::transcript::{Answer, Entry};
 use crate::tree::{NodeId, NodeState, ROOT};
 
 mod agents;
+mod jobs;
 mod local;
 
 pub use local::{LocalModelView, LocalView};
@@ -142,8 +143,12 @@ pub enum Command {
     DeleteSchedule {
         id: u64,
     },
-    /// Ask a schedule's question now, whatever its timing says.
+    /// Ask a schedule's question, or run its agent, now, whatever its timing says.
     RunSchedule {
+        id: u64,
+    },
+    /// Stop the agent a schedule is running. The schedule itself stays as it is.
+    StopSchedule {
         id: u64,
     },
     /// Look again at which providers are installed and logged in.
@@ -566,6 +571,17 @@ pub struct ScheduleView {
     pub description: String,
     /// When it next comes due, in milliseconds since the Unix epoch. `None` while switched off.
     pub next_run_ms: Option<u64>,
+    /// Its agent, while that is at work.
+    pub running: Option<RunningJob>,
+}
+
+/// An agent at work for a schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunningJob {
+    /// Since when, in milliseconds since the Unix epoch.
+    pub since_ms: u64,
+    /// What it is doing now, as last heard.
+    pub doing: Option<String>,
 }
 
 /// Everything an interface needs to draw from nothing.
@@ -835,6 +851,7 @@ impl Hub {
             server_sign_in_problems: HashMap::new(),
             agents_dirty: false,
             local: local::Local::new(),
+            jobs: HashMap::new(),
         };
         let ids: Vec<u64> = state.board.servers.iter().map(|s| s.id).collect();
         for id in ids {
@@ -1203,6 +1220,21 @@ enum Message {
         completed: bool,
         tokens: u64,
     },
+    /// The agent a schedule is running has gone on to something.
+    JobDoing {
+        schedule: u64,
+        generation: u64,
+        doing: String,
+    },
+    /// The agent a schedule was running is done, or gave up.
+    JobFinished {
+        schedule: u64,
+        generation: u64,
+        outcome: Result<(), String>,
+        /// Its last words.
+        report: String,
+        steps: Vec<String>,
+    },
     /// An architect has proposed a team, or failed to.
     Suggested {
         request: u64,
@@ -1396,6 +1428,8 @@ struct State {
     suggestions: HashMap<u64, oneshot::Sender<()>>,
     /// When each switched-on schedule next comes due, in milliseconds since the Unix epoch.
     due: HashMap<u64, u64>,
+    /// The agents at work for schedules, by the schedule's id.
+    jobs: HashMap<u64, jobs::Job>,
     /// What the person's tool servers are trusted with, and the file it is kept in.
     secrets: Secrets,
     secrets_path: PathBuf,
@@ -1480,6 +1514,12 @@ impl State {
                     }
                     Some(Message::OutsideFinished { card, generation, worker, completed, tokens }) => {
                         self.outside_finished(card, generation, &worker, completed, tokens);
+                    }
+                    Some(Message::JobDoing { schedule, generation, doing }) => {
+                        self.job_doing(schedule, generation, doing);
+                    }
+                    Some(Message::JobFinished { schedule, generation, outcome, report, steps }) => {
+                        self.job_finished(schedule, generation, outcome, report, steps);
                     }
                     Some(Message::Suggested { request, provider, outcome }) => {
                         self.suggested(request, provider, outcome);
@@ -1577,10 +1617,7 @@ impl State {
                 }
                 self.board_dirty |= self.board.remove(id);
                 // Its schedules went with it.
-                let schedules = &self.board.schedules;
-                self.due
-                    .retain(|id, _| schedules.iter().any(|s| s.id == *id));
-                self.schedules_dirty = true;
+                self.forget_schedules_gone();
             }
             Command::StartCard { id } => self.start_card(id),
             Command::ContinueCard { id } => {
@@ -1650,11 +1687,43 @@ impl State {
             Command::CreateSchedule { mut draft } => {
                 draft.question = draft.question.trim().to_owned();
                 draft.cron = draft.cron.trim().to_owned();
-                if self.board.card(draft.card).is_none() {
-                    return self.notify(NoticeLevel::Error, "That feature no longer exists.");
-                }
-                if draft.question.is_empty() {
-                    return self.notify(NoticeLevel::Error, "A schedule needs a question to ask.");
+                match &mut draft.job {
+                    // One that runs an agent asks no session.
+                    Some(job) => {
+                        draft.card = None;
+                        job.cwd = job.cwd.trim().to_owned();
+                        if self.board.agent(job.agent).is_none() {
+                            return self.notify(
+                                NoticeLevel::Error,
+                                "That agent is no longer in the library.",
+                            );
+                        }
+                        if !Path::new(&job.cwd).is_dir() {
+                            let why = match job.cwd.as_str() {
+                                "" => "A schedule that runs an agent needs a folder for it to \
+                                       work in."
+                                    .to_owned(),
+                                cwd => format!("The folder {cwd} does not exist."),
+                            };
+                            return self.notify(NoticeLevel::Error, &why);
+                        }
+                        if draft.question.is_empty() {
+                            return self.notify(
+                                NoticeLevel::Error,
+                                "A schedule needs a task to give its agent.",
+                            );
+                        }
+                    }
+                    None => {
+                        if draft.card.is_none_or(|card| self.board.card(card).is_none()) {
+                            return self
+                                .notify(NoticeLevel::Error, "That feature no longer exists.");
+                        }
+                        if draft.question.is_empty() {
+                            return self
+                                .notify(NoticeLevel::Error, "A schedule needs a question to ask.");
+                        }
+                    }
                 }
                 if let Some(problem) = schedule::problem(&draft.cron) {
                     return self.notify(NoticeLevel::Error, &problem);
@@ -1674,12 +1743,13 @@ impl State {
             }
             Command::DeleteSchedule { id } => {
                 if self.board.remove_schedule(id) {
-                    self.due.remove(&id);
+                    // An agent it was running stops with it.
+                    self.forget_schedules_gone();
                     self.board_dirty = true;
-                    self.schedules_dirty = true;
                 }
             }
-            Command::RunSchedule { id } => self.fire(id),
+            Command::RunSchedule { id } => self.fire(id, true),
+            Command::StopSchedule { id } => self.stop_job(id),
             Command::SuggestTeam {
                 request,
                 description,
@@ -1869,7 +1939,9 @@ impl State {
             .callers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        callers.retain(|_, caller| caller.card != OUTSIDE);
+        // The key programs outside were given, and not the tokens of the agents schedules are
+        // running, which are no feature's either but have a run of their own.
+        callers.retain(|_, caller| !(caller.card == OUTSIDE && caller.generation == 0));
         let Some(own) = self.board.own_server.as_mut().filter(|own| own.enabled) else {
             return;
         };
@@ -4423,24 +4495,31 @@ impl State {
             .collect();
         due.sort_unstable();
         for id in due {
-            self.fire(id);
+            self.fire(id, false);
             self.refresh_due(id);
         }
     }
 
-    /// Put a schedule's question to its session, and note how that went.
-    fn fire(&mut self, id: u64) {
+    /// Put a schedule's question to its session, or start its agent on its task, and note
+    /// how that went. `by_hand` when the person asked for it now, not the timer.
+    fn fire(&mut self, id: u64, by_hand: bool) {
         let Some(schedule) = self.board.schedules.iter().find(|s| s.id == id).cloned() else {
             return;
         };
-        let outcome = self.deliver(schedule.card, &schedule.question);
-        let run = ScheduleRun {
-            at_ms: now_ms(),
-            delivered: outcome.is_ok(),
-            note: outcome.unwrap_or_else(|why| format!("Not delivered: {why}")),
+        if schedule.job.is_some() {
+            return self.fire_job(&schedule, by_hand);
+        }
+        let outcome = match schedule.card {
+            Some(card) => self.deliver(card, &schedule.question),
+            None => Err("it has no session to ask.".to_owned()),
         };
+        let run = ScheduleRun::noted(
+            now_ms(),
+            outcome.is_ok(),
+            outcome.unwrap_or_else(|why| format!("Not delivered: {why}")),
+        );
         if let Some(schedule) = self.board.schedule_mut(id) {
-            schedule.last_run = Some(run);
+            schedule.ran(run);
         }
         self.board_dirty = true;
         self.schedules_dirty = true;
@@ -4475,6 +4554,7 @@ impl State {
             .map(|schedule| ScheduleView {
                 description: schedule::describe(&schedule.cron).unwrap_or_default(),
                 next_run_ms: self.due.get(&schedule.id).copied(),
+                running: self.running_job(schedule.id),
                 schedule: schedule.clone(),
             })
             .collect()
@@ -4676,6 +4756,7 @@ impl State {
     /// deadline passes.
     async fn stop_everything(&mut self, inbox: &mut mpsc::UnboundedReceiver<Message>) {
         self.local.stop_all();
+        self.stop_jobs();
         for tracked in self.runs.values_mut() {
             tracked.run.shutdown();
         }
@@ -4887,6 +4968,7 @@ mod tests {
 
     mod agent_library;
     mod local_models;
+    mod scheduled_agents;
 
     /// An agent that takes a moment over every message and then answers it, asks permission
     /// when the message says "approval", and exits when told to. It keeps a note of every
@@ -6236,9 +6318,10 @@ mod tests {
         let card = f.finished("Nightly checks").await;
         f.hub.command(Command::CreateSchedule {
             draft: ScheduleDraft {
-                card: card.id,
+                card: Some(card.id),
                 question: "  Any failing tests?  ".into(),
                 cron: "0 9 * * 1-5".into(),
+                job: None,
             },
         });
         let schedules = f.schedules().await;
@@ -6289,9 +6372,10 @@ mod tests {
         let card = f.create("Not started", false).await;
         let draft = |question: &str, cron: &str| Command::CreateSchedule {
             draft: ScheduleDraft {
-                card,
+                card: Some(card),
                 question: question.into(),
                 cron: cron.into(),
+                job: None,
             },
         };
 
@@ -6301,9 +6385,10 @@ mod tests {
         assert!(f.notice().await.contains("needs a question"));
         f.hub.command(Command::CreateSchedule {
             draft: ScheduleDraft {
-                card: 999,
+                card: Some(999),
                 question: "Status?".into(),
                 cron: "0 9 * * *".into(),
+                job: None,
             },
         });
         assert!(f.notice().await.contains("no longer exists"));

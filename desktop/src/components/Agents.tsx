@@ -56,6 +56,8 @@ function AgentRow({ agent, onEdit }: { agent: LibraryAgent; onEdit(): void }) {
   const agents = useStore((s) => s.agents);
   // The features whose teams use it now.
   const users = useStore((s) => s.cards.filter((card) => usedAgents(card.team, agents).includes(agent)).length);
+  // The schedules that run it on a timer.
+  const timed = useStore((s) => s.schedules.filter((schedule) => schedule.job?.agent === agent.id).length);
   const missing = agent.provider !== null && !providers.some((p) => p.id === agent.provider);
   return (
     <article className="library-agent">
@@ -74,6 +76,7 @@ function AgentRow({ agent, onEdit }: { agent: LibraryAgent; onEdit(): void }) {
       <div className="library-runs">
         <span className={missing ? 'tone-red' : ''}>{agentRunsOn(agent, providers)}</span>
         <span>{users === 0 ? 'Not used by any feature yet' : users === 1 ? 'Used by 1 feature' : `Used by ${users} features`}</span>
+        {timed > 0 && <span>{timed === 1 ? 'Run by 1 schedule' : `Run by ${timed} schedules`}</span>}
       </div>
       <div className="schedule-actions">
         <Button small icon={<Pencil size={12} />} onClick={onEdit}>
@@ -88,9 +91,10 @@ function AgentRow({ agent, onEdit }: { agent: LibraryAgent; onEdit(): void }) {
             ask({
               title: `Delete ${agent.name}?`,
               body:
-                users === 0
+                (users === 0
                   ? 'It is taken out of the library.'
-                  : `It is taken out of the library, and out of the ${users === 1 ? 'feature' : `${users} features`} whose team${users === 1 ? ' uses' : 's use'} it. Agents already at work are not stopped.`,
+                  : `It is taken out of the library, and out of the ${users === 1 ? 'feature' : `${users} features`} whose team${users === 1 ? ' uses' : 's use'} it. Agents already at work in a feature are not stopped.`) +
+                (timed === 0 ? '' : ` The ${timed === 1 ? 'schedule that runs' : `${timed} schedules that run`} it ${timed === 1 ? 'is' : 'are'} deleted with it.`),
               action: 'Delete',
               danger: true,
               run: () => send({ type: 'delete_agent', id: agent.id }),

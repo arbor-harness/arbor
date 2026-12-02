@@ -346,7 +346,8 @@ pub struct OwnServer {
 pub struct Board {
     /// Every card. Cards of one column appear in this order.
     pub cards: Vec<Card>,
-    /// Questions put to cards' sessions on a timer.
+    /// What is done on a timer: questions put to cards' sessions, and agents run on tasks of
+    /// their own.
     #[serde(default)]
     pub schedules: Vec<Schedule>,
     /// Accounts added beyond each CLI's usual one.
@@ -501,7 +502,7 @@ impl Board {
     pub fn remove(&mut self, id: u64) -> bool {
         let before = self.cards.len();
         self.cards.retain(|card| card.id != id);
-        self.schedules.retain(|schedule| schedule.card != id);
+        self.schedules.retain(|schedule| schedule.card != Some(id));
         self.cards.len() != before
     }
 
@@ -520,7 +521,9 @@ impl Board {
             question: draft.question,
             cron: draft.cron,
             enabled: true,
+            job: draft.job,
             last_run: None,
+            earlier_runs: Vec::new(),
         });
         id
     }
@@ -583,13 +586,15 @@ impl Board {
         }
     }
 
-    /// Take an agent out of the library, and out of every team that used it. Returns whether
-    /// there was such an agent.
+    /// Take an agent out of the library, out of every team that used it, and with it the
+    /// schedules that ran it. Returns whether there was such an agent.
     pub fn remove_agent(&mut self, id: u64) -> bool {
         let Some(at) = self.agents.iter().position(|agent| agent.id == id) else {
             return false;
         };
         let gone = self.agents.remove(at);
+        self.schedules
+            .retain(|schedule| schedule.job.as_ref().is_none_or(|job| job.agent != id));
         for card in &mut self.cards {
             if !card.team.library.contains(&id) {
                 continue;
@@ -860,9 +865,10 @@ mod tests {
         let keep = board.add(draft("keep"));
         let gone = board.add(draft("gone"));
         let schedule = |card| ScheduleDraft {
-            card,
+            card: Some(card),
             question: "Status?".into(),
             cron: "0 9 * * *".into(),
+            job: None,
         };
         let first = board.add_schedule(schedule(keep));
         let second = board.add_schedule(schedule(gone));
@@ -870,7 +876,7 @@ mod tests {
 
         board.remove(gone);
         assert_eq!(board.schedules.len(), 1);
-        assert_eq!(board.schedules[0].card, keep);
+        assert_eq!(board.schedules[0].card, Some(keep));
         // Ids are not reused, so nothing can mistake a new schedule for a deleted one.
         assert!(board.add_schedule(schedule(keep)) > second);
     }
