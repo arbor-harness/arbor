@@ -94,25 +94,24 @@ fn start(script: &str) -> (TempDir, AgentHandle) {
     (dir, handle)
 }
 
+#[allow(clippy::await_holding_lock)]
 async fn describe(
     script: &str,
     account: Option<&str>,
     subscription_only: bool,
 ) -> arbor_core::ProviderInfo {
-    let describing = {
-        let _guard = SPAWN
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let (dir, mut codex) = stand_in(script);
-        codex.subscription_only = subscription_only;
-        codex.env = account
-            .map(|account| ("FAKE_ACCOUNT".to_owned(), account.to_owned()))
-            .into_iter()
-            .collect();
-        // The process is started here, under the guard; its answers are awaited outside it.
-        (dir, codex.describe())
-    };
-    describing.1.await
+    // Describing starts the process as it goes, so the guard is held until it is done: each
+    // test has a thread of its own, and this is the only thing waiting on it.
+    let _guard = SPAWN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (_dir, mut codex) = stand_in(script);
+    codex.subscription_only = subscription_only;
+    codex.env = account
+        .map(|account| ("FAKE_ACCOUNT".to_owned(), account.to_owned()))
+        .into_iter()
+        .collect();
+    codex.describe().await
 }
 
 async fn next(agent: &mut AgentHandle) -> AgentEvent {

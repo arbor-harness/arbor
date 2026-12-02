@@ -48,9 +48,21 @@ pub struct Run {
     stop_asked: bool,
     /// What has happened that the history has not been given yet.
     unkept: Vec<Record>,
+    /// Where in the architect's terminal each question from another session is shown, in the
+    /// order they were asked.
+    asks: Vec<usize>,
     /// The agent's process, for stopping it should the application die before it does.
     pub pid: Option<u32>,
     control: Option<AgentController>,
+}
+
+/// A note of where the work stood, as a terminal shows it.
+fn noted(done: &str, left: &str) -> String {
+    format!(
+        "Where the work stood.\nDone: {}\nLeft: {}",
+        done.trim(),
+        left.trim()
+    )
 }
 
 /// Work that was cut off part-way.
@@ -107,6 +119,7 @@ impl Run {
             cut: None,
             stop_asked: false,
             unkept: Vec::new(),
+            asks: Vec::new(),
             pid: None,
             control: None,
         }
@@ -157,9 +170,29 @@ impl Run {
             Record::Said { text, from } => self.tree.root_transcript().push_message(text, from),
             Record::Notice { level, text } => self.tree.push_notice(level, text),
             Record::Asked { by, question } => {
-                self.tree.root_transcript().push_asked(by, question);
+                let at = self.tree.root_transcript().push_asked(by, question);
+                self.asks.push(at);
             }
-            Record::Answered { at, answer } => self.tree.root_transcript().answer(at, answer),
+            Record::Answered { ask, answer } => {
+                if let Some(&at) = self.asks.get(ask) {
+                    self.tree.root_transcript().answer(at, answer);
+                }
+            }
+            Record::Note { done, left } => {
+                self.tree
+                    .push_notice(NoticeLevel::Info, noted(&done, &left));
+            }
+            Record::Folded { tools, texts } => {
+                self.tree.push_notice(
+                    NoticeLevel::Info,
+                    format!(
+                        "Older detail was folded away here to keep the history small: {tools} \
+                         tool calls with their output, and {texts} passing remarks. What was \
+                         said, each worker's report, the files that were changed and the notes \
+                         of where the work stood are kept."
+                    ),
+                );
+            }
             Record::Approval { id } => {
                 self.approvals.retain(|request| request.id != id);
                 self.tree.permission_answered(&id);
@@ -252,15 +285,29 @@ impl Run {
             by: by.to_owned(),
             question: question.to_owned(),
         });
-        self.tree.root_transcript().push_asked(by, question)
+        let at = self.tree.root_transcript().push_asked(by, question);
+        self.asks.push(at);
+        at
+    }
+
+    /// The architect noted where the work stands. The note goes into its terminal, where the
+    /// notes of a long piece of work read as its summary, chapter by chapter.
+    pub fn note(&mut self, done: &str, left: &str) {
+        self.tree.push_notice(NoticeLevel::Info, noted(done, left));
+        self.unkept.push(Record::Note {
+            done: done.to_owned(),
+            left: left.to_owned(),
+        });
     }
 
     /// Fill in how the question shown at `at` turned out.
     pub fn answered(&mut self, at: usize, answer: Answer) {
-        self.unkept.push(Record::Answered {
-            at,
-            answer: answer.clone(),
-        });
+        if let Some(ask) = self.asks.iter().position(|shown| *shown == at) {
+            self.unkept.push(Record::Answered {
+                ask,
+                answer: answer.clone(),
+            });
+        }
         self.tree.root_transcript().answer(at, answer);
     }
 
@@ -688,6 +735,99 @@ mod tests {
 
         // Nothing was ever started: there is no session to bring back.
         assert!(Run::restored("architect", Vec::new()).is_none());
+    }
+
+    #[test]
+    fn a_session_whose_older_detail_was_folded_comes_back_the_same_only_lighter() {
+        use crate::history::folded;
+        let mut live = at_work();
+        // Another session asks a question in the middle of it all; the builder reads a file,
+        // thinks aloud, reports and finishes; the answer comes; the architect notes progress.
+        let asked = live.asked("Search", "Which parser?");
+        for event in [
+            AgentEvent::ToolCall {
+                id: "t2".into(),
+                name: "Read".into(),
+                summary: "src/lexer.rs".into(),
+                input: serde_json::Value::Null,
+                parent: Some("a".into()),
+            },
+            AgentEvent::ToolResult {
+                id: "t2".into(),
+                output: "a line of the lexer\n".repeat(300),
+                is_error: false,
+            },
+            text("w0", "Looking at the lexer.", Some("a")),
+            text("w1", "The parser is written.", Some("a")),
+            AgentEvent::SubagentFinished {
+                id: "a".into(),
+                outcome: SubagentOutcome::Completed,
+            },
+        ] {
+            live.apply(event);
+        }
+        live.answered(
+            asked,
+            Answer::Given {
+                text: "Recursive descent.".into(),
+            },
+        );
+        live.note("The parser.", "Its tests.");
+        for event in [finished(), AgentEvent::Exited { code: Some(0) }] {
+            live.apply(event);
+        }
+        let records = live.take_unkept();
+        let whole = Run::restored("architect", records.clone()).unwrap();
+        let lighter = Run::restored("architect", folded(records)).unwrap();
+
+        // The same agents in the same states, the same place in the plan, nothing cut off.
+        let agents = |run: &Run| -> Vec<(String, NodeState, Option<u64>)> {
+            run.tree
+                .nodes()
+                .iter()
+                .map(|node| (node.title.clone(), node.state, node.tool_uses))
+                .collect()
+        };
+        assert_eq!(agents(&lighter), agents(&whole));
+        assert_eq!(lighter.plan.view(), whole.plan.view());
+        assert_eq!((lighter.cut.clone(), lighter.status), (whole.cut.clone(), whole.status));
+
+        // The builder's terminal is its task, the file it changed and its report.
+        let builder: Vec<String> = terminals(&lighter)[1]
+            .2
+            .iter()
+            .map(|entry| match entry {
+                Entry::User { text, .. } | Entry::Text { text, .. } => text.clone(),
+                Entry::Tool { name, summary, state } => format!("{name} {summary} {state:?}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            builder,
+            [
+                "Write src/parser.rs with a parse() function.",
+                "Edit src/parser.rs Done { output: \"\", is_error: false }",
+                "The parser is written.",
+            ]
+        );
+        assert_eq!(terminals(&whole)[1].2.len(), 5, "against all five things it showed");
+
+        // The architect's keeps what was said, the question with its answer, the note, and
+        // says what was folded.
+        let architect = &terminals(&lighter)[0].2;
+        assert!(architect.iter().any(|entry| matches!(
+            entry,
+            Entry::Asked { question, answer: Answer::Given { text }, .. }
+                if question == "Which parser?" && text == "Recursive descent."
+        )));
+        assert!(architect.iter().any(|entry| matches!(
+            entry,
+            Entry::Notice { text, .. } if text == "Where the work stood.\nDone: The parser.\nLeft: Its tests."
+        )));
+        assert!(architect.iter().any(|entry| matches!(
+            entry,
+            Entry::Notice { text, .. } if text.contains("folded away") && text.contains("1 tool calls")
+        )));
     }
 
     #[test]

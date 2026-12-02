@@ -155,6 +155,31 @@ a few letters at a time is kept as the whole block, a tool call keeps its one-li
 rather than the file it wrote, and very long tool output keeps its beginning and its end.
 *Start again* and deleting a feature remove its rows.
 
+### Keeping the history small
+
+A session is a story with a great deal of working shown: every file read, every command and
+what it printed, every stretch of thinking aloud. That is worth having while the work is fresh
+and worth little later. So the history is kept in chapters, and old chapters are folded.
+
+- **Notes are the chapters.** Each time the architect notes where the work stands, the note
+  goes into its terminal too, and closes a chapter. Read one after another, the notes are the
+  summary of the whole piece of work.
+- **Old chapters are folded.** The chapter just closed and the work in hand are kept whole.
+  Everything before is reduced to its story: what you said and the architect said, each
+  worker's report, who was started and how they ended, the files that were changed (a line
+  each), and the notes. What goes is the working: other tool calls with their output,
+  permission requests and their answers, reasoning, and what a worker said along the way
+  before its report. A line in the architect's terminal says how much was folded.
+- **There is a ceiling.** A feature whose architect never notes anything is folded all the
+  same once it holds more than about 1.5 MB, leaving the newest 400 KB whole.
+- **It costs nothing to pick up from.** None of this is what an agent is given when work is
+  continued. The architect gets its own conversation back from its CLI, which does its own
+  compaction, plus Arbor's short handover and its last note. The database is for what you see.
+
+Folding happens by itself when a note is made and when Arbor opens. What a session shows on
+screen stays whole until then. `cargo run -p arbor-core --example history -- path/to/arbor.db`
+prints how much is kept for each feature and what folding would save.
+
 One caution if you point a team at Arbor's own source: `npm run tauri dev` rebuilds and restarts
 the app whenever its source changes, so a team editing that folder restarts the app it is
 running in, over and over. Work survives that now, but it is no way to work. Run the team from a

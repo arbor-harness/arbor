@@ -17,7 +17,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{Role, Stage};
-use crate::event::{AgentEvent, NoticeLevel};
+use crate::event::{AgentEvent, NoticeLevel, TextKind};
 use crate::transcript::{Answer, Sender};
 
 /// One thing that happened in a feature's session.
@@ -39,12 +39,18 @@ pub enum Record {
     Notice { level: NoticeLevel, text: String },
     /// Another session asked this one a question.
     Asked { by: String, question: String },
-    /// How the question recorded as the architect's `at`-th entry turned out.
-    Answered { at: usize, answer: Answer },
+    /// How the `ask`-th question another session asked this one, counted from 0, turned out.
+    Answered { ask: usize, answer: Answer },
     /// The person answered a request for permission.
     Approval { id: String },
     /// The person asked for the agents to be stopped.
     StopAsked,
+    /// The architect noted where the work stood: what was done, and what was left. Each note
+    /// closes a chapter of the work, and is that chapter's summary.
+    Note { done: String, left: String },
+    /// Detail from before this point was folded away to keep the history small: `tools` tool
+    /// calls with their output, and `texts` passing remarks and stretches of reasoning.
+    Folded { tools: u64, texts: u64 },
 }
 
 impl Record {
@@ -92,6 +98,12 @@ impl Record {
     }
 }
 
+/// How much may be kept for one feature before its older records are folded whatever notes
+/// there are, in bytes.
+pub const CEILING: u64 = 1_500_000;
+/// How much of the newest of it is then left whole.
+pub const KEPT_WHOLE: u64 = 400_000;
+
 /// The most of a tool's output that is kept. Enough to read what happened; a whole file that
 /// was printed is on disk anyway.
 const OUTPUT_KEPT: usize = 16_000;
@@ -117,6 +129,113 @@ fn shortened(output: &str) -> String {
         tail - head,
         &output[tail..]
     )
+}
+
+/// What a session's older records are reduced to, in the order they came.
+///
+/// A session is a story with a great deal of working shown: every file read, every command
+/// and what it printed, every stretch of thinking aloud. That is worth having while the work
+/// is fresh and worth little later, when what matters is what was asked, what was said, what
+/// each worker reported, which files were changed, and the architect's notes of where things
+/// stood. Folding keeps those and lets the rest go:
+///
+/// - Kept as they are: what was said to the architect and by it, each worker's last word (its
+///   report), who was started and how they ended, turns, notes, notices, questions from other
+///   sessions.
+/// - Kept as one line each: the calls that changed files, without their output.
+/// - Let go: every other tool call with its output, requests for permission and their
+///   answers, reasoning, and what a worker said along the way before its report.
+///
+/// A call whose result has not arrived within `records` is left alone, with everything else
+/// about it, since the story of it is not over. Where anything was let go, one [`Record::Folded`]
+/// stands at the end saying how much. Folding what is already folded changes nothing.
+pub fn folded(records: Vec<Record>) -> Vec<Record> {
+    use std::collections::{HashMap, HashSet};
+
+    // Calls whose results are here too: only those can go, or be cut down, as a pair.
+    let mut finished = HashSet::new();
+    // Each worker's last word, and the last count of what it had used.
+    let (mut reports, mut counts) = (HashMap::new(), HashMap::new());
+    for (at, record) in records.iter().enumerate() {
+        match record {
+            Record::Event(AgentEvent::ToolResult { id, .. }) => {
+                finished.insert(id.clone());
+            }
+            Record::Event(AgentEvent::Text {
+                kind: TextKind::Assistant,
+                parent: Some(worker),
+                ..
+            }) => {
+                reports.insert(worker.clone(), at);
+            }
+            Record::Event(AgentEvent::SubagentProgress { id, .. }) => {
+                counts.insert(id.clone(), at);
+            }
+            _ => {}
+        }
+    }
+
+    let (mut tools, mut texts) = (0u64, 0u64);
+    // The calls that were let go, so that what refers to them goes too.
+    let mut gone = HashSet::new();
+    let mut kept = Vec::with_capacity(records.len() / 2);
+    for (at, record) in records.into_iter().enumerate() {
+        match record {
+            Record::Folded { tools: t, texts: x } => {
+                tools += t;
+                texts += x;
+            }
+            Record::Event(AgentEvent::ToolCall { id, name, summary, parent, .. })
+                if finished.contains(&id) =>
+            {
+                if crate::plan::changes_files(&name) {
+                    kept.push(Record::Event(AgentEvent::ToolCall {
+                        id,
+                        name,
+                        summary,
+                        input: serde_json::Value::Null,
+                        parent,
+                    }));
+                } else {
+                    tools += 1;
+                    gone.insert(id);
+                }
+            }
+            Record::Event(AgentEvent::ToolResult { id, .. }) if gone.contains(&id) => {}
+            Record::Event(AgentEvent::ToolResult { id, output, is_error }) => {
+                // A change to a file is kept as its line; what the tool said about it is not.
+                let pending = !finished.contains(&id);
+                kept.push(Record::Event(AgentEvent::ToolResult {
+                    id,
+                    output: if pending || is_error { output } else { String::new() },
+                    is_error,
+                }));
+            }
+            Record::Event(AgentEvent::PermissionRequest(request))
+                if request.tool_call_id.as_ref().is_some_and(|id| gone.contains(id)) =>
+            {
+                gone.insert(request.id);
+            }
+            Record::Event(AgentEvent::PermissionCancelled { id }) | Record::Approval { id }
+                if gone.contains(&id) => {}
+            Record::Event(AgentEvent::Text {
+                kind: TextKind::Reasoning,
+                ..
+            }) => texts += 1,
+            Record::Event(AgentEvent::Text {
+                kind: TextKind::Assistant,
+                parent: Some(worker),
+                ..
+            }) if reports.get(&worker) != Some(&at) => texts += 1,
+            Record::Event(AgentEvent::SubagentProgress { id, .. })
+                if counts.get(&id) != Some(&at) => {}
+            other => kept.push(other),
+        }
+    }
+    if tools + texts > 0 {
+        kept.push(Record::Folded { tools, texts });
+    }
+    kept
 }
 
 /// Where the records are kept.
@@ -149,6 +268,10 @@ impl History {
                          card   INTEGER PRIMARY KEY,
                          pid    INTEGER NOT NULL,
                          binary TEXT    NOT NULL
+                     );
+                     CREATE TABLE IF NOT EXISTS folds (
+                         card INTEGER PRIMARY KEY,
+                         upto INTEGER NOT NULL
                      );",
                 )
             })
@@ -248,6 +371,117 @@ impl History {
         let _ = self
             .db
             .execute("DELETE FROM records WHERE card = ?1", params![card as i64]);
+        let _ = self
+            .db
+            .execute("DELETE FROM folds WHERE card = ?1", params![card as i64]);
+    }
+
+    /// How much is kept for `card`, in bytes.
+    pub fn size(&self, card: u64) -> u64 {
+        self.db
+            .query_row(
+                "SELECT COALESCE(SUM(LENGTH(record)), 0) FROM records WHERE card = ?1",
+                params![card as i64],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_or(0, |bytes| bytes as u64)
+    }
+
+    /// Keep what is kept for `card` from growing without end, by folding its older records
+    /// (see [`folded`]). What is left whole is the work in hand and the chapter before it:
+    /// everything since the last note but one. And however few notes there are, no more than
+    /// [`CEILING`] is kept before all but the newest [`KEPT_WHOLE`] of it is folded.
+    ///
+    /// Returns how many bytes that saved.
+    pub fn compact(&mut self, card: u64) -> u64 {
+        let find = || -> rusqlite::Result<i64> {
+            // The last note but one, and everything before it.
+            let mut notes = self.db.prepare_cached(
+                "SELECT seq FROM records WHERE card = ?1 AND record LIKE '{\"note\":%'
+                 ORDER BY seq DESC LIMIT 1 OFFSET 1",
+            )?;
+            let mut before = notes
+                .query_row(params![card as i64], |row| row.get::<_, i64>(0))
+                .map_or(0, |seq| seq + 1);
+            if self.size(card) > CEILING {
+                // From the newest back, until what must stay whole is counted off.
+                let mut sizes = self.db.prepare_cached(
+                    "SELECT seq, LENGTH(record) FROM records WHERE card = ?1 ORDER BY seq DESC",
+                )?;
+                let mut whole = 0u64;
+                let rows = sizes.query_map(params![card as i64], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                })?;
+                for (seq, bytes) in rows.filter_map(Result::ok) {
+                    whole += bytes as u64;
+                    if whole > KEPT_WHOLE {
+                        before = before.max(seq + 1);
+                        break;
+                    }
+                }
+            }
+            Ok(before)
+        };
+        let Ok(before) = find() else {
+            return 0;
+        };
+        let done: i64 = self
+            .db
+            .query_row(
+                "SELECT upto FROM folds WHERE card = ?1",
+                params![card as i64],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if before <= done {
+            return 0;
+        }
+        let was = self.size(card);
+        if self.fold(card, before).is_err() {
+            return 0;
+        }
+        was.saturating_sub(self.size(card))
+    }
+
+    /// Replace the records of `card` that come before `before` with what [`folded`] makes of
+    /// them, all at once or not at all.
+    fn fold(&mut self, card: u64, before: i64) -> rusqlite::Result<()> {
+        let all = self.db.unchecked_transaction()?;
+        let (seqs, records) = {
+            let mut select = all.prepare_cached(
+                "SELECT seq, record FROM records WHERE card = ?1 AND seq < ?2 ORDER BY seq",
+            )?;
+            let rows = select.query_map(params![card as i64, before], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
+            let mut seqs = Vec::new();
+            let mut records = Vec::new();
+            for (seq, text) in rows.filter_map(Result::ok) {
+                seqs.push(seq);
+                records.extend(serde_json::from_str::<Record>(&text).ok());
+            }
+            (seqs, records)
+        };
+        let kept = folded(records);
+        all.execute(
+            "DELETE FROM records WHERE card = ?1 AND seq < ?2",
+            params![card as i64, before],
+        )?;
+        {
+            // Never more than there were, so they go back in the first of the places freed.
+            let mut insert = all.prepare_cached(
+                "INSERT INTO records (card, seq, at_ms, record) VALUES (?1, ?2, 0, ?3)",
+            )?;
+            for (seq, record) in seqs.iter().zip(&kept) {
+                let text = serde_json::to_string(record).unwrap_or_default();
+                insert.execute(params![card as i64, seq, text])?;
+            }
+        }
+        all.execute(
+            "INSERT OR REPLACE INTO folds (card, upto) VALUES (?1, ?2)",
+            params![card as i64, before],
+        )?;
+        all.commit()
     }
 }
 
@@ -313,6 +547,245 @@ mod tests {
             .unwrap();
         history.append(1, &[said("after")], 3).unwrap();
         assert_eq!(history.of(1), [said("before"), said("after")]);
+    }
+
+    fn text(item: &str, kind: TextKind, said: &str, parent: Option<&str>) -> Record {
+        Record::Event(AgentEvent::Text {
+            item: item.into(),
+            kind,
+            text: said.into(),
+            parent: parent.map(str::to_owned),
+        })
+    }
+
+    fn call(id: &str, name: &str, summary: &str, parent: Option<&str>) -> Record {
+        Record::Event(AgentEvent::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            summary: summary.into(),
+            input: serde_json::Value::Null,
+            parent: parent.map(str::to_owned),
+        })
+    }
+
+    fn result(id: &str, output: &str, is_error: bool) -> Record {
+        Record::Event(AgentEvent::ToolResult {
+            id: id.into(),
+            output: output.into(),
+            is_error,
+        })
+    }
+
+    fn progress(id: &str, tokens: u64) -> Record {
+        Record::Event(AgentEvent::SubagentProgress {
+            id: id.into(),
+            activity: None,
+            model: None,
+            tokens: Some(tokens),
+            tool_uses: None,
+        })
+    }
+
+    fn note(done: &str) -> Record {
+        Record::Note {
+            done: done.into(),
+            left: "The rest.".into(),
+        }
+    }
+
+    /// A chapter of work with everything in it that folding treats differently.
+    fn chapter() -> Vec<Record> {
+        use crate::event::{PermissionRequest, SubagentOutcome};
+        vec![
+            said("Build the parser."),
+            Record::Event(AgentEvent::TurnStarted),
+            text("r1", TextKind::Reasoning, "Let me think about this.", None),
+            text("m1", TextKind::Assistant, "Handing this to the builder.", None),
+            Record::Event(AgentEvent::SubagentStarted {
+                id: "a".into(),
+                parent: None,
+                role: Some("builder".into()),
+                title: "Write the parser".into(),
+                task: Some("Write src/parser.rs.".into()),
+                model: None,
+            }),
+            call("t1", "Read", "src/lexer.rs", Some("a")),
+            result("t1", &"a line of the lexer\n".repeat(400), false),
+            text("w1", TextKind::Assistant, "Reading the lexer first.", Some("a")),
+            progress("a", 100),
+            call("t2", "Edit", "src/parser.rs", Some("a")),
+            result("t2", "The file was edited, here is all of it again…", false),
+            // A command that had to be allowed.
+            call("t3", "Bash", "cargo test", Some("a")),
+            Record::Event(AgentEvent::PermissionRequest(PermissionRequest {
+                id: "req1".into(),
+                tool: "Bash".into(),
+                tool_call_id: Some("t3".into()),
+                summary: "cargo test".into(),
+                detail: "cargo test".into(),
+            })),
+            Record::Approval { id: "req1".into() },
+            result("t3", "test result: ok", false),
+            // A change that failed says why, and goes on saying it.
+            call("t4", "Write", "/etc/passwd", Some("a")),
+            result("t4", "Permission denied.", true),
+            progress("a", 900),
+            text("w2", TextKind::Assistant, "The parser is written and its tests pass.", Some("a")),
+            Record::Event(AgentEvent::SubagentFinished {
+                id: "a".into(),
+                outcome: SubagentOutcome::Completed,
+            }),
+            // Still running when this chapter is folded: its story is not over.
+            call("t5", "Bash", "cargo build --release", None),
+            note("The parser."),
+        ]
+    }
+
+    #[test]
+    fn folding_keeps_the_story_and_lets_the_working_go() {
+        let whole = chapter();
+        let lighter = folded(whole.clone());
+        let kept: Vec<&Record> = lighter.iter().collect();
+        let all = &whole;
+        assert_eq!(
+            kept,
+            [
+                &all[0],                                  // what was asked
+                &all[1],                                  // the turn
+                &all[3],                                  // what the architect said
+                &all[4],                                  // who was started, and on what
+                &all[9],                                  // the file it changed, as a line
+                &result("t2", "", false),                 // without what the tool said of it
+                &all[15],                                 // the change that failed,
+                &all[16],                                 // and why
+                &all[17],                                 // the last count of what it used
+                &all[18],                                 // the worker's report
+                &all[19],                                 // how it ended
+                &all[20],                                 // the command still running
+                &all[21],                                 // the note
+                &Record::Folded { tools: 2, texts: 2 },   // and how much went
+            ]
+        );
+        let bytes = |records: &[Record]| serde_json::to_string(records).unwrap().len();
+        assert!(bytes(&lighter) * 4 < bytes(&whole), "a quarter the size at most");
+
+        // Folding it again changes nothing, and what was folded before is counted with what
+        // is folded now.
+        assert_eq!(folded(lighter.clone()), lighter);
+        let mut more = lighter.clone();
+        more.extend([
+            result("t5", "Finished release build.", false),
+            text("r2", TextKind::Reasoning, "Now the next thing.", None),
+        ]);
+        let again = folded(more);
+        assert_eq!(again.last(), Some(&Record::Folded { tools: 3, texts: 3 }));
+        assert!(!again.contains(&all[20]), "the command has ended, so it goes like the rest");
+
+        // Nothing to let go: nothing is said about folding.
+        let plain = vec![said("Hello."), note("Nothing yet.")];
+        assert_eq!(folded(plain.clone()), plain);
+    }
+
+    /// [`chapter`] as the `n`-th of several: the same work, by agents and calls of its own.
+    fn chapter_no(n: usize) -> Vec<Record> {
+        let own = serde_json::to_string(&chapter()).unwrap();
+        let own = ["\"a\"", "\"t1\"", "\"t2\"", "\"t3\"", "\"t4\"", "\"t5\"", "\"req1\""]
+            .iter()
+            .fold(own, |text, id| {
+                text.replace(id, &format!("{}-{n}\"", &id[..id.len() - 1]))
+            });
+        serde_json::from_str(&own).unwrap()
+    }
+
+    #[test]
+    fn older_chapters_are_folded_and_the_newest_are_left_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut history = History::open(&dir.path().join("arbor.db")).unwrap();
+        // Three chapters, each closed by a note, and work in hand after the last.
+        for n in 0..3 {
+            history.append(1, &chapter_no(n), n as u64).unwrap();
+        }
+        history.append(1, &chapter_no(3)[..8], 3).unwrap();
+        history.append(2, &chapter(), 0).unwrap();
+        let (before, other) = (history.size(1), history.size(2));
+
+        let saved = history.compact(1);
+        assert!(saved > 0);
+        assert_eq!(history.size(1), before - saved);
+        assert_eq!(history.size(2), other, "another feature's is not touched");
+        // Everything up to the last note but one went to its fold: the first two chapters.
+        // The chapter just closed and the work in hand are whole, in their order, after it.
+        let kept = history.of(1);
+        let fold = kept
+            .iter()
+            .position(|r| matches!(r, Record::Folded { .. }))
+            .unwrap();
+        let mut old = chapter_no(0);
+        old.extend(chapter_no(1));
+        assert_eq!(kept[..=fold], folded(old)[..]);
+        assert_eq!(kept[fold], Record::Folded { tools: 4, texts: 4 });
+        let mut recent = chapter_no(2);
+        recent.extend_from_slice(&chapter_no(3)[..8]);
+        assert_eq!(kept[fold + 1..], recent[..]);
+        // Each worker's report is still there, the older ones too.
+        let reports = kept
+            .iter()
+            .filter(|r| matches!(r, Record::Event(AgentEvent::Text { text, .. }) if text.starts_with("The parser is written")))
+            .count();
+        assert_eq!(reports, 3);
+
+        // Nothing new to fold: nothing is done. A fourth note, and the third chapter goes too.
+        assert_eq!(history.compact(1), 0);
+        history.append(1, &chapter_no(3)[8..], 4).unwrap();
+        assert!(history.compact(1) > 0);
+        let kept = history.of(1);
+        let folds: Vec<&Record> = kept
+            .iter()
+            .filter(|r| matches!(r, Record::Folded { .. }))
+            .collect();
+        assert_eq!(
+            folds,
+            [&Record::Folded { tools: 6, texts: 6 }],
+            "one account of all that was folded"
+        );
+        assert_eq!(kept[kept.len() - chapter().len()..], chapter_no(3)[..]);
+        // What is added afterwards still goes on the end.
+        history.append(1, &[said("And then?")], 5).unwrap();
+        assert_eq!(history.of(1).last(), Some(&said("And then?")));
+
+        // A feature begun again has nothing folded and nothing to remember of folding.
+        history.forget(1);
+        history.append(1, &chapter(), 6).unwrap();
+        assert_eq!(history.compact(1), 0, "one chapter: nothing is old yet");
+        assert_eq!(history.of(1), chapter());
+    }
+
+    #[test]
+    fn a_history_with_no_notes_is_still_kept_from_growing_without_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut history = History::open(&dir.path().join("arbor.db")).unwrap();
+        // An architect that never notes anything, and a great deal of tool output.
+        let noisy: Vec<Record> = (0..300)
+            .flat_map(|n| {
+                let id = format!("t{n}");
+                [
+                    call(&id, "Read", "src/big.rs", None),
+                    result(&id, &"x".repeat(8_000), false),
+                ]
+            })
+            .collect();
+        history.append(1, &noisy, 0).unwrap();
+        assert!(history.size(1) > CEILING);
+        assert!(history.compact(1) > 0);
+        let size = history.size(1);
+        assert!(size <= KEPT_WHOLE + 20_000, "{size}");
+        // The newest of it is whole.
+        assert_eq!(history.of(1).last(), noisy.last());
+
+        // Under the ceiling, and with no notes, it is left alone.
+        history.append(2, &noisy[..20], 0).unwrap();
+        assert_eq!(history.compact(2), 0);
+        assert_eq!(history.of(2), noisy[..20]);
     }
 
     #[test]

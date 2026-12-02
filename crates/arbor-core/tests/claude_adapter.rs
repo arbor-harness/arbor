@@ -69,24 +69,23 @@ echo "error: unknown command" >&2
 exit 1
 "#;
 
+// Describing a CLI starts its processes as it goes, so the guard is held until it is done:
+// each test has a thread of its own, and this is the only thing waiting on it.
+#[allow(clippy::await_holding_lock)]
 async fn describe(script: &str, status: &str) -> arbor_core::ProviderInfo {
-    let describing = {
-        let _guard = SPAWN
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        let binary = dir.path().join("claude");
-        std::fs::write(&binary, script).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let claude = ClaudeCode {
-            binary,
-            env: vec![("FAKE_STATUS".to_owned(), status.to_owned())],
-            ..ClaudeCode::default()
-        };
-        // The processes are started here, under the guard; their answers are awaited outside.
-        (dir, claude.describe())
+    let _guard = SPAWN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("claude");
+    std::fs::write(&binary, script).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = ClaudeCode {
+        binary,
+        env: vec![("FAKE_STATUS".to_owned(), status.to_owned())],
+        ..ClaudeCode::default()
     };
-    describing.1.await
+    claude.describe().await
 }
 
 /// Writing an executable and running it must not overlap with another test's fork, or the exec

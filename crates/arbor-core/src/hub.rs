@@ -380,6 +380,8 @@ impl Hub {
                     history.forget(card);
                     continue;
                 };
+                // Before it is read back: nothing older than it needs to be is kept in full.
+                history.compact(card);
                 if let Some(run) = Run::restored(ROOT_TITLE, history.of(card)) {
                     generation += 1;
                     runs.insert(
@@ -1393,6 +1395,16 @@ impl State {
             at_ms: now_ms(),
         });
         self.board_dirty = true;
+        // A note closes a chapter of the work: it joins the record as that chapter's summary,
+        // and the detail of the chapters before the last is folded away behind it.
+        if let Some(tracked) = self.runs.get_mut(&card) {
+            tracked.run.note(done, left);
+            tracked.dirty = true;
+        }
+        self.keep_card(card);
+        if let Some(history) = &mut self.history {
+            history.compact(card);
+        }
         ToolReply::ok("Noted. The person can see it, and it will be here if the work has to be picked up again.".to_owned())
     }
 
@@ -3133,6 +3145,11 @@ mod tests {
             .await;
         let note = card.progress.clone().unwrap();
         assert_eq!((note.done.as_str(), note.left.as_str()), ("Parsed the input.", "Write the output."));
+        // The note is part of the session's own record too, where notes read as its summary.
+        let stood = |entry: &Entry| {
+            matches!(entry, Entry::Notice { text, .. } if text == "Where the work stood.\nDone: Parsed the input.\nLeft: Write the output.")
+        };
+        assert!(f.root_entries(card.id).await.iter().any(stood));
 
         // The application dies: no goodbyes, nothing stopped in good order.
         let id = card.id;
@@ -3176,6 +3193,7 @@ mod tests {
             Some(Entry::Notice { text, .. }) if text.contains("Arbor was closed while these agents were working")
         ));
         assert!(matches!(&shown[1][0], Entry::User { text, .. } if text == "Build the thing, carefully."));
+        assert!(shown[0].iter().any(stood), "the note came back with the rest");
 
         // Continued, the architect is given its own conversation back and told what was cut
         // off, and goes on by itself.
