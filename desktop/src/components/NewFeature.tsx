@@ -2,7 +2,7 @@ import { FolderOpen, Play } from 'lucide-react';
 import { useState } from 'react';
 import { defaultLine, effortOn, findModel, usualModel } from '../models';
 import { useStore } from '../store';
-import { emptyTeam, firstProvider, inOrder, kindOf, permissionChoices, planLine, rememberMode, rememberedMode, starterTeam } from '../team';
+import { emptyTeam, firstProvider, inOrder, kindOf, permissionChoices, planLine, rememberFolder, rememberMode, rememberedFolder, rememberedMode, starterTeam } from '../team';
 import { titleFrom } from '../title';
 import type { PermissionMode, ProviderInfo, TeamDesign } from '../types';
 import { ProviderProblem } from './Accounts';
@@ -31,7 +31,8 @@ function NewFeatureForm() {
     setDescription(text);
     if (titleFollows) setTitle(titleFrom(text));
   };
-  const [cwd, setCwd] = useState(defaultCwd);
+  // The folder the last feature was given, or the app's default the first time.
+  const [cwd, setCwd] = useState(() => rememberedFolder() || defaultCwd);
   const [team, setTeam] = useState<'starter' | 'none'>('starter');
   // Whatever the last feature was given: someone who lets agents work freely means it every time.
   const [mode, setMode] = useState<PermissionMode>(rememberedMode);
@@ -77,6 +78,7 @@ function NewFeatureForm() {
       start,
     });
     rememberMode(mode);
+    rememberFolder(cwd);
     close();
   };
 

@@ -86,9 +86,10 @@ and `--provider gemini` on Gemini.
   always your choice. Gemini has one account: Antigravity keeps its sign-in in the system
   keyring, where a second one cannot be kept apart from the first.
 - **Board.** *New feature* takes a description of what to build (the title is written from it
-  unless you type your own), the folder to work in, which CLI it runs on, a team, and what the
-  agents may do without asking. Under the team is a line for each agent with the model it runs
-  on and how much effort it puts in. Drag a card into
+  unless you type your own), the folder to work in (it starts on the one the last feature was
+  given), which CLI it runs on, a team, and what the agents may do without asking. Under the
+  team is a line for each agent with the model it runs on and how much effort it puts in. Drag
+  a card into
   *In progress*, or press *Start*, to begin. A card moves to *Review* by itself when its agents
   have finished and nothing is waiting on you. Dragging it to *Done* stops its agents.
 - **Brief and team.** Open a card to edit its brief and design its team as a tree. Click the

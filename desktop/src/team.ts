@@ -224,6 +224,27 @@ export function rememberMode(mode: PermissionMode): void {
   }
 }
 
+const REMEMBERED_FOLDER = 'arbor-folder';
+
+/** The folder the last feature was created in, to start the next one on; blank if none. */
+export function rememberedFolder(): string {
+  try {
+    return (localStorage.getItem(REMEMBERED_FOLDER) ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function rememberFolder(folder: string): void {
+  const kept = folder.trim();
+  if (!kept) return;
+  try {
+    localStorage.setItem(REMEMBERED_FOLDER, kept);
+  } catch {
+    // Nowhere to keep it: the next feature starts from the default folder.
+  }
+}
+
 /**
  * What each permission setting means, which differs by provider: Claude Code asks about each
  * action, as does Gemini, while Codex confines its agents to a sandbox and asks before they step
