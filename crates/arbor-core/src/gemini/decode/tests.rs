@@ -332,12 +332,22 @@ fn a_turn_streams_text_runs_a_tool_and_ends_with_the_answer_to_its_prompt() {
         text: text.into(),
         parent: None,
     };
+    // Antigravity never says a block is over, so each is reported whole when the next thing
+    // begins: that is what a session keeps once the pieces have gone by.
+    let whole = |item: &str, kind, text: &str| AgentEvent::Text {
+        item: item.into(),
+        kind,
+        text: text.into(),
+        parent: None,
+    };
     assert_eq!(
         out.events,
         [
             delta("block-1", TextKind::Reasoning, "Look "),
             delta("block-1", TextKind::Reasoning, "first."),
+            whole("block-1", TextKind::Reasoning, "Look first."),
             delta("block-2", TextKind::Assistant, "Listing."),
+            whole("block-2", TextKind::Assistant, "Listing."),
             AgentEvent::ToolCall {
                 id: "t1".into(),
                 name: "Run".into(),
@@ -353,6 +363,7 @@ fn a_turn_streams_text_runs_a_tool_and_ends_with_the_answer_to_its_prompt() {
             },
             // After a tool, what is said is a block of its own.
             delta("block-3", TextKind::Assistant, "One file."),
+            whole("block-3", TextKind::Assistant, "One file."),
             AgentEvent::Activity(None),
             AgentEvent::TurnFinished(TurnSummary {
                 outcome: TurnOutcome::Completed,
@@ -364,6 +375,83 @@ fn a_turn_streams_text_runs_a_tool_and_ends_with_the_answer_to_its_prompt() {
         ]
     );
     assert!(out.replies.is_empty());
+}
+
+#[test]
+fn a_task_handed_to_a_sub_agent_is_an_agent_of_its_own() {
+    use crate::event::SubagentOutcome;
+    let (mut decoder, prompt) = working();
+    let mut out = Output::default();
+    // As Antigravity 1.5.22 reports it: the call names the worker, and nothing is said of what
+    // the sub-agent does until the call is over.
+    let hand_off = |id: &str, role: &str, status: &str| {
+        update(json!({
+            "sessionUpdate": if status == "in_progress" { "tool_call" } else { "tool_call_update" },
+            "toolCallId": id, "name": "invoke_subagent", "kind": "other",
+            "title": "Run invoke_subagent", "status": status,
+            "args": {
+                "Prompt": format!("{role}\n\nYou only read.\n\nList the folder and report what is in it.\nBe exact.\n\nIf a task turns out to be more than you can do well, stop."),
+                "Role": role, "TypeName": "self",
+            },
+        }))
+    };
+    for message in [
+        hand_off("s1", "explorer", "in_progress"),
+        hand_off("s1", "explorer", "completed"),
+        hand_off("s2", "implementer", "in_progress"),
+        hand_off("s2", "implementer", "failed"),
+        // Still at work when the turn ends: it does not outlive it.
+        hand_off("s3", "reviewer", "in_progress"),
+        json!({ "jsonrpc": "2.0", "id": prompt, "result": { "stopReason": "end_turn" } }),
+    ] {
+        feed(&mut decoder, &mut out, message);
+    }
+    let workers: Vec<String> = out
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::SubagentStarted { id, role, title, task, parent: None, .. } => Some(format!(
+                "{id} started as {} on {title:?}, briefed: {}",
+                role.as_deref().unwrap_or("nobody"),
+                task.is_some()
+            )),
+            AgentEvent::SubagentFinished { id, outcome } => Some(format!("{id} {outcome:?}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        workers,
+        [
+            "s1 started as explorer on \"List the folder and report what is in it.\", briefed: true",
+            "s1 Completed",
+            "s2 started as implementer on \"List the folder and report what is in it.\", briefed: true",
+            "s2 Failed",
+            "s3 started as reviewer on \"List the folder and report what is in it.\", briefed: true",
+            "s3 Stopped",
+        ]
+    );
+    assert_eq!(SubagentOutcome::Stopped, SubagentOutcome::Stopped);
+    // Each hand-off still shows in the architect's own terminal as the call it was.
+    let calls = out
+        .events
+        .iter()
+        .filter(|event| matches!(event, AgentEvent::ToolCall { summary, .. } if summary == "Run invoke_subagent"))
+        .count();
+    assert_eq!(calls, 3);
+
+    // A brief that does not begin with the worker's name still gets a title, and one with no
+    // brief at all is called by its role.
+    assert_eq!(task_title(Some("Fix the parser.\nCarefully."), Some("builder")), "Fix the parser.");
+    assert_eq!(task_title(None, Some("builder")), "builder");
+    assert_eq!(task_title(Some("  "), None), "sub-agent");
+
+    // Which worker it is goes by the team's own names, whatever title the model gave it.
+    let team = ["explorer".to_owned(), "implementer".to_owned()];
+    let brief = "explorer\n\nYou only read.\n\nList the folder.";
+    assert_eq!(worker_of(&team, "Folder Explorer", brief).as_deref(), Some("explorer"));
+    assert_eq!(worker_of(&team, "Implementer", "Do the thing.").as_deref(), Some("implementer"));
+    assert_eq!(worker_of(&team, "Helper", "Do the thing.").as_deref(), Some("Helper"));
+    assert_eq!(worker_of(&team, " ", "Do the thing."), None);
 }
 
 #[test]

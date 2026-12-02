@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 
 use crate::agent::{AgentCommand, AgentSpec, PermissionMode, Transport};
 use crate::event::{
-    AgentEvent, Auth, NoticeLevel, PermissionRequest, SessionInfo, TextKind, TurnOutcome,
-    TurnSummary,
+    AgentEvent, Auth, NoticeLevel, PermissionRequest, SessionInfo, SubagentOutcome, TextKind,
+    TurnOutcome, TurnSummary,
 };
 use crate::wire::{MAX_SUMMARY_CHARS, clip, notice, owned, str_of, truncate_chars};
 
@@ -68,6 +68,8 @@ pub(crate) struct Opening {
     pub servers: Vec<OwnServer>,
     /// Whether the CLI was kept from everything but its Google sign-in.
     pub subscription_only: bool,
+    /// The team's workers, by name, for telling which of them a sub-agent is.
+    pub roles: Vec<String>,
 }
 
 impl Opening {
@@ -84,6 +86,7 @@ impl Opening {
             effort: chosen(&spec.effort),
             permission_mode: spec.permission_mode,
             instructions,
+            roles: spec.team.iter().map(|role| role.name.clone()).collect(),
             resume: spec.resume.clone(),
             fork: spec.fork,
             // The application's own only. The servers a person sets up are not handed to this
@@ -150,9 +153,15 @@ pub(crate) struct Decoder {
     /// Tool calls that were announced, and those that have not finished.
     tools: HashSet<String>,
     open_tools: HashSet<String>,
+    /// The workers the agent has handed tasks to and not heard back from, by the call that
+    /// started each.
+    workers: HashSet<String>,
     /// Which block of text a chunk belongs to: one more each time the kind of output changes.
     block: u64,
     streaming: Option<TextKind>,
+    /// The block of text arriving piece by piece: its item, its kind, and what has come so far.
+    /// Antigravity never says a block is whole, so it is said for it when the block ends.
+    open: Option<(String, TextKind, String)>,
     session_cost_usd: Option<f64>,
     dead: bool,
 }
@@ -175,8 +184,10 @@ impl Decoder {
             requests: HashMap::new(),
             tools: HashSet::new(),
             open_tools: HashSet::new(),
+            workers: HashSet::new(),
             block: 0,
             streaming: None,
+            open: None,
             session_cost_usd: None,
             dead: false,
         }
@@ -343,11 +354,18 @@ impl Decoder {
         self.running = false;
         self.stopped = false;
         self.streaming = None;
+        self.close(out);
         self.withdraw_requests(false, out);
         // A tool whose end was never reported did not outlive the turn.
         let mut unfinished: Vec<String> = self.open_tools.drain().collect();
         unfinished.sort();
         for id in unfinished {
+            if self.workers.remove(&id) {
+                out.events.push(AgentEvent::SubagentFinished {
+                    id: id.clone(),
+                    outcome: SubagentOutcome::Stopped,
+                });
+            }
             out.events.push(AgentEvent::ToolResult {
                 id,
                 output: String::new(),
@@ -758,6 +776,13 @@ impl Decoder {
         // A message that says which it is keeps to that; otherwise one block runs until
         // something else is reported.
         let item = owned(&update["messageId"]).unwrap_or_else(|| format!("block-{}", self.block));
+        if self.open.as_ref().is_some_and(|(open, _, _)| *open != item) {
+            self.close(out);
+        }
+        self.open
+            .get_or_insert_with(|| (item.clone(), kind, String::new()))
+            .2
+            .push_str(text);
         out.events.push(AgentEvent::TextDelta {
             item,
             kind,
@@ -766,12 +791,28 @@ impl Decoder {
         });
     }
 
+    /// The block of text that was arriving is over: report it whole. What is kept of a session
+    /// is its whole blocks, not the pieces they came in.
+    fn close(&mut self, out: &mut Output) {
+        if let Some((item, kind, text)) = self.open.take() {
+            out.events.push(AgentEvent::Text {
+                item,
+                kind,
+                text,
+                parent: None,
+            });
+        }
+    }
+
     /// A tool call, or news of one. Antigravity may send the news without the call.
+    ///
+    /// [`SUBAGENT`] calls are also the beginning and end of a worker.
     fn tool(&mut self, update: &Value, out: &mut Output) {
         let Some(id) = owned(&update["toolCallId"]) else {
             return;
         };
         self.streaming = None;
+        self.close(out);
         if self.tools.insert(id.clone()) {
             let summary = truncate_chars(str_of(&update["title"]), MAX_SUMMARY_CHARS);
             self.open_tools.insert(id.clone());
@@ -785,12 +826,53 @@ impl Decoder {
             if !summary.is_empty() {
                 out.events.push(AgentEvent::Activity(Some(summary)));
             }
+            // Handing a task to a sub-agent is a tool call like any other to Antigravity. It
+            // says which worker it is for, which makes it an agent of its own here: a place
+            // in the tree, and a step along the stages the team works in. What the sub-agent
+            // does in between is not reported, only that it began and how it ended.
+            if str_of(&update["name"]) == SUBAGENT {
+                let args = &update["args"];
+                let task = owned(&args["Prompt"]);
+                let role = worker_of(
+                    &self.opening.roles,
+                    str_of(&args["Role"]),
+                    task.as_deref().unwrap_or_default(),
+                );
+                self.workers.insert(id.clone());
+                out.events.push(AgentEvent::SubagentStarted {
+                    id: id.clone(),
+                    parent: None,
+                    title: task_title(task.as_deref(), role.as_deref()),
+                    role,
+                    task,
+                    model: None,
+                });
+            }
         }
         let failed = match str_of(&update["status"]) {
             "completed" => false,
             "failed" => true,
             _ => return,
         };
+        if self.workers.remove(&id) {
+            let said = tool_output(update);
+            if !said.trim().is_empty() {
+                out.events.push(AgentEvent::Text {
+                    item: format!("{id}-report"),
+                    kind: TextKind::Assistant,
+                    text: clip(said),
+                    parent: Some(id.clone()),
+                });
+            }
+            out.events.push(AgentEvent::SubagentFinished {
+                id: id.clone(),
+                outcome: if failed {
+                    SubagentOutcome::Failed
+                } else {
+                    SubagentOutcome::Completed
+                },
+            });
+        }
         if self.open_tools.remove(&id) {
             out.events.push(AgentEvent::ToolResult {
                 id,
@@ -992,3 +1074,47 @@ fn request_key(id: &Value) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// The tool Antigravity's agent hands a task to a sub-agent with.
+const SUBAGENT: &str = "invoke_subagent";
+
+/// Which worker a sub-agent is. The architect is told to begin each brief with the worker's
+/// name, and Antigravity asks it for a role besides, which it sometimes fills with the name
+/// and sometimes with a title of its own making ("Folder Explorer"). So: the team's worker the
+/// brief begins with, else the one the role names, else whatever role was given.
+fn worker_of(team: &[String], role: &str, brief: &str) -> Option<String> {
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    let opens = brief.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+    let named = opens.trim().trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
+    team.iter()
+        .find(|worker| same(worker, named))
+        .or_else(|| team.iter().find(|worker| same(worker, role)))
+        .cloned()
+        .or_else(|| Some(role.trim().to_owned()).filter(|role| !role.is_empty()))
+}
+
+/// A few words for what a worker was asked, from the brief it was given. The architect is told
+/// to begin a brief with the worker's name and standing instructions, so the task itself is
+/// the first paragraph after those; failing that, the worker's name will do.
+fn task_title(task: Option<&str>, role: Option<&str>) -> String {
+    let paragraphs: Vec<&str> = task
+        .unwrap_or_default()
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|paragraph| !paragraph.is_empty())
+        .collect();
+    let named = role.is_some_and(|role| paragraphs.first() == Some(&role));
+    // Its name, its standing instructions, then what it is to do.
+    let about = if named && paragraphs.len() > 2 {
+        paragraphs.get(2)
+    } else {
+        paragraphs.iter().find(|paragraph| Some(**paragraph) != role)
+    };
+    let line = about.and_then(|about| about.lines().next()).unwrap_or_default();
+    match (line.is_empty(), role) {
+        (false, _) => truncate_chars(line, 60),
+        (true, Some(role)) => role.to_owned(),
+        (true, None) => "sub-agent".to_owned(),
+    }
+}
+
