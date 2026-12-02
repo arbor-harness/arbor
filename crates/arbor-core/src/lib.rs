@@ -11,6 +11,7 @@
 //! - [`board`]: the Kanban board of features and the team designed for each.
 //! - [`plan`]: the order a team works in, and following a team through it.
 //! - [`lean`]: what a team is told so that it spends fewer tokens.
+//! - [`raise`]: giving a worker more to think with when its task is beyond it.
 //! - [`schedule`]: questions put to a session on a timer.
 //! - `signin`: running a CLI's own sign-in for the person.
 //! - [`suggest`]: having the architect propose its own team for a feature.
@@ -33,6 +34,7 @@ pub mod hub;
 pub mod lean;
 pub mod plan;
 mod process;
+pub mod raise;
 pub mod run;
 pub mod schedule;
 pub mod shipped;

@@ -163,7 +163,8 @@ impl ClaudeCode {
                 .map(|role| {
                     let mut agent = serde_json::json!({
                         "description": role.description,
-                        "prompt": role.instructions,
+                        // Its own instructions, then what to do when a task is beyond it.
+                        "prompt": crate::raise::standing(&role.instructions),
                     });
                     if let Some(model) = role.model.as_deref().filter(|m| *m != "default") {
                         agent["model"] = model.into();
@@ -262,6 +263,14 @@ pub fn architect_brief(workers: &[Role], stages: &[Stage], extra: Option<&str>) 
         for role in workers {
             brief.push_str(&format!("- {}: {}\n", role.name, role.description.trim()));
         }
+        brief.push('\n');
+        brief.push_str(&crate::raise::brief(Some(
+            "To give a worker more for one task, start it again with the Agent tool's `effort` \
+             or `model` parameter set, along with its subagent_type as before. They hold for \
+             that one task, and take the values the tool lists.",
+        )));
+        brief.push('\n');
+        brief.push_str(&crate::raise::usual(workers));
     }
     if let Some(plan) = crate::plan::brief(stages, workers, str::to_owned) {
         if !brief.is_empty() {
@@ -953,11 +962,15 @@ mod tests {
             serde_json::json!({
                 "explorer": {
                     "description": "Finds things.",
-                    "prompt": "You only read.",
+                    // Its own instructions, then what to do when a task is beyond it.
+                    "prompt": crate::raise::standing("You only read."),
                     "model": "haiku",
                 },
                 // No model: the worker inherits the delegating agent's.
-                "builder": { "description": "Changes code.", "prompt": "You implement the brief." },
+                "builder": {
+                    "description": "Changes code.",
+                    "prompt": crate::raise::standing("You implement the brief."),
+                },
             })
         );
     }
@@ -985,12 +998,56 @@ mod tests {
         // The worker is told how to report, and the architect how to lead.
         let prompt = agents["builder"]["prompt"].as_str().unwrap();
         assert!(prompt.starts_with("You implement the brief.\n\n"), "{prompt}");
-        assert!(prompt.ends_with(crate::lean::WORKER), "{prompt}");
+        // Followed only by what every worker is told about a task that is beyond it.
+        assert!(
+            prompt.ends_with(&crate::raise::standing(crate::lean::WORKER)),
+            "{prompt}"
+        );
         let at = args
             .iter()
             .position(|arg| arg == "--append-system-prompt")
             .unwrap();
         assert!(args[at + 1].ends_with(crate::lean::ARCHITECT), "{}", args[at + 1]);
+    }
+
+    #[test]
+    fn workers_can_ask_for_more_and_the_architect_can_give_it() {
+        let spec = AgentSpec {
+            team: vec![
+                Role {
+                    name: "builder".into(),
+                    description: "Changes code.".into(),
+                    instructions: "You implement the brief.".into(),
+                    model: Some("sonnet".into()),
+                    effort: Some("low".into()),
+                },
+                Role {
+                    name: "checker".into(),
+                    description: "Checks.".into(),
+                    instructions: String::new(),
+                    model: None,
+                    effort: None,
+                },
+            ],
+            ..AgentSpec::new("/work")
+        };
+        let args = args(&spec);
+        // Each worker is told to stop and ask, whatever else it was told.
+        let at = args.iter().position(|arg| arg == "--agents").unwrap();
+        let agents: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
+        for worker in ["builder", "checker"] {
+            let prompt = agents[worker]["prompt"].as_str().unwrap();
+            assert!(prompt.contains("Begin your answer with the line \"Needs more:\""), "{prompt}");
+        }
+        // The architect is told how to grant it for one task, and what each worker has now.
+        let at = args.iter().position(|arg| arg == "--append-system-prompt").unwrap();
+        let brief = &args[at + 1];
+        assert!(brief.contains("the Agent tool's `effort` or `model` parameter"), "{brief}");
+        assert!(brief.contains("\n- builder: sonnet, effort low\n"), "{brief}");
+        assert!(brief.contains("\n- checker: the model you run on, effort the usual\n"), "{brief}");
+
+        // With no workers of the person's design, nothing is said of any of it.
+        assert_eq!(architect_brief(&[], &[], None), None);
     }
 
     #[test]

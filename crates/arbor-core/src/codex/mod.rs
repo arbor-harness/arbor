@@ -136,7 +136,12 @@ impl Codex {
     fn opening(&self, spec: &AgentSpec) -> Opening {
         Opening::new(
             spec,
-            architect_brief(&spec.team, &spec.stages, spec.instructions.as_deref()),
+            brief(
+                &spec.team,
+                &spec.stages,
+                spec.instructions.as_deref(),
+                &spec.models,
+            ),
             self.subscription_only,
         )
     }
@@ -155,6 +160,17 @@ fn toml_string(text: &str) -> String {
 /// and standing instructions and asked to pass them on itself. The task name it is asked to
 /// use is how a sub-agent is matched to its role afterwards.
 pub fn architect_brief(workers: &[Role], stages: &[Stage], extra: Option<&str>) -> Option<String> {
+    brief(workers, stages, extra, &[])
+}
+
+/// [`architect_brief`], with the `models` there are to move a worker to when its task needs
+/// more than the one it was given.
+fn brief(
+    workers: &[Role],
+    stages: &[Stage],
+    extra: Option<&str>,
+    models: &[ModelChoice],
+) -> Option<String> {
     let mut brief = String::new();
     if !workers.is_empty() {
         brief.push_str(
@@ -170,10 +186,20 @@ pub fn architect_brief(workers: &[Role], stages: &[Stage], extra: Option<&str>) 
              - model: the model given for that worker, when one is given.\n\
              - reasoning_effort: the effort given for that worker, when one is given.\n\
              - message: that worker's standing instructions as written below, word for word, \
-             then the task. A worker sees nothing but this message, so make it complete.\n\
-             Then call wait_agent until its answer arrives.\n\n\
-             Your workers:\n",
+             then the task, then the paragraph in quotes further down. A worker sees nothing \
+             but this message, so make it complete.\n\
+             Then call wait_agent until its answer arrives.\n\n",
         );
+        brief.push_str(&format!(
+            "The paragraph every such message ends with, word for word: \"{}\"\n\n",
+            crate::raise::WORKER.replace('"', "'")
+        ));
+        brief.push_str(&crate::raise::brief(Some(
+            "To give a worker more for one task, start it again with a higher \
+             reasoning_effort or a more capable model than the one written for it below.",
+        )));
+        brief.push_str(&crate::raise::offered(models));
+        brief.push_str("\nYour workers:\n");
         for role in workers {
             brief.push_str(&format!(
                 "\n- `{}`: {}\n",
@@ -698,6 +724,27 @@ mod tests {
         // No model and no instructions: nothing is said about either.
         assert!(brief.contains("\n- `builder`: Makes the change.\n\nPrefer small changes."));
         assert!(brief.contains("fork_turns set to \"none\""));
+        // Each worker's message ends with what to do when the task is beyond it, and the
+        // architect is told how to give one more.
+        assert!(brief.contains("word for word: \"If a task turns out to be more"), "{brief}");
+        assert!(brief.contains("Begin your answer with the line 'Needs more:'"), "{brief}");
+        assert!(brief.contains("a higher reasoning_effort or a more capable model"), "{brief}");
+        assert!(!brief.contains("The models there are"), "none are known here");
+        let models = [ModelChoice {
+            id: "gpt-big".into(),
+            label: "GPT Big".into(),
+            note: None,
+            default: true,
+            delegates: true,
+            resolved: None,
+            efforts: vec!["low".into(), "high".into()],
+            default_effort: None,
+        }];
+        let brief = super::brief(&workers, &[], None, &models).unwrap();
+        assert!(
+            brief.contains("The models there are:\n- `gpt-big`: GPT Big. Effort levels: low, high.\n\nYour workers:\n"),
+            "{brief}"
+        );
 
         assert_eq!(
             architect_brief(&[], &[], Some("Prefer small changes.")).as_deref(),

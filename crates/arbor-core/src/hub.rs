@@ -1219,6 +1219,13 @@ impl State {
             ));
         }
         let mut spec = card.spec();
+        // What a worker could be moved to, should one say its task needs more than it has.
+        spec.models = self
+            .providers
+            .iter()
+            .find(|known| known.id == card.team.provider)
+            .map(|known| known.models.clone())
+            .unwrap_or_default();
         if resume {
             let Some(session) = &card.session else {
                 return Err(format!(

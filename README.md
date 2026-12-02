@@ -114,6 +114,17 @@ and `--provider gemini` on Gemini.
   a feature is not moved to *Review* until the last stage has seen the work as it finally
   stands (the architect is sent back to run it), and an architect that goes back more often
   than allowed is told to stop and report. Without stages, the architect decides the order.
+- **Asking for more.** Workers run on cheaper models and less effort than the architect, which
+  suits most tasks and not the odd one that is harder than it looked. A worker that cannot
+  finish its task, or has tried a few ways without getting it right, is told to stop and say so
+  to the architect, with what it thinks it would take: a more capable model, more effort, or
+  both. The architect judges that, and can give the worker more for that one task, a step at a
+  time, effort before model; it does the same when a task has come back wrong twice. The team
+  you designed is not changed, and the architect says in its terminal each time it does this.
+  In Claude Code and Codex the architect starts the worker again with more. In Gemini every
+  worker runs on the architect's model, so there the architect takes the task on itself or
+  tells you. This costs more of your subscription for those tasks. It applies to the workers
+  of a team you designed, not to helpers the architect brings in by itself.
 - **Agents at work.** Once started, the tree is live. Click an agent to see its terminal below.
   Messages you type go to the architect; workers only hear from the architect.
 - **Approvals.** When an agent wants to do something it needs permission for, the card, the

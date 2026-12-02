@@ -44,6 +44,10 @@ pub struct AgentSpec {
     /// already in the instructions: see [`crate::lean`].
     #[serde(default)]
     pub lean: bool,
+    /// The models there are to move a worker to when its task needs more, when known. Only
+    /// for a CLI whose agent would not otherwise know what it can ask for.
+    #[serde(default)]
+    pub models: Vec<ModelChoice>,
 }
 
 /// One step in the order a team works in. The workers of a stage work side by side; the stages
@@ -116,6 +120,7 @@ impl AgentSpec {
             team: Vec::new(),
             stages: Vec::new(),
             lean: false,
+            models: Vec::new(),
         }
     }
 }

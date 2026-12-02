@@ -131,10 +131,16 @@ pub fn architect_brief(workers: &[Role], stages: &[Stage], extra: Option<&str>) 
              result.\n\n\
              To hand a task to a worker, start a sub-agent of your own kind (`self`) and give \
              it a brief made of: the worker's name as written below, then that worker's standing \
-             instructions as written below, word for word, then the task. A worker sees nothing \
-             but this brief, so make it complete.\n\n\
-             Your workers:\n",
+             instructions as written below, word for word, then the task, then the paragraph \
+             in quotes further down. A worker sees nothing but this brief, so make it \
+             complete.\n\n",
         );
+        brief.push_str(&format!(
+            "The paragraph every such brief ends with, word for word: \"{}\"\n\n",
+            crate::raise::WORKER.replace('"', "'")
+        ));
+        brief.push_str(&crate::raise::brief(None));
+        brief.push_str("\nYour workers:\n");
         for role in workers {
             brief.push_str(&format!(
                 "\n- `{}`: {}\n",
@@ -616,6 +622,11 @@ mod tests {
         ));
         // A worker's model cannot be chosen, so nothing is said of it.
         assert!(!brief.contains("hydrogen"));
+        // A worker is still told to say when a task is beyond it, and the architect that it
+        // has nothing stronger to hand the task to.
+        assert!(brief.contains("word for word: \"If a task turns out to be more"), "{brief}");
+        assert!(brief.contains("no more to give one of them here"), "{brief}");
+        assert!(!brief.contains("Go up a step at a time"), "{brief}");
         assert!(brief.ends_with("\nPrefer small changes."));
         assert_eq!(architect_brief(&[], &[], Some("  ")), None);
     }
