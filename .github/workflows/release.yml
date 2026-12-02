@@ -80,6 +80,30 @@ jobs:
         working-directory: desktop
         run: npm ci
 
+      # Signing and notarising for macOS, only when the Apple secrets are there. Handing the
+      # build empty ones makes it try to sign with nothing and fail; without them the app is
+      # built unsigned: see "Install it" in the README for what that means when opening it.
+      - name: Signing for macOS, if set up
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "No Apple certificate is set up: this build will be unsigned."
+            exit 0
+          fi
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            value=$(printenv "$name" || true)
+            if [ -n "$value" ]; then
+              echo "$name=$value" >> "$GITHUB_ENV"
+            fi
+          done
+
       # No tag is given to this step, so it builds and bundles and leaves the release alone.
       - uses: tauri-apps/tauri-action@v0
         env:
@@ -87,14 +111,6 @@ jobs:
           # The speech engine uses parts of C++ that macOS has had since 10.15. Without this
           # the Mac build aims at an older macOS and the engine does not compile.
           MACOSX_DEPLOYMENT_TARGET: "11.0"
-          # Signing and notarising for macOS. Without these secrets the app is still built,
-          # unsigned: see "Install it" in the README for what that means when opening it.
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           projectPath: desktop
           args: ${{ matrix.args }}
