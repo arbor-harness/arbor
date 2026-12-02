@@ -123,7 +123,12 @@ export const useStore = create<State>()((set, get) => ({
     if (command.type === 'create_card' && command.start) set({ openNewCard: true });
     get()
       .backend?.command(command)
-      .catch((error: unknown) => get().toast('error', error instanceof Error ? error.message : String(error)));
+      .catch((error: unknown) => {
+        // Nothing was created, so there is nothing to open: without this, the next card to
+        // appear for any reason would be opened over whatever was being read.
+        if (command.type === 'create_card') set({ openNewCard: false });
+        get().toast('error', error instanceof Error ? error.message : String(error));
+      });
   },
 
   open: (view) => set({ view }),

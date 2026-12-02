@@ -34,10 +34,19 @@ export function Chip({ children, tone, title }: { children: ReactNode; tone?: st
 /** What a session as a whole is doing, as one of a few states worth telling apart at a glance. */
 export type Tone = 'approval' | 'working' | 'waiting' | 'failed' | 'interrupted' | 'ended' | 'none';
 
+/**
+ * How many of a session's agents are at work. A worker started in the background outlasts the
+ * architect's turn, so this can be more than none while the architect itself has stopped.
+ */
+export function busyAgents(run: RunView): number {
+  return run.live ? run.nodes.filter((node) => node.state === 'working').length : 0;
+}
+
 export function runTone(run: RunView | undefined): Tone {
   if (!run) return 'none';
   if (run.approvals.length > 0) return 'approval';
-  if (run.status === 'working') return 'working';
+  // Nothing is waiting for the person while any agent is still going.
+  if (run.status === 'working' || busyAgents(run) > 0) return 'working';
   // Cut off in the middle of work: worth telling apart from agents that were stopped.
   if (run.interrupted) return 'interrupted';
   if (run.status === 'ended') return 'ended';
@@ -62,6 +71,14 @@ export function toneLabel(tone: Tone): string {
     case 'none':
       return 'Not started';
   }
+}
+
+/** What a session at work is doing, in a line. */
+export function workingLine(run: RunView): string {
+  const busy = run.nodes.filter((node) => node.state === 'working');
+  // The architect has ended its turn and is waiting for workers it left running.
+  if (run.status !== 'working') return busy.length === 1 ? `${busy[0].title} still working` : `${busy.length} agents still working`;
+  return run.nodes[0]?.activity ?? (busy.length > 1 ? `${busy.length} agents working` : 'Working');
 }
 
 export function ToneDot({ tone }: { tone: Tone }) {

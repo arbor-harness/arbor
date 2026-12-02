@@ -3,7 +3,7 @@ import { chosenModel, dictationProblem, useDictation } from '../dictation';
 import { useStore } from '../store';
 import type { RateLimit } from '../types';
 import { inOrder } from '../team';
-import { ToneDot, runTone } from './ui';
+import { ToneDot, runTone, workingLine } from './ui';
 
 // In the order they are shown. Claude calls its limit on Fable alone "seven_day_overage_included".
 const WINDOWS: Record<string, string> = {
@@ -24,11 +24,10 @@ export function Sidebar() {
   // A session that turned out to be billed per token, by provider. Worth knowing at a glance.
   const billed = new Set(cards.filter((card) => runs[card.id]?.info?.auth.kind === 'api_key').map((card) => card.team.provider));
 
-  // What has agents attached, most urgent first.
-  const order = { approval: 0, failed: 1, interrupted: 1, waiting: 2, working: 3, ended: 4, none: 5 };
-  const sessions = cards
-    .filter((card) => runs[card.id])
-    .sort((a, b) => order[runTone(runs[a.id])] - order[runTone(runs[b.id])]);
+  // What has agents attached, in the order it was created. Each keeps its place whatever its
+  // agents do: a session that finishes changes its mark, and must not move the others out from
+  // under the eye or the pointer of someone busy with another one.
+  const sessions = cards.filter((card) => runs[card.id]).sort((a, b) => a.id - b.id);
 
   return (
     <aside className="sidebar">
@@ -56,12 +55,11 @@ export function Sidebar() {
         {sessions.map((card) => {
           const run = runs[card.id];
           const tone = runTone(run);
-          const working = run.nodes.filter((node) => node.state === 'working').length;
           const detail =
             tone === 'approval'
               ? `Approve ${run.approvals[0].tool}?`
               : tone === 'working'
-                ? (run.nodes[0]?.activity ?? (working > 1 ? `${working} agents working` : 'Working'))
+                ? workingLine(run)
                 : tone === 'interrupted'
                   ? 'Cut off when Arbor closed. Continue?'
                   : (run.headline ?? (tone === 'ended' ? 'Stopped' : 'Waiting for you'));

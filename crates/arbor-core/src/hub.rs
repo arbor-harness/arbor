@@ -1481,7 +1481,10 @@ impl State {
                     Some(run) if run.is_live() => {
                         let status = if !run.approvals.is_empty() {
                             "waiting for the person to approve something"
-                        } else if run.status == RunStatus::Working {
+                        } else if run.status == RunStatus::Working
+                            || run.tree.nodes().iter().any(|node| node.state == NodeState::Working)
+                        {
+                            // A worker left running outlasts the architect's turn.
                             "working"
                         } else {
                             "waiting for the person"

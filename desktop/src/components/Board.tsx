@@ -17,7 +17,7 @@ import { count, folderName, shortModel } from '../format';
 import { shortProvider } from '../team';
 import { useStore } from '../store';
 import { COLUMNS, type Card, type Column, type RunView } from '../types';
-import { Button, ToneDot, runTone, toneLabel } from './ui';
+import { Button, ToneDot, runTone, toneLabel, workingLine } from './ui';
 
 export function Board() {
   const cards = useStore((s) => s.cards);
@@ -167,7 +167,7 @@ function CardFace({ card, run, lifted }: { card: Card; run: RunView | undefined;
             {tone === 'approval'
               ? `Approve ${run.approvals[0].tool}?`
               : tone === 'working'
-                ? (run.nodes[0]?.activity ?? toneLabel(tone))
+                ? workingLine(run)
                 : tone === 'interrupted'
                   ? 'Cut off when Arbor closed'
                   : (run.headline ?? toneLabel(tone))}

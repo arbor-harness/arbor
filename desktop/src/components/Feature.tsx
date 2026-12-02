@@ -13,7 +13,7 @@ import { AgentTree, type TreeItem, type TreeLane } from './AgentTree';
 import { SpeechArea } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
 import { Terminal } from './Terminal';
-import { Button, Chip, Field, NodeMark, ToneDot, runTone, toneLabel } from './ui';
+import { Button, Chip, Field, NodeMark, ToneDot, busyAgents, runTone, toneLabel } from './ui';
 
 type Tab = 'activity' | 'design';
 
@@ -210,7 +210,7 @@ function Activity({ card, run }: { card: Card; run: RunView }) {
     role: n.role,
     model: n.model,
     state: n.state,
-    status: nodeStatus(n),
+    status: nodeStatus(n, n.id === 0 && busyAgents(run) > 0),
     awaiting: n.awaiting_approval,
   }));
   const approval = run.approvals[0];
@@ -271,7 +271,8 @@ function Activity({ card, run }: { card: Card; run: RunView }) {
 
 const EMPTY: never[] = [];
 
-function nodeStatus(node: NodeView): string {
+/** `awaitingWorkers`: this is the architect, and workers it left running have yet to report. */
+function nodeStatus(node: NodeView, awaitingWorkers: boolean): string {
   const used = node.tokens !== null ? ` · ${count(node.tokens)} tokens` : '';
   switch (node.state) {
     case 'working':
@@ -279,7 +280,7 @@ function nodeStatus(node: NodeView): string {
     case 'planned':
       return node.description ?? 'Not started';
     case 'idle':
-      return 'Waiting for you';
+      return awaitingWorkers ? 'Waiting for its workers' : 'Waiting for you';
     case 'done':
       return `Done${used}`;
     case 'failed':
@@ -335,11 +336,22 @@ function Approval({ card, approval, asker, waiting }: { card: number; approval: 
   );
 }
 
+/**
+ * What has been typed to each feature's architect and not sent. Looking at another feature and
+ * coming back must not cost a half-written message.
+ */
+const unsent = new Map<number, string>();
+
 function Composer({ card, run, viewingWorker }: { card: number; run: RunView; viewingWorker: boolean }) {
   const send = useStore((s) => s.send);
   // Codex and Gemini take a message into the turn under way; Claude Code holds it until the turn ends.
   const joinsTurn = useStore((s) => ['codex', 'gemini'].includes(kindOf(s.providers, s.cards.find((c) => c.id === card)?.team.provider ?? '')));
-  const [text, setText] = useState('');
+  const [text, setTyped] = useState(() => unsent.get(card) ?? '');
+  const setText = (next: string) => {
+    if (next) unsent.set(card, next);
+    else unsent.delete(card);
+    setTyped(next);
+  };
   const box = useRef<HTMLTextAreaElement>(null);
 
   // Grow with what is typed, up to a few lines.
