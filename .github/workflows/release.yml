@@ -39,18 +39,14 @@ jobs:
             id: linux
             args: ""
             bundles: target/release/bundle
-          - name: macOS (Apple silicon)
+          # One app that runs on both kinds of Mac, built on one machine: Mac machines are
+          # the ones GitHub is slowest to hand out.
+          - name: macOS (Apple silicon and Intel)
             os: macos-latest
-            id: mac-apple-silicon
-            target: aarch64-apple-darwin
-            args: "--target aarch64-apple-darwin"
-            bundles: target/aarch64-apple-darwin/release/bundle
-          - name: macOS (Intel)
-            os: macos-latest
-            id: mac-intel
-            target: x86_64-apple-darwin
-            args: "--target x86_64-apple-darwin"
-            bundles: target/x86_64-apple-darwin/release/bundle
+            id: mac
+            target: aarch64-apple-darwin,x86_64-apple-darwin
+            args: "--target universal-apple-darwin"
+            bundles: target/universal-apple-darwin/release/bundle
     steps:
       - uses: actions/checkout@v4
 

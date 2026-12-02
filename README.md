@@ -26,8 +26,7 @@ computer:
 | --- | --- | --- |
 | Ubuntu, Debian | `Arbor_…_amd64.deb` | Open it, or `sudo apt install ./Arbor_*_amd64.deb`. Arbor then shows among your applications. |
 | Other Linux | `Arbor_…_amd64.AppImage` | Make it executable (`chmod +x`) and open it. Nothing is installed. |
-| Mac, Apple silicon (M1 and later) | `Arbor_…_aarch64.dmg` | Open it and drag Arbor to Applications. |
-| Mac, Intel | `Arbor_…_x64.dmg` | The same. |
+| Mac, Apple silicon or Intel, macOS 11 or later | `Arbor_…_universal.dmg` | Open it and drag Arbor to Applications. |
 
 On a Mac, a build that was not signed with an Apple developer certificate is stopped the first
 time: macOS says it cannot check the app, or that it is damaged. Open *System Settings → Privacy
