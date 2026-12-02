@@ -24,6 +24,16 @@ export function folderName(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
+/** A moment as a clock reads it: "14:05" today, "Tue 14:05" this week, "Nov 3, 14:05" before. */
+export function when(ms: number): string {
+  const at = new Date(ms);
+  const now = new Date();
+  const time = at.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  if (at.toDateString() === now.toDateString()) return time;
+  if (now.getTime() - ms < 6 * 24 * 60 * 60_000) return `${at.toLocaleDateString(undefined, { weekday: 'short' })} ${time}`;
+  return `${at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${time}`;
+}
+
 /** How long ago a moment was, roughly: "just now", "5 min ago", "3 h ago", "2 days ago". */
 export function ago(ms: number): string {
   const minutes = Math.floor((Date.now() - ms) / 60_000);

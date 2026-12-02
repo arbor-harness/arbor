@@ -120,6 +120,24 @@ pub struct Card {
     /// feature is started again: the work they point at is still there.
     #[serde(default)]
     pub shipped: Vec<Shipped>,
+    /// When the card was made and each time it changed column since, oldest first. Cards made
+    /// before this was kept start with an empty history.
+    #[serde(default)]
+    pub moves: Vec<Move>,
+}
+
+/// A card arriving in a column: made (in the backlog), or moved there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Move {
+    pub column: Column,
+    /// When, in milliseconds since the Unix epoch.
+    pub at_ms: u64,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
 }
 
 /// The architect's own short account of where a feature's work stands. It is a conversation
@@ -276,6 +294,10 @@ impl Board {
             session: None,
             progress: None,
             shipped: Vec::new(),
+            moves: vec![Move {
+                column: Column::Backlog,
+                at_ms: now_ms(),
+            }],
         });
         id
     }
@@ -305,7 +327,13 @@ impl Board {
             return false;
         };
         let mut card = self.cards.remove(from);
-        card.column = column;
+        if card.column != column {
+            card.column = column;
+            card.moves.push(Move {
+                column,
+                at_ms: now_ms(),
+            });
+        }
         // Where in the whole list the column's `position`-th card sits; past the column's end
         // means after everything, which keeps the card last in its column.
         let at = position
@@ -388,6 +416,32 @@ mod tests {
         let b = board.add(draft("b"));
         assert_ne!(a, b);
         assert_eq!(titles(&board, Column::Backlog), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_card_remembers_when_it_changed_column() {
+        let mut board = Board::default();
+        let a = board.add(draft("a"));
+        board.add(draft("b"));
+        board.move_card(a, Column::InProgress, None);
+        // Reordering within a column is not a move.
+        board.move_card(a, Column::InProgress, Some(0));
+        board.move_card(a, Column::Review, None);
+        let card = board.card(a).unwrap();
+        let columns: Vec<Column> = card.moves.iter().map(|m| m.column).collect();
+        assert_eq!(
+            columns,
+            [Column::Backlog, Column::InProgress, Column::Review]
+        );
+        assert!(card.moves.windows(2).all(|w| w[0].at_ms <= w[1].at_ms));
+        assert!(card.moves[0].at_ms > 0);
+    }
+
+    #[test]
+    fn a_card_saved_before_moves_were_kept_loads_with_none() {
+        let json = r#"{"id":1,"title":"t","description":"","column":"done","cwd":"/w"}"#;
+        let card: Card = serde_json::from_str(json).unwrap();
+        assert!(card.moves.is_empty());
     }
 
     #[test]

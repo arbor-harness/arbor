@@ -3,7 +3,8 @@
 
 import { ArrowDown, ArrowLeft, ArrowUp, CircleCheck, ExternalLink, Folder, FolderOpen, Play, Plus, ScrollText, SendHorizontal, Square, Trash2, UserMinus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ago, count, duration } from '../format';
+import { ago, count, duration, when } from '../format';
+import { moveVerb, useNow } from '../moves';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
 import { projectOf } from '../projects';
 import { useStore } from '../store';
@@ -192,6 +193,7 @@ export function Feature({ card }: { card: Card }) {
       )}
 
       {card.shipped.length > 0 && <ShippedLinks shipped={card.shipped} />}
+      {(card.moves ?? []).length > 0 && <MoveTrail moves={card.moves} />}
 
       <div className="tabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === 'activity'} className={tab === 'activity' ? 'is-active' : ''} disabled={!run} onClick={() => setTab('activity')}>
@@ -219,6 +221,27 @@ export function Feature({ card }: { card: Card }) {
       )}
       {toldOpen && run && <SessionToldDialog card={card} run={run} onClose={() => setToldOpen(false)} />}
     </div>
+  );
+}
+
+/** When the feature was made and each time it changed column, oldest first. */
+function MoveTrail({ moves }: { moves: Card['moves'] }) {
+  useNow();
+  return (
+    <section className="move-trail" aria-label="History">
+      <span className="move-trail-title">History</span>
+      <ol>
+        {moves.map((move, i) => (
+          <li key={`${move.at_ms}-${i}`} className={`move-${move.column}`} title={new Date(move.at_ms).toLocaleString()}>
+            <span className={`column-pip pip-${move.column}`} />
+            <span className="move-verb">{moveVerb(move, i === 0)}</span>
+            <span className="move-when">
+              {ago(move.at_ms)} · {when(move.at_ms)}
+            </span>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }
 

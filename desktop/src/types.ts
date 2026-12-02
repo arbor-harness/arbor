@@ -68,6 +68,15 @@ export interface Card extends CardDraft {
   progress: ProgressNote | null;
   /** The commits and pull requests its agents shipped, oldest first, checked by Arbor. */
   shipped: Shipped[];
+  /** When it was made and each time it changed column since, oldest first. Empty for cards
+   * made before this was kept. */
+  moves: Move[];
+}
+
+/** A card arriving in a column: made (in the backlog), or moved there. */
+export interface Move {
+  column: Column;
+  at_ms: number;
 }
 
 /** One thing a feature's agents shipped: a pull request, or a pushed commit. */

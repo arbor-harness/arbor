@@ -11,9 +11,10 @@ import {
 } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ExternalLink, Folder, Play, Plus, Users, X } from 'lucide-react';
+import { Clock, ExternalLink, Folder, Play, Plus, Users, X } from 'lucide-react';
 import { useRef, useState } from 'react';
-import { count, folderName, shortModel } from '../format';
+import { ago, count, folderName, shortModel } from '../format';
+import { moveVerb, movesTitle, useNow } from '../moves';
 import { projectOf, projectsOf } from '../projects';
 import { shortProvider } from '../team';
 import { useStore } from '../store';
@@ -34,6 +35,8 @@ export function Board() {
   const toast = useStore((s) => s.toast);
   const setNewFeatureOpen = useStore((s) => s.setNewFeatureOpen);
   const [dragging, setDragging] = useState<Card | null>(null);
+  // Re-render now and then so that each card's "5 min ago" keeps up.
+  useNow();
   // A small movement must pass before a press becomes a drag, so that a click opens the card.
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
@@ -168,6 +171,8 @@ function CardFace({ card, run, lifted }: { card: Card; run: RunView | undefined;
   const workers = card.team.workers;
   const tokens = run?.nodes.reduce((sum, node) => sum + (node.tokens ?? 0), 0) ?? 0;
   const agents = run ? run.nodes.filter((n) => n.state !== 'planned').length : 0;
+  const moves = card.moves ?? [];
+  const last = moves[moves.length - 1];
   return (
     <article className={`card ${lifted ? 'is-lifted' : ''} ${tone === 'approval' ? 'needs-approval' : ''}`}>
       <h3 className="card-title">{card.title}</h3>
@@ -194,6 +199,12 @@ function CardFace({ card, run, lifted }: { card: Card; run: RunView | undefined;
       )}
 
       <footer className="card-foot">
+        {last && (
+          <span className="card-meta card-moved" title={movesTitle(moves)}>
+            <Clock size={12} />
+            {moveVerb(last, moves.length === 1)} {ago(last.at_ms)}
+          </span>
+        )}
         <span className="card-meta" title={card.cwd}>
           <Folder size={12} />
           {folderName(card.cwd)}
