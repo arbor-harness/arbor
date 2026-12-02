@@ -7,7 +7,7 @@ import { ago, count, duration, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
 import { projectOf } from '../projects';
 import { useStore } from '../store';
-import { addStage, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, removeStage, renameInStages, stageOf, teamProblem, times } from '../team';
+import { addStage, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, removeStage, renameInStages, shortProvider, stageOf, teamProblem, times } from '../team';
 import { COLUMNS, type ApprovalView, type Card, type CardDraft, type NodeView, type Role, type RunView, type TeamDesign } from '../types';
 import { openExternal } from '../api';
 import { ProviderProblem } from './Accounts';
@@ -573,6 +573,11 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
   const usual = usualModel(models);
   // The model the architect would run on, when it is one the provider has told us about.
   const leading = team.architect_model ? findModel(models, team.architect_model) : usual;
+  // A worker that runs on another provider chooses among that provider's models, and with
+  // none chosen gets that provider's usual one rather than the architect's.
+  const elsewhere = editing?.runs_on && editing.runs_on !== team.provider ? providers.find((p) => p.id === editing.runs_on) : undefined;
+  const workerModels = elsewhere ? elsewhere.models : models;
+  const workerLeading = elsewhere ? usualModel(workerModels) : leading;
 
   const items: TreeItem[] = [
     {
@@ -591,7 +596,11 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
       children: [],
       title: worker.name || 'unnamed',
       role: null,
-      model: runsOn(worker.model, worker.effort, 'same as architect'),
+      // One that runs elsewhere says where: that is the first thing to know about it.
+      model:
+        worker.runs_on && worker.runs_on !== team.provider
+          ? `${shortProvider(providers, worker.runs_on)} · ${runsOn(worker.model, worker.effort, 'default model')}`
+          : runsOn(worker.model, worker.effort, 'same as architect'),
       state: 'planned' as const,
       status: worker.description || 'Needs a description',
     })),
@@ -723,17 +732,43 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                   </Field>
                 )}
               </div>
+              {providers.length > 1 && (
+                <Field
+                  label="Runs on"
+                  hint={
+                    elsewhere
+                      ? `Arbor runs this worker as an agent of its own on ${elsewhere.label}, and the architect hands it tasks through Arbor. It uses that account's limits, not the team's.`
+                      : 'A worker can run on another provider than the team: a second opinion, or a cheaper pair of hands.'
+                  }
+                >
+                  <select
+                    value={elsewhere?.id ?? ''}
+                    // Models and effort levels mean nothing across providers, so they go.
+                    onChange={(e) => editWorker({ runs_on: e.target.value || null, model: null, effort: null })}
+                  >
+                    <option value="">The team's own ({provider?.label ?? team.provider})</option>
+                    {inOrder(providers)
+                      .filter((p) => p.id !== team.provider)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                          {p.needs_sign_in ? ' (not signed in)' : p.status === 'unavailable' ? ' (not set up)' : ''}
+                        </option>
+                      ))}
+                  </select>
+                </Field>
+              )}
               <div className="row row-top">
                 <Field label="Model">
                   <ModelPicker
-                    models={models}
+                    models={workerModels}
                     value={editing.model}
-                    unset="Same as architect"
-                    onChange={(model) => editWorker({ model, effort: effortOn(models, model, editing.effort, leading) })}
+                    unset={elsewhere ? defaultLine(usualModel(workerModels)) : 'Same as architect'}
+                    onChange={(model) => editWorker({ model, effort: effortOn(workerModels, model, editing.effort, workerLeading) })}
                   />
                 </Field>
                 <Field label="Effort" hint="How hard it thinks. More is slower and uses more of your limits.">
-                  <EffortPicker models={models} model={editing.model} inherited={leading} value={editing.effort} onChange={(effort) => editWorker({ effort })} />
+                  <EffortPicker models={workerModels} model={editing.model} inherited={workerLeading} value={editing.effort} onChange={(effort) => editWorker({ effort })} />
                 </Field>
               </div>
               <Field label="When to use it" hint="The architect reads this to decide what to hand over.">

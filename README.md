@@ -266,6 +266,29 @@ the app whenever its source changes, so a team editing that folder restarts the 
 running in, over and over. Work survives that now, but it is no way to work. Run the team from a
 built copy of the app, or from a second copy of the repository.
 
+### Workers on another provider
+
+A team runs on one provider, and its workers are normally that provider's own sub-agents. Any
+worker can instead be set to run on another provider you are signed in to: open the feature's
+**Brief and team**, pick the worker, and change **Runs on**. A Claude architect can have a Codex
+reviewer for a second opinion, or a Gemini worker for the cheap, plain jobs.
+
+Arbor runs such a worker as an agent of its own, on that provider's account and limits, in the
+feature's folder and under the feature's permissions. The architect hands it a task through one
+of Arbor's tools and gets its report back as the result, marked as another agent's word. The
+worker shows in the tree like any other, with its provider beside its model, and its approvals
+come to you the same way.
+
+What to know before leaning on it:
+
+- The worker starts fresh for every task. It knows only what the architect writes in the task.
+- At most four run at once for one feature, and a task is given up after 45 minutes.
+- With no model picked, the worker runs on the model its provider lists as the default.
+- Tool servers you added in Arbor are not yet passed to these workers.
+- "Runs on" is set in the feature's team, not in the New feature dialog: add the feature to the
+  backlog, set the worker, then start it.
+- A Gemini worker's own steps are not shown, only its report, as with Gemini anywhere.
+
 ### Sessions asking each other
 
 Every architect can see the other features that have a conversation and put a question to any of
@@ -524,6 +547,12 @@ edits, approvals, sub-agents on other models, interrupts, Arbor's tools, and bot
 sessions asking each other. It does not cover two things, which are the first to check with a
 real login: that a logged-in account is reported the way the protocol's own description says,
 and how well a real model follows the instructions about leading its team.
+
+Workers on another provider have been run for real one way round: a Claude architect handing a
+review to a Codex worker on a ChatGPT account, through the interface, including the worker
+failing on a model its account could not use. A Gemini worker, a Codex or Gemini architect
+handing work out, and such a worker asking for approval are covered by tests with stand-in
+agents only.
 
 The Gemini side has been run against the real Antigravity CLI (1.5.21) only as far as it goes
 with nobody signed in, since no Google sign-in was available where this was written: starting

@@ -71,6 +71,7 @@ async fn main() {
                     name,
                     model: (!model.is_empty()).then_some(model),
                     effort: None,
+                    runs_on: None,
                     description,
                     instructions,
                 });

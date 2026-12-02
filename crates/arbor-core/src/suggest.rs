@@ -137,6 +137,7 @@ pub fn read(reply: &str, models: &[ModelChoice]) -> Result<Suggestion, String> {
             instructions,
             model: model.map(|model| model.id.clone()),
             effort: effort.cloned(),
+            runs_on: None,
         });
     }
 

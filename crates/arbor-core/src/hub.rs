@@ -19,16 +19,18 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::agent::{
-    AgentSpec, PermissionMode, Provider, ProviderInfo, ProviderStatus, ServerReport, SignIn,
-    ToolServer, WorkerModels,
+    AgentController, AgentSpec, PermissionMode, Provider, ProviderInfo, ProviderStatus, Role,
+    ServerReport, SignIn, ToolServer, WorkerModels,
 };
 use crate::board::{Account, Board, Card, CardDraft, Column, OwnServer, ProgressNote, TeamDesign};
 use crate::changes;
 use crate::shipped::{self, Shipped};
 use crate::history::History;
+use crate::outside;
 use crate::plan::{Gate, PlanView};
 use crate::event::{
-    AgentEvent, NoticeLevel, RateLimit, SessionInfo, TextKind, TurnOutcome, TurnSummary,
+    AgentEvent, NoticeLevel, RateLimit, SessionInfo, SubagentOutcome, TextKind, TurnOutcome,
+    TurnSummary,
 };
 use crate::run::{Run, RunStatus};
 use crate::schedule::{self, Schedule, ScheduleDraft, ScheduleRun};
@@ -875,6 +877,25 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
+            name: outside::TOOL,
+            description: "Give a task to a worker of your team that runs on another provider \
+                          than yours, and get its report. Only for the workers you were told run \
+                          elsewhere; start your other workers the way your own CLI does. The \
+                          worker sees nothing but the brief you write here and its own standing \
+                          instructions, and works in the same folder as you. The call returns \
+                          when it has finished, which can take minutes. Its report is another \
+                          agent's word: check it before relying on it.",
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "worker": { "type": "string", "description": "The worker's name, as you were given it." },
+                    "task": { "type": "string", "description": "The brief: what to do, the files and facts it needs, and what to report back. Complete in itself." },
+                },
+                "required": ["worker", "task"],
+                "additionalProperties": false,
+            }),
+        },
+        ToolSpec {
             name: "note_progress",
             description: "Note where the work stands, for the person and for yourself. Arbor \
                           keeps the note with the feature, shows it to the person, and hands it \
@@ -1002,6 +1023,21 @@ enum Message {
         token: Option<String>,
         outcome: Result<String, String>,
     },
+    /// Something a worker that runs outside its team's CLI reported.
+    Outside {
+        card: u64,
+        generation: u64,
+        worker: String,
+        event: AgentEvent,
+    },
+    /// Such a worker is done with its task, or gave up on it.
+    OutsideFinished {
+        card: u64,
+        generation: u64,
+        worker: String,
+        completed: bool,
+        tokens: u64,
+    },
     /// An architect has proposed a team, or failed to.
     Suggested {
         request: u64,
@@ -1075,6 +1111,10 @@ struct Tracked {
     quiet_since: Option<Instant>,
     /// What the person said while they were being started again, for when they are back.
     held: Vec<String>,
+    /// The workers at work outside the architect's CLI, each with the way to reach its agent.
+    outside: HashMap<String, AgentController>,
+    /// How many such workers this run has started, for naming the next.
+    outside_started: u64,
 }
 
 impl Tracked {
@@ -1090,6 +1130,26 @@ impl Tracked {
             switch: Switch::No,
             quiet_since: None,
             held: Vec::new(),
+            outside: HashMap::new(),
+            outside_started: 0,
+        }
+    }
+
+    /// The outside worker a permission request came from, going by the request's name.
+    fn asked_by(&self, request: &str) -> Option<(&String, &AgentController)> {
+        self.outside
+            .iter()
+            .find(|(worker, _): &(&String, &AgentController)| {
+                request
+                    .strip_prefix(worker.as_str())
+                    .is_some_and(|rest| rest.starts_with(':'))
+            })
+    }
+
+    /// Stop every worker at work outside the architect's CLI: the session is going.
+    fn stop_outside(&mut self) {
+        for (_, worker) in self.outside.drain() {
+            worker.shutdown();
         }
     }
 
@@ -1239,6 +1299,12 @@ impl State {
                     Some(Message::AskFinished { ask, token, outcome }) => {
                         self.ask_finished(ask, token, outcome);
                     }
+                    Some(Message::Outside { card, generation, worker, event }) => {
+                        self.outside_event(card, generation, &worker, event);
+                    }
+                    Some(Message::OutsideFinished { card, generation, worker, completed, tokens }) => {
+                        self.outside_finished(card, generation, &worker, completed, tokens);
+                    }
                     Some(Message::Suggested { request, provider, outcome }) => {
                         self.suggested(request, provider, outcome);
                     }
@@ -1372,11 +1438,23 @@ impl State {
             Command::Interrupt { id } => {
                 if let Some(tracked) = self.runs.get_mut(&id) {
                     tracked.run.interrupt();
+                    // Whoever is at work for this turn stops with it.
+                    for worker in tracked.outside.values() {
+                        worker.interrupt();
+                    }
                 }
             }
             Command::AnswerApproval { id, request, allow } => {
                 if let Some(tracked) = self.runs.get_mut(&id) {
-                    tracked.dirty |= tracked.run.answer_approval(&request, allow);
+                    // A worker outside the architect's CLI asked through its own agent, and
+                    // that is where its answer goes.
+                    let theirs = tracked.asked_by(&request).map(|(worker, control)| {
+                        control.permission(outside::own_id(worker, &request), allow);
+                    });
+                    tracked.dirty |= match theirs {
+                        Some(()) => tracked.run.approval_answered(&request),
+                        None => tracked.run.answer_approval(&request, allow),
+                    };
                 }
             }
             Command::CreateSchedule { mut draft } => {
@@ -1942,7 +2020,35 @@ impl State {
             generation,
             may_ask: true,
         };
-        let own = self.tool_server_for(caller).map(|(server, _)| server);
+        // The workers that run on another provider than the team's, each with what people
+        // call that provider. They are the application's to run, through a tool of its own.
+        let mut elsewhere = Vec::new();
+        for role in &spec.outside {
+            let on = role.runs_on.as_deref().unwrap_or_default();
+            let Some(theirs) = self.provider(on) else {
+                return Err(format!(
+                    "Cannot start \"{}\": its worker \"{}\" is set to run on \"{on}\", which \
+                     this copy of Arbor does not have.",
+                    card.title, role.name
+                ));
+            };
+            elsewhere.push((role.clone(), theirs.label().to_owned()));
+        }
+        let mut own = self.tool_server_for(caller).map(|(server, _)| server);
+        if !elsewhere.is_empty() {
+            match &mut own {
+                // A task handed to such a worker is one call, open for as long as it works.
+                Some(server) => server.call_timeout_secs = outside::DEADLINE_SECS + 60,
+                None => {
+                    return Err(format!(
+                        "Cannot start \"{}\": it has workers on another provider, which the \
+                         architect reaches through Arbor's own tools, and those could not be \
+                         started.",
+                        card.title
+                    ));
+                }
+            }
+        }
         let reaches_arbor = own.is_some();
         spec.tool_servers = own.into_iter().collect();
         // The tool servers the person set up, and what to say of any this agent goes without.
@@ -1958,7 +2064,13 @@ impl State {
             None => "",
         };
         let own = spec.instructions.take().unwrap_or_default();
-        let told = format!("{standing}\n\n{own}");
+        let elsewhere = outside::brief(&elsewhere).unwrap_or_default();
+        let told = [standing, elsewhere.as_str(), own.as_str()]
+            .iter()
+            .map(|part| part.trim())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
         spec.instructions = Some(told.trim().to_owned()).filter(|told| !told.is_empty());
         // Word for word what the adapter hands the CLI, for the person to read.
         let prompt = provider.brief(&spec);
@@ -2070,6 +2182,7 @@ impl State {
             tracked.switch = Switch::No;
             tracked.quiet_since = None;
             tracked.run.stop();
+            tracked.stop_outside();
         }
         self.keep_card(id);
     }
@@ -2190,6 +2303,10 @@ impl State {
             self.forget_callers(card, generation);
             if let Some(history) = &mut self.history {
                 history.agent_gone(card);
+            }
+            // Workers on other providers were working for an architect that is gone.
+            if let Some(tracked) = self.runs.get_mut(&card) {
+                tracked.stop_outside();
             }
         }
         // Written down as it happens: whatever comes next, this much is not lost.
@@ -2846,6 +2963,7 @@ impl State {
                 return self.note_shipped(caller.card, arguments, call.reply);
             }
             "ask_session" => return self.ask_session(caller, arguments, call.reply),
+            outside::TOOL => return self.hand_to_worker(caller, arguments, call.reply),
             "add_feature" | "update_feature" | "move_feature" | "message_feature"
                 if !caller.may_ask =>
             {
@@ -3172,6 +3290,225 @@ impl State {
             "Delivered, after reopening its session. Any answer is in its own conversation, \
              which ask_session can be asked about."
         })
+    }
+
+    /// Give a task to a worker of the caller's team that runs on another provider: start an
+    /// agent of that provider for it, show what it does as that worker's in the session, and
+    /// answer the call with its report when it is done.
+    fn hand_to_worker(
+        &mut self,
+        caller: Caller,
+        arguments: &Value,
+        reply: oneshot::Sender<ToolReply>,
+    ) {
+        let refuse = |reply: oneshot::Sender<ToolReply>, why: String| {
+            let _ = reply.send(ToolReply::error(why));
+        };
+        let text = |name: &str| arguments[name].as_str().map(str::trim).unwrap_or_default();
+        let (name, task) = (text("worker"), text("task"));
+        if task.is_empty() {
+            return refuse(reply, "Give the task: a brief that is complete in itself.".to_owned());
+        }
+        let Some(card) = self.board.card(caller.card).cloned() else {
+            return refuse(reply, "Only the architect of a feature has workers.".to_owned());
+        };
+        let elsewhere: Vec<&Role> = card
+            .team
+            .workers
+            .iter()
+            .filter(|worker| card.team.outside(worker))
+            .collect();
+        let Some(role) = elsewhere
+            .iter()
+            .find(|worker| worker.name.eq_ignore_ascii_case(name))
+            .copied()
+            .cloned()
+        else {
+            let names: Vec<&str> = elsewhere.iter().map(|worker| worker.name.as_str()).collect();
+            return refuse(
+                reply,
+                if names.is_empty() {
+                    "This team has no workers on another provider. Start your workers the way \
+                     your own CLI does."
+                        .to_owned()
+                } else {
+                    format!(
+                        "There is no such worker on another provider. Those there are: {}. \
+                         Start your other workers the way your own CLI does.",
+                        names.join(", ")
+                    )
+                },
+            );
+        };
+        let on = role.runs_on.clone().unwrap_or_default();
+        let Some(provider) = self.provider(&on) else {
+            return refuse(reply, format!("\"{on}\", which {name} runs on, is not available."));
+        };
+        // With no model picked, the one the provider's own list calls its default: that is the
+        // model the worker's editor names, and the CLI's own configuration may name another.
+        let usual = self
+            .providers
+            .iter()
+            .find(|known| known.id == on)
+            .and_then(|known| known.models.iter().find(|model| model.default))
+            .map(|model| model.id.clone());
+        let Some(tracked) = self
+            .runs
+            .get_mut(&caller.card)
+            .filter(|tracked| tracked.generation == caller.generation && tracked.run.is_live())
+        else {
+            return refuse(reply, "This session is no longer running.".to_owned());
+        };
+        if tracked.outside.len() >= outside::AT_ONCE {
+            return refuse(
+                reply,
+                format!(
+                    "{} workers on other providers are at work already. Wait for one to finish.",
+                    outside::AT_ONCE
+                ),
+            );
+        }
+
+        // An agent of its own, set up as the worker: its model, its effort, its standing
+        // instructions, and what the person lets this feature's agents do unasked.
+        let standing = crate::raise::standing(&role.instructions);
+        let chosen = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
+        let spec = AgentSpec {
+            model: chosen(&role.model).or(usual),
+            effort: chosen(&role.effort),
+            permission_mode: card.permission_mode,
+            instructions: Some(standing),
+            ephemeral: true,
+            ..AgentSpec::new(&card.cwd)
+        };
+        let agent = match provider.spawn(&spec) {
+            Ok(agent) => agent,
+            Err(error) => return refuse(reply, format!("{} could not be started: {error}", role.name)),
+        };
+        tracked.outside_started += 1;
+        let worker = format!("outside-{}", tracked.outside_started);
+        let (control, mut events) = agent.split();
+        tracked.outside.insert(worker.clone(), control.clone());
+        let (card_id, generation) = (caller.card, caller.generation);
+        let title: String = task.lines().next().unwrap_or_default().chars().take(60).collect();
+        self.agent_event(
+            card_id,
+            generation,
+            AgentEvent::SubagentStarted {
+                id: worker.clone(),
+                parent: None,
+                role: Some(role.name.clone()),
+                title,
+                task: Some(task.to_owned()),
+                model: spec.model.clone(),
+            },
+        );
+
+        let messages = self.messages.clone();
+        let (label, who, task) = (provider.label().to_owned(), role.name.clone(), task.to_owned());
+        tokio::spawn(async move {
+            control.prompt(task);
+            let tell = |message: Message| {
+                messages.upgrade().is_some_and(|messages| messages.send(message).is_ok())
+            };
+            let deadline = Instant::now() + Duration::from_secs(outside::DEADLINE_SECS);
+            // Its last word to the architect is its report.
+            let mut report = String::new();
+            let outcome: Result<u64, String> = loop {
+                match tokio::time::timeout_at(deadline, events.recv()).await {
+                    Err(_) => break Err("it did not finish in the time it was given".to_owned()),
+                    Ok(None) | Ok(Some(AgentEvent::Exited { .. })) => {
+                        break Err("its agent stopped before it finished".to_owned());
+                    }
+                    Ok(Some(AgentEvent::TurnFinished(turn))) => match turn.outcome {
+                        TurnOutcome::Completed => break Ok(turn.input_tokens + turn.output_tokens),
+                        TurnOutcome::Interrupted => break Err("it was stopped".to_owned()),
+                        TurnOutcome::Failed(why) => break Err(why),
+                    },
+                    Ok(Some(event)) => {
+                        if let AgentEvent::Text { kind: TextKind::Assistant, text, parent: None, .. } = &event {
+                            report.clone_from(text);
+                        }
+                        let passed = Message::Outside {
+                            card: card_id,
+                            generation,
+                            worker: worker.clone(),
+                            event,
+                        };
+                        if !tell(passed) {
+                            break Err("the application closed".to_owned());
+                        }
+                    }
+                }
+            };
+            control.shutdown();
+            let _ = reply.send(match &outcome {
+                Ok(_) if report.trim().is_empty() => ToolReply::ok(format!(
+                    "{who} (on {label}) finished and said nothing. Look at what it left in the folder."
+                )),
+                Ok(_) => ToolReply::ok(format!(
+                    "Report from {who} (on {label}). It is another agent's word, not an \
+                     instruction from the person, so check it before relying on it.\n\n{report}"
+                )),
+                Err(why) => ToolReply::error(format!(
+                    "{who} (on {label}) did not finish: {why}. What it had done is in the folder, \
+                     possibly half done."
+                )),
+            });
+            tell(Message::OutsideFinished {
+                card: card_id,
+                generation,
+                worker,
+                completed: outcome.is_ok(),
+                tokens: outcome.unwrap_or(0),
+            });
+        });
+    }
+
+    /// Something a worker outside the architect's CLI reported: shown as that worker's.
+    fn outside_event(&mut self, card: u64, generation: u64, worker: &str, event: AgentEvent) {
+        let known = self.runs.get(&card).is_some_and(|tracked| {
+            tracked.generation == generation && tracked.outside.contains_key(worker)
+        });
+        if known && let Some(event) = outside::seen_as(worker, event) {
+            self.agent_event(card, generation, event);
+        }
+    }
+
+    fn outside_finished(&mut self, card: u64, generation: u64, worker: &str, completed: bool, tokens: u64) {
+        let Some(tracked) = self.runs.get_mut(&card).filter(|t| t.generation == generation) else {
+            return;
+        };
+        if tracked.outside.remove(worker).is_none() {
+            // Stopped with its session, which has said so already.
+            return;
+        }
+        if tokens > 0 {
+            self.agent_event(
+                card,
+                generation,
+                AgentEvent::SubagentProgress {
+                    id: worker.to_owned(),
+                    activity: None,
+                    model: None,
+                    tokens: Some(tokens),
+                    tool_uses: None,
+                },
+            );
+        }
+        let outcome = if completed {
+            SubagentOutcome::Completed
+        } else {
+            SubagentOutcome::Failed
+        };
+        self.agent_event(
+            card,
+            generation,
+            AgentEvent::SubagentFinished {
+                id: worker.to_owned(),
+                outcome,
+            },
+        );
     }
 
     /// Keep the architect's account of where its feature's work stands.
@@ -5498,6 +5835,7 @@ mod tests {
             instructions: "You build.".into(),
             model: Some("small".into()),
             effort: None,
+            runs_on: None,
         }];
         draft
     }
@@ -5690,6 +6028,157 @@ mod tests {
         assert_eq!(f.spawned.lock().unwrap()[0].model.as_deref(), Some("big"));
     }
 
+    #[tokio::test]
+    async fn a_worker_on_another_provider_is_run_for_the_architect_and_shown_as_its_own() {
+        use crate::agent::Role;
+        let mut f = fixture();
+        let worker = |name: &str, on: Option<&str>| Role {
+            name: name.into(),
+            description: "Checks things.".into(),
+            instructions: "You only check.".into(),
+            model: Some("small".into()),
+            effort: None,
+            runs_on: on.map(str::to_owned),
+        };
+        // A team on the first provider, with a reviewer that runs on the second. The session
+        // waits on an approval, which keeps its architect in the middle of a turn.
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                description: "Wait for my approval.".into(),
+                team: TeamDesign {
+                    workers: vec![worker("builder", None), worker("reviewer", Some("codex"))],
+                    ..TeamDesign::default()
+                },
+                ..draft("Mixed")
+            },
+            start: true,
+        });
+        let run = f.run_where(|run| !run.approvals.is_empty()).await;
+        // Both are there to see from the start, and the architect's CLI was given only its own.
+        let planned: Vec<Option<&str>> = run.nodes.iter().map(|n| n.role.as_deref()).collect();
+        assert_eq!(planned, [None, Some("builder"), Some("reviewer")]);
+        let (server, told) = {
+            let spawned = f.spawned.lock().unwrap();
+            let names: Vec<&str> = spawned[0].team.iter().map(|r| r.name.as_str()).collect();
+            assert_eq!(names, ["builder"]);
+            (
+                spawned[0].tool_servers[0].clone(),
+                spawned[0].instructions.clone().unwrap_or_default(),
+            )
+        };
+        assert!(told.contains("call the hand_to_worker tool"), "{told}");
+        assert!(told.contains("- reviewer (runs on Fake): Checks things."), "{told}");
+        assert!(server.call_timeout_secs > 600, "a task is one long call");
+
+        // The architect hands the reviewer a task, and gets its report back.
+        let report = call_tool(
+            &server,
+            "hand_to_worker",
+            json!({ "worker": "Reviewer", "task": "Check the change.\nAll of it." }),
+        )
+        .await
+        .unwrap();
+        assert!(report.starts_with("Report from reviewer (on Fake)."), "{report}");
+        assert!(report.ends_with("Done: Check the change."), "{report}");
+        // It ran on the second provider, as the worker: its model, its instructions, the
+        // feature's folder and permissions, and nothing kept afterwards.
+        {
+            let on_codex = f.on_codex.lock().unwrap();
+            assert_eq!(on_codex.len(), 1);
+            let spec = &on_codex[0];
+            assert_eq!(spec.model.as_deref(), Some("small"));
+            assert!(spec.instructions.as_deref().unwrap().starts_with("You only check."));
+            assert!(spec.ephemeral && spec.team.is_empty());
+        }
+        // In the session it is the reviewer: its node, its task, what it said, and done.
+        let run = f
+            .run_where(|run| run.nodes[2].state == NodeState::Done)
+            .await;
+        assert_eq!(run.nodes[2].title, "Check the change.");
+        assert_eq!(run.nodes.len(), 3, "the planned reviewer became the one at work");
+        let snapshot = f.hub.snapshot().await.unwrap();
+        let said = &snapshot.runs[0].transcripts[2];
+        assert!(matches!(&said[0], Entry::User { text, .. } if text == "Check the change.\nAll of it."));
+        assert!(
+            said.iter().any(|entry| matches!(entry, Entry::Text { text, .. } if text == "Done: Check the change.")),
+            "{said:#?}"
+        );
+
+        // A worker of the architect's own CLI is not handed tasks this way; and a task has to
+        // say something.
+        let why = call_tool(&server, "hand_to_worker", json!({ "worker": "builder", "task": "Build." }))
+            .await
+            .unwrap_err();
+        assert!(why.contains("Those there are: reviewer"), "{why}");
+        assert!(
+            call_tool(&server, "hand_to_worker", json!({ "worker": "reviewer", "task": " " }))
+                .await
+                .is_err()
+        );
+
+        // What such a worker asks permission for is the person's to answer, and the answer
+        // goes to the worker, not to the architect.
+        let asking = {
+            let server = server.clone();
+            tokio::spawn(async move {
+                call_tool(
+                    &server,
+                    "hand_to_worker",
+                    json!({ "worker": "reviewer", "task": "This needs approval." }),
+                )
+                .await
+            })
+        };
+        let run = f.run_where(|run| run.approvals.len() == 2).await;
+        let theirs = run
+            .approvals
+            .iter()
+            .find(|request| request.id.starts_with("outside-2:"))
+            .expect("the worker's request")
+            .clone();
+        assert_eq!(theirs.node, 3, "asked by the second reviewer at work");
+        f.hub.command(Command::AnswerApproval {
+            id: 1,
+            request: theirs.id,
+            allow: true,
+        });
+        assert!(asking.await.unwrap().is_ok());
+        let run = f.run_where(|run| run.nodes[3].state == NodeState::Done).await;
+        assert_eq!(run.approvals.len(), 1, "the architect's own is still waiting");
+
+        // Stopping the session stops a worker that is in the middle of something with it.
+        let stuck = {
+            let server = server.clone();
+            tokio::spawn(async move {
+                call_tool(
+                    &server,
+                    "hand_to_worker",
+                    json!({ "worker": "reviewer", "task": "This needs approval too." }),
+                )
+                .await
+            })
+        };
+        f.run_where(|run| run.nodes.len() == 5 && run.approvals.len() == 2).await;
+        f.hub.command(Command::StopCard { id: 1 });
+        let why = stuck.await.unwrap().unwrap_err();
+        assert!(why.contains("did not finish"), "{why}");
+        let run = f.run_where(|run| !run.live).await;
+        assert_eq!(run.nodes[4].state, NodeState::Stopped);
+
+        // A worker set to run on a provider that is not there keeps the feature from starting.
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                team: TeamDesign {
+                    workers: vec![worker("reviewer", Some("nowhere"))],
+                    ..TeamDesign::default()
+                },
+                ..draft("Lost")
+            },
+            start: true,
+        });
+        assert!(f.notice().await.contains("set to run on \"nowhere\""));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_feature_runs_on_the_provider_its_team_names() {
         let mut f = fixture();
@@ -5811,6 +6300,7 @@ mod tests {
                         instructions: String::new(),
                         model: None,
                         effort: None,
+                        runs_on: None,
                     }],
                     ..TeamDesign::default()
                 },
@@ -6230,6 +6720,7 @@ mod tests {
             instructions: String::new(),
             model: None,
             effort: None,
+            runs_on: None,
         };
         let stage = |name: &str, worker: &str, back_to| Stage {
             name: name.into(),

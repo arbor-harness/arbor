@@ -359,6 +359,7 @@ mod tests {
             instructions: String::new(),
             model: Some(model.into()),
             effort: None,
+            runs_on: None,
         }
     }
 

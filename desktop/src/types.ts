@@ -13,6 +13,11 @@ export interface Role {
   model: string | null;
   /** How hard it should think, in the provider's own words; null leaves it to the provider. */
   effort: string | null;
+  /**
+   * The provider this worker runs on, when it is not the team's own. Arbor then runs it as an
+   * agent of its own on that provider, and the architect hands it tasks through Arbor.
+   */
+  runs_on: string | null;
 }
 
 /**

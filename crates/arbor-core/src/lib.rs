@@ -38,6 +38,7 @@ pub mod gemini;
 pub mod history;
 pub mod hub;
 mod oauth;
+pub mod outside;
 pub mod plan;
 mod process;
 pub mod raise;

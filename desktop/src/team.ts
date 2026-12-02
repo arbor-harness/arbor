@@ -23,6 +23,7 @@ export function starterTeam(provider: string, kind: string = provider): TeamDesi
         name: 'explorer',
         model: cheap,
         effort: null,
+        runs_on: null,
         description:
           'Read-only research: finds where things live and how they work, and reports paths and facts. Use it before changing code you have not read.',
         instructions:
@@ -32,6 +33,7 @@ export function starterTeam(provider: string, kind: string = provider): TeamDesi
         name: 'implementer',
         model: mid,
         effort: null,
+        runs_on: null,
         description: 'Makes one well-specified change to the code, exactly as briefed, and reports what it changed.',
         instructions:
           'You implement exactly what the brief asks, no more. Keep the change small, match the style of the code around it, and finish by listing the files you changed and anything you could not do.',
@@ -40,6 +42,7 @@ export function starterTeam(provider: string, kind: string = provider): TeamDesi
         name: 'reviewer',
         model: cheap,
         effort: null,
+        runs_on: null,
         description: 'Reviews a finished change for bugs and missed cases. Use it after an implementer reports back.',
         instructions:
           'You review the change you are pointed at. Report concrete problems with file and line, most serious first, or say plainly that you found none. You never edit files.',
@@ -138,7 +141,7 @@ export function times(n: number): string {
 export function newWorker(existing: Role[], kind: string): Role {
   let n = existing.length + 1;
   while (existing.some((role) => role.name === `worker-${n}`)) n++;
-  return { name: `worker-${n}`, model: kind === 'claude' ? 'haiku' : null, effort: null, description: '', instructions: '' };
+  return { name: `worker-${n}`, model: kind === 'claude' ? 'haiku' : null, effort: null, runs_on: null, description: '', instructions: '' };
 }
 
 /** Which CLI a provider is an account of: "claude" for "claude" and "claude-2" alike. */
@@ -159,7 +162,8 @@ export function moveTeam(team: TeamDesign, provider: string, sameKind = false): 
     provider,
     architect_model: null,
     architect_effort: null,
-    workers: team.workers.map((worker) => ({ ...worker, model: null, effort: null })),
+    // A worker that runs on another provider keeps its own model: it is not the team's.
+    workers: team.workers.map((worker) => (worker.runs_on && worker.runs_on !== provider ? worker : { ...worker, model: null, effort: null, runs_on: null })),
     // The order of work has nothing to do with whose models do it.
     stages: team.stages,
   };

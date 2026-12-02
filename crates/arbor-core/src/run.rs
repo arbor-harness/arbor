@@ -59,6 +59,11 @@ pub struct Run {
     control: Option<AgentController>,
 }
 
+/// Every worker of the team an agent leads: its own CLI's, then those that run elsewhere.
+fn whole_team(spec: &AgentSpec) -> Vec<Role> {
+    spec.team.iter().chain(&spec.outside).cloned().collect()
+}
+
 /// A note of where the work stood, as a terminal shows it.
 fn noted(done: &str, left: &str) -> String {
     format!(
@@ -90,7 +95,7 @@ impl Run {
         spec: &AgentSpec,
         root_title: &str,
     ) -> (Self, Option<mpsc::UnboundedReceiver<AgentEvent>>) {
-        let mut run = Self::unstarted(root_title, &spec.team, &spec.stages);
+        let mut run = Self::unstarted(root_title, &whole_team(spec), &spec.stages);
         match provider.spawn(spec) {
             Ok(agent) => {
                 run.pid = agent.pid;
@@ -281,7 +286,7 @@ impl Run {
     pub fn launched(&mut self, spec: &AgentSpec, resumed: bool, prompt: Option<String>) {
         self.prompt = prompt.clone();
         self.unkept.push(Record::Launched {
-            team: spec.team.clone(),
+            team: whole_team(spec),
             stages: spec.stages.clone(),
             resumed,
             prompt,
@@ -540,13 +545,23 @@ impl Run {
 
     /// Answer the permission request `id`. Returns whether it was still waiting.
     pub fn answer_approval(&mut self, id: &str, allow: bool) -> bool {
+        if !self.approval_answered(id) {
+            return false;
+        }
+        if let Some(control) = &self.control {
+            control.permission(id, allow);
+        }
+        true
+    }
+
+    /// The permission request `id` was answered, by whoever it was for. Returns whether it
+    /// was still waiting. For a request from a worker that runs outside the architect's CLI,
+    /// whose answer goes to that worker and not to the architect.
+    pub fn approval_answered(&mut self, id: &str) -> bool {
         let Some(at) = self.approvals.iter().position(|request| request.id == id) else {
             return false;
         };
         self.approvals.remove(at);
-        if let Some(control) = &self.control {
-            control.permission(id, allow);
-        }
         self.tree.permission_answered(id);
         self.unkept.push(Record::Approval { id: id.to_owned() });
         true
@@ -585,6 +600,7 @@ mod tests {
             instructions: String::new(),
             model: None,
             effort: None,
+            runs_on: None,
         }]
     }
 

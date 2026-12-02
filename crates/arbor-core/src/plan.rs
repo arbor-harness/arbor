@@ -295,6 +295,7 @@ mod tests {
             instructions: String::new(),
             model: None,
             effort: None,
+            runs_on: None,
         }
     }
 

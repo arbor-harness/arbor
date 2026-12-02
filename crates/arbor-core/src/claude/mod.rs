@@ -1053,6 +1053,7 @@ mod tests {
                 instructions: "You check.".into(),
                 model: Some("haiku".into()),
                 effort: Some("low".into()),
+                runs_on: None,
             }],
             ..AgentSpec::new("/work")
         };
@@ -1082,6 +1083,7 @@ mod tests {
             instructions: String::new(),
             model: None,
             effort: None,
+            runs_on: None,
         };
         let spec = AgentSpec {
             team: vec![worker("builder"), worker("reviewer")],
@@ -1229,6 +1231,7 @@ mod tests {
                     instructions: "You only read.".into(),
                     model: Some("haiku".into()),
                     effort: None,
+                    runs_on: None,
                 },
                 Role {
                     name: "builder".into(),
@@ -1236,6 +1239,7 @@ mod tests {
                     instructions: "You implement the brief.".into(),
                     model: None,
                     effort: None,
+                    runs_on: None,
                 },
             ],
             ..AgentSpec::new("/work")
@@ -1271,6 +1275,7 @@ mod tests {
                     instructions: "You implement the brief.".into(),
                     model: Some("sonnet".into()),
                     effort: Some("low".into()),
+                    runs_on: None,
                 },
                 Role {
                     name: "checker".into(),
@@ -1278,6 +1283,7 @@ mod tests {
                     instructions: String::new(),
                     model: None,
                     effort: None,
+                    runs_on: None,
                 },
             ],
             ..AgentSpec::new("/work")

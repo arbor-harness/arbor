@@ -263,6 +263,7 @@ fn a_captured_delegation_reports_the_sub_agents_life() {
                 instructions: "You investigate and report.".into(),
                 model: Some("gpt-6-luna".into()),
                 effort: None,
+                runs_on: None,
             },
             Role {
                 name: "implementer".into(),
@@ -270,6 +271,7 @@ fn a_captured_delegation_reports_the_sub_agents_life() {
                 instructions: String::new(),
                 model: None,
                 effort: None,
+                runs_on: None,
             },
         ],
         ..spec()
@@ -1718,6 +1720,7 @@ fn a_sub_agent_given_more_work_is_working_again() {
             instructions: String::new(),
             model: None,
             effort: None,
+            runs_on: None,
         }],
         ..spec()
     };
@@ -1890,6 +1893,7 @@ fn task_names_are_matched_to_the_longest_role_that_fits() {
                 instructions: String::new(),
                 model: None,
                 effort: None,
+                runs_on: None,
             })
             .collect(),
         ..spec()

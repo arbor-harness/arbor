@@ -111,6 +111,7 @@ mod tests {
             instructions: String::new(),
             model: model.map(str::to_owned),
             effort: effort.map(str::to_owned),
+            runs_on: None,
         }
     }
 

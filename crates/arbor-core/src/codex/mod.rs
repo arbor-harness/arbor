@@ -1034,6 +1034,7 @@ mod tests {
                 instructions: "You never edit files.".into(),
                 model: Some("gpt-small".into()),
                 effort: None,
+                runs_on: None,
             },
             Role {
                 name: "builder".into(),
@@ -1041,6 +1042,7 @@ mod tests {
                 instructions: String::new(),
                 model: None,
                 effort: None,
+                runs_on: None,
             },
         ];
         let brief = architect_brief(&workers, &[], Some("  Prefer small changes.  ")).unwrap();
@@ -1089,6 +1091,7 @@ mod tests {
             instructions: String::new(),
             model: Some("gpt-small".into()),
             effort: Some("low".into()),
+            runs_on: None,
         };
         // A worker's is passed on by the architect when it starts one.
         let brief = architect_brief(std::slice::from_ref(&worker), &[], None).unwrap();

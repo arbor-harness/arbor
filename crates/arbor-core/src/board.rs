@@ -66,6 +66,16 @@ impl Default for TeamDesign {
 }
 
 impl TeamDesign {
+    /// Whether `worker` runs on another provider than the team's own, and so outside the
+    /// architect's CLI.
+    pub fn outside(&self, worker: &Role) -> bool {
+        worker
+            .runs_on
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|on| !on.is_empty() && on != self.provider)
+    }
+
     /// Why this team cannot be started as it is, if it cannot.
     pub fn problem(&self) -> Option<String> {
         let mut names = std::collections::HashSet::new();
@@ -225,7 +235,20 @@ impl Card {
                 .architect_instructions
                 .clone()
                 .filter(|text| !text.trim().is_empty()),
-            team: self.team.workers.clone(),
+            team: self
+                .team
+                .workers
+                .iter()
+                .filter(|worker| !self.team.outside(worker))
+                .cloned()
+                .collect(),
+            outside: self
+                .team
+                .workers
+                .iter()
+                .filter(|worker| self.team.outside(worker))
+                .cloned()
+                .collect(),
             stages: self.team.stages.clone(),
             ..AgentSpec::new(&self.cwd)
         }
@@ -683,6 +706,7 @@ mod tests {
                     instructions: "Read only.".into(),
                     model: Some("haiku".into()),
                     effort: None,
+                    runs_on: None,
                 }],
                 ..TeamDesign::default()
             },
@@ -737,6 +761,7 @@ mod tests {
             instructions: String::new(),
             model: None,
             effort: None,
+            runs_on: None,
         };
         let team = |workers: Vec<Role>| TeamDesign {
             workers,
@@ -768,6 +793,7 @@ mod tests {
                     instructions: "Read only.".into(),
                     model: Some("haiku".into()),
                     effort: None,
+                    runs_on: None,
                 }],
                 ..TeamDesign::default()
             },

@@ -619,6 +619,7 @@ mod tests {
             instructions: "You never edit files.".into(),
             model: Some("gemini-4-hydrogen".into()),
             effort: None,
+            runs_on: None,
         }];
         let brief = architect_brief(&workers, &[], Some("  Prefer small changes.  ")).unwrap();
         assert!(brief.contains(

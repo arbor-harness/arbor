@@ -36,6 +36,10 @@ pub struct AgentSpec {
     /// Kinds of worker this agent may delegate to, each with its own model and instructions.
     /// The agent can still start workers of its own choosing.
     pub team: Vec<Role>,
+    /// Workers of the team that run on another provider than this agent's. Its CLI is told
+    /// nothing of them; they are here so that the session knows the whole team.
+    #[serde(default)]
+    pub outside: Vec<Role>,
     /// The order the team works in. Empty leaves the order to the agent.
     #[serde(default)]
     pub stages: Vec<Stage>,
@@ -284,6 +288,11 @@ pub struct Role {
     /// provider.
     #[serde(default)]
     pub effort: Option<String>,
+    /// The provider this worker runs on, by name, when it is not the team's own. Such a worker
+    /// is not a sub-agent of the architect's CLI: the application runs it as an agent of its
+    /// own, on that provider, and the architect hands it tasks through the application.
+    #[serde(default)]
+    pub runs_on: Option<String>,
 }
 
 impl AgentSpec {
@@ -299,6 +308,7 @@ impl AgentSpec {
             ephemeral: false,
             tool_servers: Vec::new(),
             team: Vec::new(),
+            outside: Vec::new(),
             stages: Vec::new(),
             models: Vec::new(),
         }

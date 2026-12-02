@@ -87,6 +87,7 @@ impl Team {
                 description: member.description,
                 model: member.model,
                 effort: None,
+                runs_on: None,
                 name,
             });
         }
@@ -132,6 +133,7 @@ mod tests {
                     instructions: "You never change files.".into(),
                     model: Some("haiku".into()),
                     effort: None,
+                    runs_on: None,
                 },
                 // No instructions given: the role's description stands in.
                 Role {
@@ -140,6 +142,7 @@ mod tests {
                     instructions: "You are the team's builder. Makes the change.".into(),
                     model: None,
                     effort: None,
+                    runs_on: None,
                 },
             ]
         );
