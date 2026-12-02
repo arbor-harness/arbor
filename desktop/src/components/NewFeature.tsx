@@ -1,15 +1,15 @@
-import { FolderOpen, Play } from 'lucide-react';
-import { useState } from 'react';
+import { FolderOpen, Play, RefreshCw, Sparkles } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { defaultLine, effortOn, findModel, usualModel } from '../models';
 import { useStore } from '../store';
-import { emptyTeam, firstProvider, inOrder, kindOf, permissionChoices, planLine, rememberFolder, rememberMode, rememberedFolder, rememberedMode, starterTeam } from '../team';
+import { emptyTeam, firstProvider, inOrder, kindOf, moveTeam, permissionChoices, planLine, rememberFolder, rememberMode, rememberedFolder, rememberedMode, starterTeam } from '../team';
 import { titleFrom } from '../title';
 import type { PermissionMode, ProviderInfo, TeamDesign } from '../types';
 import { ProviderProblem } from './Accounts';
 import { SpeechArea } from './Dictation';
 import { Modal } from './Dialogs';
 import { EffortPicker, ModelPicker } from './Models';
-import { Button, Field } from './ui';
+import { Button, Field, Spinner } from './ui';
 
 export function NewFeatureDialog() {
   const open = useStore((s) => s.newFeatureOpen);
@@ -33,7 +33,7 @@ function NewFeatureForm() {
   };
   // The folder the last feature was given, or the app's default the first time.
   const [cwd, setCwd] = useState(() => rememberedFolder() || defaultCwd);
-  const [team, setTeam] = useState<'starter' | 'none'>('starter');
+  const [team, setTeam] = useState<'starter' | 'suggested' | 'none'>('starter');
   // Whatever the last feature was given: someone who lets agents work freely means it every time.
   const [mode, setMode] = useState<PermissionMode>(rememberedMode);
   // Until one is picked, whichever provider is ready, which may only become known in a moment.
@@ -49,7 +49,15 @@ function NewFeatureForm() {
   const mine = picks[provider] ?? {};
   const pick = (agent: string, patch: Pick) => setPicks({ ...picks, [provider]: { ...mine, [agent]: { ...mine[agent], ...patch } } });
   const kind = kindOf(providers, provider);
-  const base = team === 'starter' ? starterTeam(provider, kind) : emptyTeam(provider);
+
+  // The team the architect was last asked to propose, and what it was told the feature is.
+  const [asked, setAsked] = useState<{ request: number; description: string } | null>(null);
+  const answer = useStore((s) => (asked ? s.suggested[asked.request] : undefined));
+  const suggesting = asked !== null && !answer;
+  // The team it proposed, on whichever provider is chosen now.
+  const proposed = answer?.team ? moveTeam(answer.team, provider, kindOf(providers, answer.team.provider) === kind) : null;
+
+  const base = team === 'starter' ? starterTeam(provider, kind) : team === 'suggested' && proposed ? proposed : emptyTeam(provider);
   const designed: TeamDesign = {
     ...base,
     architect_model: chose(mine.architect?.model, base.architect_model),
@@ -63,7 +71,49 @@ function NewFeatureForm() {
   // What the architect runs on, which is what a worker left on "same as architect" gets.
   const leading = designed.architect_model ? findModel(models, designed.architect_model) : usual;
 
-  const ready = title.trim() !== '' && cwd.trim() !== '';
+  // An architect still choosing its team when the form goes is not left at it.
+  const waitingOn = useRef<number | null>(null);
+  waitingOn.current = suggesting ? asked.request : null;
+  useEffect(
+    () => () => {
+      if (waitingOn.current !== null) send({ type: 'cancel_suggestion', request: waitingOn.current });
+    },
+    [send],
+  );
+
+  /** What stands in the way of asking the architect for a team, if anything does. */
+  const cannotAsk =
+    description.trim() === ''
+      ? 'Say what should be built first: the architect picks its team by it.'
+      : cwd.trim() === ''
+        ? 'Choose the folder first: the architect looks at it to pick its team.'
+        : chosen?.status !== 'ready'
+          ? `${chosen?.label ?? 'The provider'} is not ready to run agents yet.`
+          : null;
+  const callOff = () => {
+    if (suggesting) send({ type: 'cancel_suggestion', request: asked.request });
+    setAsked(null);
+  };
+  const suggest = () => {
+    if (cannotAsk) return;
+    if (suggesting) send({ type: 'cancel_suggestion', request: asked.request });
+    // A number no other window of Arbor will have picked for a request of its own.
+    const request = Math.floor(Math.random() * 2 ** 48);
+    send({
+      type: 'suggest_team',
+      request,
+      description: description.trim(),
+      cwd: cwd.trim(),
+      provider,
+      model: designed.architect_model,
+      effort: designed.architect_effort,
+    });
+    setAsked({ request, description: description.trim() });
+    // Models picked for the workers of the last suggestion say nothing about those of the next.
+    setPicks({ ...picks, [provider]: mine.architect ? { architect: mine.architect } : {} });
+  };
+
+  const ready = title.trim() !== '' && cwd.trim() !== '' && (team !== 'suggested' || proposed !== null);
   const create = (start: boolean) => {
     if (!ready) return;
     send({
@@ -156,12 +206,22 @@ function NewFeatureForm() {
 
       <div className="field">
         <span className="field-label">Team</span>
-        <div className="choices">
+        <div className="choices choices-three">
           <Choice
             selected={team === 'starter'}
             onSelect={() => setTeam('starter')}
             title="Starter team"
             body="An architect that delegates to an explorer, an implementer and a reviewer. Choose below what each one runs on."
+          />
+          <Choice
+            selected={team === 'suggested'}
+            onSelect={() => {
+              setTeam('suggested');
+              // Choosing it is the asking, the first time.
+              if (!asked) suggest();
+            }}
+            title="Architect suggests"
+            body="The architect reads what you wrote, looks at the folder, and proposes its own workers for you to look over."
           />
           <Choice
             selected={team === 'none'}
@@ -170,6 +230,52 @@ function NewFeatureForm() {
             body="One agent that brings in whatever helpers it thinks the work needs."
           />
         </div>
+        {team === 'suggested' && (
+          <div className="suggestion" aria-live="polite">
+            {suggesting ? (
+              <>
+                <p className="suggestion-line">
+                  <Spinner size={13} />
+                  <span>The architect is looking at the folder and choosing its team. This can take a minute or two.</span>
+                </p>
+                <Button small onClick={callOff}>
+                  Cancel
+                </Button>
+              </>
+            ) : answer?.problem ? (
+              <>
+                <p className="field-problem">{answer.problem}</p>
+                <Button small icon={<RefreshCw size={12} />} disabled={cannotAsk !== null} onClick={suggest}>
+                  Try again
+                </Button>
+              </>
+            ) : proposed ? (
+              <>
+                {answer?.reasoning && (
+                  <p className="suggestion-why">
+                    <span className="mono">architect</span> {answer.reasoning}
+                  </p>
+                )}
+                {proposed.workers.length === 0 && (
+                  <p className="field-hint">It proposes no workers: it would do this alone, bringing in help of its own choosing only if it turns out to need it.</p>
+                )}
+                {asked && asked.description !== description.trim() && (
+                  <p className="field-hint">What should be built has changed since this was suggested.</p>
+                )}
+                <Button small icon={<RefreshCw size={12} />} disabled={cannotAsk !== null} onClick={suggest}>
+                  Suggest again
+                </Button>
+              </>
+            ) : (
+              <>
+                <p className="field-hint">{cannotAsk ?? 'The architect proposes its workers and the order they work in. Nothing is started, and you can change what it proposes.'}</p>
+                <Button small icon={<Sparkles size={12} />} disabled={cannotAsk !== null} onClick={suggest}>
+                  Suggest a team
+                </Button>
+              </>
+            )}
+          </div>
+        )}
         <div className="agents" role="group" aria-label="What each agent runs on">
           <div className="agents-head">
             <span>Agent</span>
@@ -202,7 +308,9 @@ function NewFeatureForm() {
             <div className="agent-row" key={worker.name}>
               <span className="agent-name">
                 <span className="mono">{worker.name}</span>
-                <span className="agent-job">{JOBS[worker.name] ?? worker.description}</span>
+                <span className="agent-job" title={worker.description}>
+                  {(team === 'starter' && JOBS[worker.name]) || worker.description}
+                </span>
               </span>
               <ModelPicker
                 bare

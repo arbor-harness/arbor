@@ -41,6 +41,14 @@ export interface TeamDesign {
   stages: Stage[];
 }
 
+/** The architect's answer when asked what team it wants: the team, or why there is none. */
+export interface TeamSuggestion {
+  team: TeamDesign | null;
+  /** Why this team, in the architect's words. */
+  reasoning: string | null;
+  problem: string | null;
+}
+
 export interface CardDraft {
   title: string;
   description: string;
@@ -262,6 +270,7 @@ export type Update = { seq: number } & (
   | { type: 'schedules'; schedules: Schedule[] }
   | { type: 'usage'; provider: string; rate_limit: RateLimit }
   | { type: 'providers'; providers: ProviderInfo[] }
+  | ({ type: 'team_suggested'; request: number } & TeamSuggestion)
   | { type: 'notice'; level: Level; text: string }
 );
 
@@ -285,7 +294,10 @@ export type Command =
   | { type: 'sign_in_code'; provider: string; code: string }
   | { type: 'cancel_sign_in'; provider: string }
   | { type: 'add_account'; kind: string }
-  | { type: 'remove_account'; provider: string };
+  | { type: 'remove_account'; provider: string }
+  /** Have the architect propose its own team. `request` is the asker's number for the answer. */
+  | { type: 'suggest_team'; request: number; description: string; cwd: string; provider: string; model: string | null; effort: string | null }
+  | { type: 'cancel_suggestion'; request: number };
 
 /** A speech model dictation can use. */
 export interface VoiceModel {

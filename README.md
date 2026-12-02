@@ -88,8 +88,12 @@ and `--provider gemini` on Gemini.
 - **Board.** *New feature* takes a description of what to build (the title is written from it
   unless you type your own), the folder to work in (it starts on the one the last feature was
   given), which CLI it runs on, a team, and what the agents may do without asking. Under the
-  team is a line for each agent with the model it runs on and how much effort it puts in. Drag
-  a card into
+  team is a line for each agent with the model it runs on and how much effort it puts in. The
+  team can be the starter one, left for the architect to decide as it goes, or one the
+  architect proposes there and then: *Architect suggests* has it read what you wrote and look
+  at the folder, changing nothing, and answer with the workers it wants, a model for each, the
+  order they work in, and why. You look the proposal over, change the models if you like, or
+  ask again. Drag a card into
   *In progress*, or press *Start*, to begin. A card moves to *Review* by itself when its agents
   have finished and nothing is waiting on you. Dragging it to *Done* stops its agents.
 - **Brief and team.** Open a card to edit its brief and design its team as a tree. Click the

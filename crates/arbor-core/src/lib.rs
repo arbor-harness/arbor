@@ -12,6 +12,7 @@
 //! - [`plan`]: the order a team works in, and following a team through it.
 //! - [`schedule`]: questions put to a session on a timer.
 //! - `signin`: running a CLI's own sign-in for the person.
+//! - [`suggest`]: having the architect propose its own team for a feature.
 //! - [`history`]: what every session's agents did, kept on disk as it happens.
 //! - [`hub`]: all of the above as one running application that interfaces send commands to
 //!   and receive updates from.
@@ -32,6 +33,7 @@ mod process;
 pub mod run;
 pub mod schedule;
 mod signin;
+pub mod suggest;
 mod tools;
 pub mod transcript;
 pub mod tree;

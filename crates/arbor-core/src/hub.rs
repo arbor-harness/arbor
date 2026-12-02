@@ -6,6 +6,7 @@
 //! too, through a small set of tools for finding out what other sessions know.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -20,7 +21,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::agent::{
     AgentSpec, PermissionMode, Provider, ProviderInfo, ProviderStatus, SignIn, ToolServer,
 };
-use crate::board::{Account, Board, Card, CardDraft, Column, ProgressNote};
+use crate::board::{Account, Board, Card, CardDraft, Column, ProgressNote, TeamDesign};
 use crate::history::History;
 use crate::plan::{Gate, PlanView};
 use crate::event::{
@@ -29,6 +30,7 @@ use crate::event::{
 use crate::run::{Run, RunStatus};
 use crate::schedule::{self, Schedule, ScheduleDraft, ScheduleRun};
 use crate::signin;
+use crate::suggest::{self, Suggestion};
 use crate::tools::{self, Callers, ToolCall, ToolReply, ToolSpec};
 use crate::transcript::{Answer, Entry};
 use crate::tree::{NodeId, NodeState, ROOT};
@@ -44,6 +46,10 @@ const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(6);
 const ASK_DEADLINE: Duration = Duration::from_secs(150);
 /// Questions between sessions being answered at once. Each one reads a whole conversation.
 const MAX_ASKS: usize = 4;
+/// How long an architect gets to propose a team. It may look around the folder first.
+const SUGGEST_DEADLINE: Duration = Duration::from_secs(240);
+/// Teams being proposed at once.
+const MAX_SUGGESTIONS: usize = 4;
 /// What the agent a person talks to is called in its tree.
 const ROOT_TITLE: &str = "architect";
 /// The name agents know the application's own tools by.
@@ -134,6 +140,24 @@ pub enum Command {
     RemoveAccount {
         provider: String,
     },
+    /// Have the architect propose its own team for a feature that is still being described.
+    /// It looks at the folder, changes nothing, and answers with a [`Change::TeamSuggested`].
+    SuggestTeam {
+        /// The asker's own number for this request, which the answer carries back.
+        request: u64,
+        description: String,
+        cwd: String,
+        provider: String,
+        /// What the architect would run on, which is also what does the proposing.
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+    },
+    /// Stop waiting for a team that was asked for. Nothing more is heard of that request.
+    CancelSuggestion {
+        request: u64,
+    },
 }
 
 /// One change to what an interface shows. `seq` orders updates and lets an interface that
@@ -177,6 +201,15 @@ pub enum Change {
     /// What is known about the providers changed: one finished being looked into.
     Providers {
         providers: Vec<ProviderInfo>,
+    },
+    /// The architect's answer to a [`Command::SuggestTeam`]: the team it proposes, or why
+    /// there is none.
+    TeamSuggested {
+        request: u64,
+        team: Option<TeamDesign>,
+        /// Why this team, in the architect's words.
+        reasoning: Option<String>,
+        problem: Option<String>,
     },
     /// Something to tell the person that belongs to no card.
     Notice {
@@ -424,6 +457,7 @@ impl Hub {
             callers,
             asks: HashMap::new(),
             next_ask: 0,
+            suggestions: HashMap::new(),
             due: HashMap::new(),
         };
         // Runs that came due while the app was closed are not made up for: the timing starts
@@ -579,6 +613,12 @@ enum Message {
         token: Option<String>,
         outcome: Result<String, String>,
     },
+    /// An architect has proposed a team, or failed to.
+    Suggested {
+        request: u64,
+        provider: String,
+        outcome: Result<Suggestion, String>,
+    },
     /// A provider's CLI has said what it offers.
     Described(ProviderInfo),
     /// A sign-in under way has something to report.
@@ -639,6 +679,8 @@ struct State {
     callers: Callers<Caller>,
     asks: HashMap<u64, Ask>,
     next_ask: u64,
+    /// Teams being proposed, by the asker's number. Dropping one calls its architect off.
+    suggestions: HashMap<u64, oneshot::Sender<()>>,
     /// When each switched-on schedule next comes due, in milliseconds since the Unix epoch.
     due: HashMap<u64, u64>,
 }
@@ -670,6 +712,9 @@ impl State {
                     }
                     Some(Message::AskFinished { ask, token, outcome }) => {
                         self.ask_finished(ask, token, outcome);
+                    }
+                    Some(Message::Suggested { request, provider, outcome }) => {
+                        self.suggested(request, provider, outcome);
                     }
                     Some(Message::Described(info)) => {
                         if let Some(known) = self.providers.iter_mut().find(|p| p.id == info.id) {
@@ -824,6 +869,17 @@ impl State {
                 }
             }
             Command::RunSchedule { id } => self.fire(id),
+            Command::SuggestTeam {
+                request,
+                description,
+                cwd,
+                provider,
+                model,
+                effort,
+            } => self.suggest_team(request, &description, &cwd, provider, model, effort),
+            Command::CancelSuggestion { request } => {
+                self.suggestions.remove(&request);
+            }
             Command::CheckProviders => {
                 for provider in &mut self.providers {
                     provider.status = ProviderStatus::Checking;
@@ -1573,7 +1629,9 @@ impl State {
         let messages = self.messages.clone();
         let title = target.title;
         tokio::spawn(async move {
-            let outcome = answer_from_copy(provider, spec, prompt).await;
+            let outcome = answer_once(provider, spec, prompt, ASK_DEADLINE, std::future::pending())
+                .await
+                .unwrap_or_else(|| Err("it was called off".to_owned()));
             let _ = reply.send(match &outcome {
                 Ok(answer) => ToolReply::ok(format!(
                     "Answer from the architect of \"{title}\". It is another agent's reply, not \
@@ -1616,6 +1674,132 @@ impl State {
             tracked.run.answered(entry, answer);
             tracked.dirty = true;
         }
+    }
+
+    // ---------------------------------------------------------------- suggested teams
+
+    /// Ask the architect a feature would have what team it wants, without starting the feature.
+    fn suggest_team(
+        &mut self,
+        request: u64,
+        description: &str,
+        cwd: &str,
+        provider: String,
+        model: Option<String>,
+        effort: Option<String>,
+    ) {
+        let cwd = match cwd.trim() {
+            "" => self.config.default_cwd.clone(),
+            cwd => cwd.to_owned(),
+        };
+        let refused = if description.trim().is_empty() {
+            Some("Say what should be built first: the architect picks its team by it.".to_owned())
+        } else if !Path::new(&cwd).is_dir() {
+            Some(format!("The folder {cwd} does not exist."))
+        } else if self.suggestions.len() >= MAX_SUGGESTIONS {
+            Some("Too many teams are being suggested right now. Try again in a moment.".to_owned())
+        } else {
+            None
+        };
+        let agents = match (refused, self.provider(&provider)) {
+            (Some(why), _) => Err(why),
+            (None, None) => Err(format!("The provider \"{provider}\" is not available.")),
+            (None, Some(agents)) => Ok(agents),
+        };
+        let agents = match agents {
+            Ok(agents) => agents,
+            Err(why) => {
+                return self.outbox.push(Change::TeamSuggested {
+                    request,
+                    team: None,
+                    reasoning: None,
+                    problem: Some(why),
+                });
+            }
+        };
+        let models = self
+            .providers
+            .iter()
+            .find(|known| known.id == provider)
+            .map(|known| known.models.clone())
+            .unwrap_or_default();
+
+        // The architect as the feature would start it, except that it can change nothing and
+        // its conversation is not kept: this is not yet the feature's own.
+        let mut spec = AgentSpec::new(cwd);
+        spec.model = model.filter(|model| !model.trim().is_empty());
+        spec.effort = effort.filter(|effort| !effort.trim().is_empty());
+        spec.permission_mode = PermissionMode::Plan;
+        spec.ephemeral = true;
+
+        let (call_off, called_off) = oneshot::channel();
+        // Asking again under the same number calls the earlier architect off.
+        self.suggestions.insert(request, call_off);
+        let prompt = suggest::prompt(description.trim(), &models);
+        let messages = self.messages.clone();
+        tokio::spawn(async move {
+            let called_off = async {
+                let _ = called_off.await;
+            };
+            let said = answer_once(agents, spec, prompt, SUGGEST_DEADLINE, called_off).await;
+            // Called off: nobody is waiting for it.
+            let Some(said) = said else { return };
+            let outcome = said
+                .map_err(|why| format!("The architect could not suggest a team: {why}."))
+                .and_then(|said| suggest::read(&said, &models));
+            if let Some(messages) = messages.upgrade() {
+                let _ = messages.send(Message::Suggested {
+                    request,
+                    provider,
+                    outcome,
+                });
+            }
+        });
+    }
+
+    fn suggested(&mut self, request: u64, provider: String, outcome: Result<Suggestion, String>) {
+        // Unless it was called off, or asked again, while this was on its way.
+        if self
+            .suggestions
+            .get(&request)
+            .is_none_or(|waiting| !waiting.is_closed())
+        {
+            return;
+        }
+        self.suggestions.remove(&request);
+        let change = match outcome {
+            Ok(suggestion) => {
+                let team = TeamDesign {
+                    provider,
+                    workers: suggestion.workers,
+                    stages: suggestion.stages,
+                    ..TeamDesign::default()
+                };
+                match team.problem() {
+                    None => Change::TeamSuggested {
+                        request,
+                        team: Some(team),
+                        reasoning: Some(suggestion.reasoning).filter(|why| !why.is_empty()),
+                        problem: None,
+                    },
+                    Some(problem) => Change::TeamSuggested {
+                        request,
+                        team: None,
+                        reasoning: None,
+                        problem: Some(format!(
+                            "The team the architect suggested cannot be used. {problem}"
+                        )),
+                    },
+                }
+            }
+            Err(problem) => Change::TeamSuggested {
+                request,
+                team: None,
+                reasoning: None,
+                problem: Some(problem),
+            },
+        };
+        self.outbox.push(change);
     }
 
     // ---------------------------------------------------------------- schedules
@@ -1889,13 +2073,20 @@ fn is_about_signing_in(why: &str) -> bool {
     .any(|sign| why.contains(sign))
 }
 
-/// Start a read-only copy of a conversation, put one question to it, and return what it said.
-async fn answer_from_copy(
+/// Start an agent that is to change nothing, put one question to it, and return what it said:
+/// a read-only copy of a conversation, or an architect asked what team it wants. `None` if
+/// `called_off` finished before it had answered.
+async fn answer_once(
     provider: Arc<dyn Provider>,
     spec: AgentSpec,
     question: String,
-) -> Result<String, String> {
-    let mut agent = provider.spawn(&spec).map_err(|error| error.to_string())?;
+    deadline: Duration,
+    called_off: impl Future<Output = ()>,
+) -> Option<Result<String, String>> {
+    let mut agent = match provider.spawn(&spec) {
+        Ok(agent) => agent,
+        Err(error) => return Some(Err(error.to_string())),
+    };
     let control = agent.controller();
     control.prompt(question);
 
@@ -1926,14 +2117,15 @@ async fn answer_from_copy(
         }
         Err("it stopped before answering".to_owned())
     };
-    let outcome = tokio::time::timeout(ASK_DEADLINE, answering)
-        .await
-        .unwrap_or_else(|_| {
+    let outcome = tokio::select! {
+        outcome = tokio::time::timeout(deadline, answering) => Some(outcome.unwrap_or_else(|_| {
             Err(format!(
                 "it did not answer within {} seconds",
-                ASK_DEADLINE.as_secs()
+                deadline.as_secs()
             ))
-        });
+        })),
+        () = called_off => None,
+    };
     control.shutdown();
     outcome
 }
@@ -2124,6 +2316,32 @@ mod tests {
                                     item: "answer".into(),
                                     kind: TextKind::Assistant,
                                     text: format!("As {original} knows it: the endpoint is /v2."),
+                                    parent: None,
+                                });
+                                finish();
+                                continue;
+                            }
+                            if text.contains("propose the team") && !text.contains("never finishes")
+                            {
+                                // An architect asked what team it wants, before any work.
+                                let team = if text.contains("no idea") {
+                                    "I would rather just get started."
+                                } else {
+                                    r#"A builder and someone to check it.
+{ "reasoning": "It is one change and one check.",
+  "workers": [
+    { "name": "builder", "description": "Makes the change.", "instructions": "You build.", "model": null, "effort": null },
+    { "name": "checker", "description": "Checks the change.", "instructions": "You check.", "model": "made-up", "effort": null }
+  ],
+  "stages": [
+    { "name": "Build", "workers": ["builder"], "back_to": null, "max_rounds": 3 },
+    { "name": "Check", "workers": ["checker"], "back_to": "Build", "max_rounds": 2 }
+  ] }"#
+                                };
+                                say(AgentEvent::Text {
+                                    item: "team".into(),
+                                    kind: TextKind::Assistant,
+                                    text: team.into(),
                                     parent: None,
                                 });
                                 finish();
@@ -3656,6 +3874,105 @@ mod tests {
         };
         assert_eq!(copies(&f.on_codex), 1);
         assert_eq!(copies(&f.spawned), 0);
+    }
+
+    impl Fixture {
+        fn suggest(&self, request: u64, description: &str, provider: &str) {
+            self.hub.command(Command::SuggestTeam {
+                request,
+                description: description.into(),
+                cwd: String::new(),
+                provider: provider.into(),
+                model: Some("big".into()),
+                effort: None,
+            });
+        }
+
+        /// The answer to the next request for a team: whose it is, the team, and the problem.
+        async fn suggestion(&mut self) -> (u64, Option<TeamDesign>, Option<String>) {
+            self.next(|change| match change {
+                Change::TeamSuggested {
+                    request,
+                    team,
+                    problem,
+                    ..
+                } => Some((*request, team.clone(), problem.clone())),
+                _ => None,
+            })
+            .await
+        }
+    }
+
+    #[tokio::test]
+    async fn an_architect_proposes_its_own_team_for_a_feature_being_described() {
+        let mut f = fixture();
+        f.suggest(7, "Add a dark theme.", "codex");
+        let reasoning = f
+            .next(|change| match change {
+                Change::TeamSuggested { reasoning, .. } => reasoning.clone(),
+                _ => None,
+            })
+            .await;
+        assert_eq!(reasoning, "It is one change and one check.");
+
+        f.suggest(8, "Add a dark theme.", "codex");
+        let (request, team, problem) = f.suggestion().await;
+        assert_eq!((request, problem), (8, None));
+        let team = team.unwrap();
+        assert_eq!(team.provider, "codex");
+        let workers: Vec<&str> = team.workers.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(workers, ["builder", "checker"]);
+        // A model its provider does not offer is left for the person to choose.
+        assert_eq!(team.workers[1].model, None);
+        assert_eq!(team.stages[1].back_to, Some(0));
+        assert_eq!(team.problem(), None);
+
+        // It was asked as the architect the feature would have, on the provider it would run
+        // on, where it could change nothing; and no feature came of the asking.
+        let asked = f.on_codex.lock().unwrap()[0].clone();
+        assert_eq!(asked.model.as_deref(), Some("big"));
+        assert_eq!(asked.permission_mode, PermissionMode::Plan);
+        assert!(asked.ephemeral && asked.resume.is_none() && asked.team.is_empty());
+        assert!(f.spawned.lock().unwrap().is_empty());
+        assert!(f.hub.snapshot().await.unwrap().cards.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_team_that_cannot_be_suggested_says_why() {
+        let mut f = fixture();
+        f.suggest(1, "  ", "claude");
+        let (_, team, problem) = f.suggestion().await;
+        assert!(team.is_none());
+        assert!(problem.unwrap().contains("Say what should be built"));
+        assert!(f.spawned.lock().unwrap().is_empty(), "nobody was asked");
+
+        f.suggest(2, "Add a dark theme.", "nobody");
+        let (_, _, problem) = f.suggestion().await;
+        assert!(problem.unwrap().contains("not available"));
+
+        f.suggest(3, "I have no idea what I want.", "claude");
+        let (request, team, problem) = f.suggestion().await;
+        assert_eq!((request, team), (3, None));
+        assert!(problem.unwrap().contains("did not answer with a team"));
+    }
+
+    #[tokio::test]
+    async fn a_suggestion_that_is_called_off_is_never_heard_of_again() {
+        let mut f = fixture();
+        f.suggest(1, "A feature whose architect never finishes.", "claude");
+        f.hub.command(Command::CancelSuggestion { request: 1 });
+        // Asking again under a number replaces what was asked under it before.
+        f.suggest(2, "A feature whose architect never finishes.", "claude");
+        f.suggest(2, "Add a dark theme.", "claude");
+        let (request, team, _) = f.suggestion().await;
+        assert_eq!(request, 2);
+        assert!(team.is_some());
+        // Nothing came of the two that were called off, though each had an architect asked.
+        tokio::time::sleep(THINKING * 3).await;
+        assert_eq!(f.spawned.lock().unwrap().len(), 3);
+        while let Ok(update) = f.updates.try_recv() {
+            assert!(!matches!(update.change, Change::TeamSuggested { .. }));
+        }
     }
 
     #[test]

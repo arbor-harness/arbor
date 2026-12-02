@@ -3,7 +3,7 @@
 import { create } from 'zustand';
 import { type Backend, connect } from './api';
 import { useDictation } from './dictation';
-import type { Card, Column, Command, Entry, Level, ProviderInfo, RateLimit, RunView, Schedule, Snapshot, Update } from './types';
+import type { Card, Column, Command, Entry, Level, ProviderInfo, RateLimit, RunView, Schedule, Snapshot, TeamSuggestion, Update } from './types';
 
 export type View = { kind: 'board' } | { kind: 'schedules' } | { kind: 'feature'; card: number };
 
@@ -37,6 +37,8 @@ interface State {
   defaultCwd: string;
   /** The CLIs that can run agents. The first is offered by default. */
   providers: ProviderInfo[];
+  /** Teams architects have proposed for the feature being described, by the request's number. */
+  suggested: Record<number, TeamSuggestion>;
 
   view: View;
   /** Per card, the agent whose terminal is showing. */
@@ -81,6 +83,7 @@ export const useStore = create<State>()((set, get) => ({
   usage: {},
   defaultCwd: '',
   providers: [],
+  suggested: {},
   view: { kind: 'board' },
   selectedNode: {},
   newFeatureOpen: false,
@@ -125,7 +128,8 @@ export const useStore = create<State>()((set, get) => ({
 
   open: (view) => set({ view }),
   selectNode: (card, node) => set((state) => ({ selectedNode: { ...state.selectedNode, [card]: node } })),
-  setNewFeatureOpen: (open) => set({ newFeatureOpen: open }),
+  // What was suggested for one feature is of no use to the next.
+  setNewFeatureOpen: (open) => set({ newFeatureOpen: open, suggested: {} }),
   setAccountsOpen: (open) => set({ accountsOpen: open }),
   account(provider) {
     set({ accountsOpen: true });
@@ -203,6 +207,10 @@ function applyUpdate(state: State, update: Update): Partial<State> {
       // rather than leaving a failed turn to be puzzled over.
       const lapsed = update.providers.some((now) => now.needs_sign_in && state.providers.find((was) => was.id === now.id)?.status === 'ready');
       return { seq, providers: update.providers, ...(lapsed ? { accountsOpen: true } : {}) };
+    }
+    case 'team_suggested': {
+      const { team, reasoning, problem } = update;
+      return { seq, suggested: { ...state.suggested, [update.request]: { team, reasoning, problem } } };
     }
     case 'notice': {
       const toast = { id: nextToast++, level: update.level, text: update.text };
