@@ -127,6 +127,14 @@ and `--provider gemini` on Gemini.
   of a team you designed, not to helpers the architect brings in by itself.
 - **Agents at work.** Once started, the tree is live. Click an agent to see its terminal below.
   Messages you type go to the architect; workers only hear from the architect.
+- **Markdown.** Agents write Markdown, and it is shown formatted wherever you read what they
+  wrote: replies, their thinking, answers to other sessions, and the note of where the work
+  stands. Headings, lists, task lists, tables, quotes and code all draw as such. A Markdown
+  file is one click away: where an agent names one (`docs/plan.md`), links to one, or reads or
+  writes one, click the name and the file opens formatted over what you were reading. Links
+  between files and to headings inside a file work there, *Show as written* shows the file's
+  own text, and *Reload* reads it again after an agent has changed it. Pictures kept beside a
+  file are not shown, only ones from the web.
 - **Approvals.** When an agent wants to do something it needs permission for, the card, the
   sidebar and the agent's box turn purple and the request appears above the message box with
   exactly what would run. *Allow*, *Deny*, or *Deny and stop the turn*. How often that happens
@@ -414,6 +422,7 @@ crates/arbor-core      Everything the app does, with no interface.
   src/tools.rs           The tool server agents use to reach the application.
   src/plan.rs            The stages a team works in, and following a team through them.
   src/history.rs         What every session did, kept in SQLite as it happens.
+  src/document.rs        Reading a Markdown file an agent wrote, to be shown formatted.
   src/hub.rs             All of it as one running application: commands in, updates out.
   examples/drive.rs      Runs one agent from the command line and prints its events.
 crates/arbor-voice     Dictation, with no interface: commands in, updates out.
@@ -431,6 +440,7 @@ desktop                The interface (React and TypeScript).
   src/store.ts           The state the interface draws, kept in step by applying updates.
   src/dictation.ts       Which box is being talked into, and putting the words at its caret.
   src/title.ts           A feature's title, worked out from its description.
+  src/markdown.ts        Telling which names and links point at a Markdown file.
   src/components/        Board, feature page, agent tree, terminal, dialogs.
   src-tauri/             The desktop window (Rust). Starts the hub and passes messages along.
 ```

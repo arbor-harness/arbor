@@ -12,6 +12,7 @@
 //! - [`plan`]: the order a team works in, and following a team through it.
 //! - [`lean`]: what a team is told so that it spends fewer tokens.
 //! - [`raise`]: giving a worker more to think with when its task is beyond it.
+//! - [`document`]: reading a Markdown file an agent wrote, to be shown formatted.
 //! - [`schedule`]: questions put to a session on a timer.
 //! - `signin`: running a CLI's own sign-in for the person.
 //! - [`suggest`]: having the architect propose its own team for a feature.
@@ -27,6 +28,7 @@ pub mod agent;
 pub mod board;
 pub mod claude;
 pub mod codex;
+pub mod document;
 pub mod event;
 pub mod gemini;
 pub mod history;

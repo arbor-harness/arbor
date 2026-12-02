@@ -370,6 +370,13 @@ export type VoiceCommand =
   | { type: 'choose_microphone'; name: string | null }
   | { type: 'refresh' };
 
+/** A Markdown file, as it is on disk now. Mirrors `arbor-core`'s `document` module. */
+export interface DocumentFile {
+  /** Where it is, in full. */
+  path: string;
+  text: string;
+}
+
 export const COLUMNS: { id: Column; label: string; hint: string }[] = [
   { id: 'backlog', label: 'Backlog', hint: 'Described, not started' },
   { id: 'in_progress', label: 'In progress', hint: 'Agents are working' },

@@ -2,17 +2,18 @@
 
 import { ArrowDown, CalendarClock, Check, ChevronDown, ChevronRight, CircleDashed, MessageCircleQuestion, X } from 'lucide-react';
 import { memo, useLayoutEffect, useRef, useState } from 'react';
-import Markdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import { openExternal } from '../api';
 import { count, duration } from '../format';
+import { mentionedDocument } from '../markdown';
+import { useStore } from '../store';
 import type { Entry, ToolState } from '../types';
+import { Prose } from './Prose';
 import { Spinner } from './ui';
 
 /** Lines of a tool's output shown before the rest is folded away. */
 const PREVIEW_LINES = 6;
 
-export function Terminal({ entries, empty }: { entries: Entry[]; empty: string }) {
+/** `folder` is where the agent works: the file names it mentions are relative to it. */
+export function Terminal({ entries, empty, folder }: { entries: Entry[]; empty: string; folder: string }) {
   const scroller = useRef<HTMLDivElement>(null);
   // Follow new output, until the reader scrolls up to look at something.
   const [following, setFollowing] = useState(true);
@@ -33,7 +34,7 @@ export function Terminal({ entries, empty }: { entries: Entry[]; empty: string }
         {entries.length === 0 && <p className="terminal-empty">{empty}</p>}
         {entries.map((entry, index) => (
           // Entries are only ever appended or replaced in place, so the index is a stable key.
-          <EntryView key={index} entry={entry} />
+          <EntryView key={index} entry={entry} folder={folder} />
         ))}
       </div>
       {!following && (
@@ -46,7 +47,7 @@ export function Terminal({ entries, empty }: { entries: Entry[]; empty: string }
   );
 }
 
-const EntryView = memo(function EntryView({ entry }: { entry: Entry }) {
+const EntryView = memo(function EntryView({ entry, folder }: { entry: Entry; folder: string }) {
   switch (entry.type) {
     case 'user':
       return (
@@ -80,42 +81,16 @@ const EntryView = memo(function EntryView({ entry }: { entry: Entry }) {
               Answering…
             </div>
           )}
-          {entry.answer.status === 'given' && (
-            <div className="t-text t-asked-answer">
-              <Markdown remarkPlugins={[remarkGfm]}>{entry.answer.text}</Markdown>
-            </div>
-          )}
+          {entry.answer.status === 'given' && <Prose className="t-asked-answer" text={entry.answer.text} folder={folder} />}
           {entry.answer.status === 'failed' && <div className="t-notice t-error">No answer: {entry.answer.reason}</div>}
         </div>
       );
     case 'text':
       if (!entry.text.trim()) return null;
-      if (entry.kind === 'reasoning') return <div className="t-reasoning">{entry.text}</div>;
-      return (
-        <div className={`t-text ${entry.streaming ? 'is-streaming' : ''}`}>
-          <Markdown
-            remarkPlugins={[remarkGfm]}
-            components={{
-              // A link must never navigate the app's own window away.
-              a: ({ href, children }) => (
-                <a
-                  href={href}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    if (href) openExternal(href);
-                  }}
-                >
-                  {children}
-                </a>
-              ),
-            }}
-          >
-            {entry.text}
-          </Markdown>
-        </div>
-      );
+      if (entry.kind === 'reasoning') return <Prose className="t-reasoning" text={entry.text} folder={folder} />;
+      return <Prose className={entry.streaming ? 'is-streaming' : ''} text={entry.text} folder={folder} />;
     case 'tool':
-      return <ToolView name={entry.name} summary={entry.summary} state={entry.state} />;
+      return <ToolView name={entry.name} summary={entry.summary} state={entry.state} folder={folder} />;
     case 'notice':
       return <div className={`t-notice t-${entry.level}`}>{entry.text}</div>;
     case 'turn_end': {
@@ -134,8 +109,11 @@ const EntryView = memo(function EntryView({ entry }: { entry: Entry }) {
   }
 });
 
-function ToolView({ name, summary, state }: { name: string; summary: string; state: ToolState }) {
+function ToolView({ name, summary, state, folder }: { name: string; summary: string; state: ToolState; folder: string }) {
   const [open, setOpen] = useState(false);
+  const openDocument = useStore((s) => s.openDocument);
+  // A Markdown file the agent read or wrote can be read here too, formatted.
+  const file = mentionedDocument(summary);
   const output = state.status === 'done' ? state.output.replace(/\n+$/, '') : '';
   const lines = output ? output.split('\n') : [];
   const folded = lines.length > PREVIEW_LINES;
@@ -153,7 +131,13 @@ function ToolView({ name, summary, state }: { name: string; summary: string; sta
           {state.status === 'abandoned' && <CircleDashed size={12} />}
         </span>
         <span className="t-tool-name">{name}</span>
-        <span className="t-tool-summary">{summary}</span>
+        {file ? (
+          <button type="button" className="t-tool-summary t-tool-file" title={`Open ${file}`} onClick={() => openDocument(folder, file)}>
+            {summary}
+          </button>
+        ) : (
+          <span className="t-tool-summary">{summary}</span>
+        )}
       </div>
       {state.status === 'awaiting_approval' && <div className="t-tool-note">Waiting for your approval</div>}
       {state.status === 'abandoned' && <div className="t-tool-note">Stopped before it finished</div>}

@@ -1,7 +1,7 @@
 // How the interface reaches the Rust side. In the desktop app that is Tauri's own channel; in a
 // browser tab (the `arbor-server` binary) it is a WebSocket. Both carry the same messages.
 
-import type { Command, Snapshot, Update, VoiceCommand, VoiceStatus, VoiceUpdate } from './types';
+import type { Command, DocumentFile, Snapshot, Update, VoiceCommand, VoiceStatus, VoiceUpdate } from './types';
 
 export interface Backend {
   kind: 'desktop' | 'browser';
@@ -12,6 +12,8 @@ export interface Backend {
    * snapshot is needed. Returns a function that stops listening.
    */
   subscribe(onUpdate: (update: Update) => void, onResync: () => void): () => void;
+  /** A Markdown file, to show formatted. A relative `path` is relative to `folder`. */
+  readDocument(folder: string, path: string): Promise<DocumentFile>;
   /** The system's folder picker, where there is one. */
   pickFolder?(): Promise<string | null>;
   /** Dictation: what it is doing, asking something of it, and hearing what it reports. */
@@ -32,6 +34,7 @@ async function desktop(): Promise<Backend> {
     kind: 'desktop',
     snapshot: () => invoke<Snapshot>('snapshot'),
     command: (command) => invoke('command', { command }),
+    readDocument: (folder, path) => invoke<DocumentFile>('read_document', { folder, path }),
     subscribe(onUpdate, onResync) {
       const stops = [
         listen<Update>('arbor://update', (event) => onUpdate(event.payload)),
@@ -122,6 +125,7 @@ function browser(): Promise<Backend> {
     kind: 'browser',
     snapshot: () => call<Snapshot>('snapshot'),
     command: (command) => call<void>('command', { command }),
+    readDocument: (folder, path) => call<DocumentFile>('read_document', { folder, path }),
     subscribe(onUpdate, onResync) {
       const listener = { onUpdate, onResync };
       listeners.add(listener);

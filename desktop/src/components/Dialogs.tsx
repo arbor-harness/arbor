@@ -6,7 +6,7 @@ import { Button } from './ui';
 /** The dialogs on screen, the newest last. Esc closes only that one. */
 const onScreen: symbol[] = [];
 
-export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer: ReactNode; wide?: boolean }) {
+export function Modal({ title, onClose, children, footer, wide, className = '' }: { title: string; onClose: () => void; children: ReactNode; footer: ReactNode; wide?: boolean; className?: string }) {
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
@@ -26,7 +26,7 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
   }, [title]);
   return (
     <div className="scrim" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className={`modal ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+      <div className={`modal ${wide ? 'modal-wide' : ''} ${className}`} role="dialog" aria-modal="true" aria-label={title}>
         <header className="modal-head">
           <h2>{title}</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">

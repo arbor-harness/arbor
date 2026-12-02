@@ -15,6 +15,7 @@ import { AgentTree, type TreeItem, type TreeLane } from './AgentTree';
 import { SpeechArea, useAfterSpeech } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
 import { SessionToldDialog } from './SystemPrompt';
+import { Prose } from './Prose';
 import { Terminal } from './Terminal';
 import { Button, Chip, Field, NodeMark, ToneDot, busyAgents, runTone, toneLabel } from './ui';
 
@@ -178,9 +179,13 @@ export function Feature({ card }: { card: Card }) {
           </summary>
           <dl>
             <dt>Done</dt>
-            <dd>{card.progress.done || 'Nothing yet.'}</dd>
+            <dd>
+              <Prose text={card.progress.done || 'Nothing yet.'} folder={card.cwd} />
+            </dd>
             <dt>Left</dt>
-            <dd>{card.progress.left || 'Nothing.'}</dd>
+            <dd>
+              <Prose text={card.progress.left || 'Nothing.'} folder={card.cwd} />
+            </dd>
           </dl>
         </details>
       )}
@@ -333,7 +338,7 @@ function Activity({ card, run }: { card: Card; run: RunView }) {
           </span>
         </header>
         {/* A fresh terminal per agent, so each remembers its own scroll position rules. */}
-        <Terminal key={`${card.id}:${node.id}`} entries={entries ?? EMPTY} empty={emptyTerminal(node)} />
+        <Terminal key={`${card.id}:${node.id}`} entries={entries ?? EMPTY} empty={emptyTerminal(node)} folder={card.cwd} />
         {approval && <Approval card={card.id} approval={approval} asker={run.nodes[approval.node]} waiting={run.approvals.length - 1} />}
         <Composer card={card.id} run={run} viewingWorker={node.id !== 0} />
       </section>

@@ -80,6 +80,8 @@ interface State {
   openNewCard: boolean;
   confirm: Confirm | null;
   toasts: Toast[];
+  /** The Markdown files being read, the one on screen last; those before it are behind "Back". */
+  documents: { folder: string; path: string }[];
 
   boot(): Promise<void>;
   send(command: Command): void;
@@ -100,6 +102,10 @@ interface State {
    */
   account(provider: string): void;
   ask(confirm: Confirm | null): void;
+  /** Show a Markdown file, formatted. A relative `path` is relative to `folder`. */
+  openDocument(folder: string, path: string): void;
+  backDocument(): void;
+  closeDocuments(): void;
   toast(level: Level, text: string): void;
   dismissToast(id: number): void;
   /** Move a card on screen at once; the Rust side's answer follows and agrees. */
@@ -132,6 +138,7 @@ export const useStore = create<State>()((set, get) => ({
   openNewCard: false,
   confirm: null,
   toasts: [],
+  documents: [],
 
   async boot() {
     try {
@@ -157,6 +164,16 @@ export const useStore = create<State>()((set, get) => ({
     } catch (error) {
       set({ problem: error instanceof Error ? error.message : String(error) });
     }
+  },
+
+  openDocument(folder, path) {
+    set((state) => ({ documents: [...state.documents, { folder, path }] }));
+  },
+  backDocument() {
+    set((state) => ({ documents: state.documents.slice(0, -1) }));
+  },
+  closeDocuments() {
+    set({ documents: [] });
   },
 
   send(command) {

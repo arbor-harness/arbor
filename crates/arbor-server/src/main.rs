@@ -322,7 +322,8 @@ fn voice_command(app: &App, command: Value) -> Result<Value, String> {
 }
 
 /// Handle `{"id": n, "method": "snapshot"}`, `{"id": n, "method": "command", "command": …}`,
-/// and the same pair for dictation: `voice_status` and `voice`.
+/// the same pair for dictation, `voice_status` and `voice`, and
+/// `{"id": n, "method": "read_document", "folder": …, "path": …}` for a Markdown file.
 async fn request(app: &App, text: &str) -> Option<Value> {
     let hub = &app.hub;
     let request: Value = serde_json::from_str(text).ok()?;
@@ -342,6 +343,12 @@ async fn request(app: &App, text: &str) -> Option<Value> {
                     Value::Null
                 })
                 .map_err(|error| format!("not a command: {error}"))
+        }
+        Some("read_document") => {
+            let field = |name| request.get(name).and_then(Value::as_str).unwrap_or_default();
+            arbor_core::document::read(field("folder"), field("path"))
+                .await
+                .map(|document| serde_json::to_value(document).unwrap_or(Value::Null))
         }
         _ => Err("unknown method".to_owned()),
     };

@@ -2,6 +2,7 @@ import { TriangleAlert } from 'lucide-react';
 import { AccountsDialog } from './components/Accounts';
 import { Board } from './components/Board';
 import { ConfirmDialog, Toasts } from './components/Dialogs';
+import { DocumentViewer } from './components/Document';
 import { DictationKeys, DictationSettings, DictationSetup } from './components/Dictation';
 import { Feature } from './components/Feature';
 import { NewFeatureDialog } from './components/NewFeature';
@@ -45,6 +46,7 @@ export function App() {
       <DictationSetup />
       <DictationSettings />
       <DictationKeys />
+      <DocumentViewer />
       <ConfirmDialog />
       <Toasts />
     </div>

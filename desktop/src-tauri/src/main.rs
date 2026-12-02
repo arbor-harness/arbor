@@ -31,6 +31,15 @@ fn command(hub: tauri::State<'_, Hub>, command: Command) {
     hub.command(command);
 }
 
+/// A Markdown file, to be shown formatted. `folder` is what a relative `path` is relative to.
+#[tauri::command]
+async fn read_document(
+    folder: String,
+    path: String,
+) -> Result<arbor_core::document::Document, String> {
+    arbor_core::document::read(&folder, &path).await
+}
+
 /// What dictation is doing, or why there is none.
 #[cfg(feature = "dictation")]
 #[tauri::command]
@@ -198,6 +207,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             snapshot,
             command,
+            read_document,
             voice_status,
             voice
         ])
