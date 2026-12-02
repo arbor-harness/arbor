@@ -6,7 +6,7 @@ import { emptyTeam, firstProvider, inOrder, kindOf, moveTeam, permissionChoices,
 import { titleFrom } from '../title';
 import type { PermissionMode, ProviderInfo, TeamDesign } from '../types';
 import { ProviderProblem } from './Accounts';
-import { SpeechArea } from './Dictation';
+import { SpeechArea, useAfterSpeech } from './Dictation';
 import { Modal } from './Dialogs';
 import { EffortPicker, ModelPicker } from './Models';
 import { Button, Field, Spinner } from './ui';
@@ -114,7 +114,8 @@ function NewFeatureForm() {
   };
 
   const ready = title.trim() !== '' && cwd.trim() !== '' && (team !== 'suggested' || proposed !== null);
-  const create = (start: boolean) => {
+  // Pressed while still talking, it goes ahead once the last words are in.
+  const create = useAfterSpeech((start: boolean) => {
     if (!ready) return;
     send({
       type: 'create_card',
@@ -130,7 +131,7 @@ function NewFeatureForm() {
     rememberMode(mode);
     rememberFolder(cwd);
     close();
-  };
+  });
 
   return (
     <Modal

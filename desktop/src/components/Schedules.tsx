@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import type { Schedule } from '../types';
 import { Modal } from './Dialogs';
-import { SpeechArea } from './Dictation';
+import { SpeechArea, useAfterSpeech } from './Dictation';
 import { Button, Field } from './ui';
 
 const PRESETS: { label: string; cron: string }[] = [
@@ -124,6 +124,12 @@ function NewSchedule({ onClose }: { onClose(): void }) {
   const fields = cron.trim().split(/\s+/).filter(Boolean).length;
   const ready = question.trim() !== '' && fields === 5 && cards.some((c) => c.id === card);
   const chosen = cards.find((c) => c.id === card);
+  // Pressed while still talking, it goes ahead once the last words are in.
+  const create = useAfterSpeech(() => {
+    if (!ready) return;
+    send({ type: 'create_schedule', draft: { card, question: question.trim(), cron: cron.trim() } });
+    onClose();
+  });
 
   return (
     <Modal
@@ -136,10 +142,7 @@ function NewSchedule({ onClose }: { onClose(): void }) {
           <Button
             variant="primary"
             disabled={!ready}
-            onClick={() => {
-              send({ type: 'create_schedule', draft: { card, question: question.trim(), cron: cron.trim() } });
-              onClose();
-            }}
+            onClick={create}
           >
             Create schedule
           </Button>

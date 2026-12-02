@@ -10,7 +10,7 @@ import { addStage, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, p
 import { COLUMNS, type ApprovalView, type Card, type CardDraft, type NodeView, type Role, type RunView } from '../types';
 import { ProviderProblem } from './Accounts';
 import { AgentTree, type TreeItem, type TreeLane } from './AgentTree';
-import { SpeechArea } from './Dictation';
+import { SpeechArea, useAfterSpeech } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
 import { Terminal } from './Terminal';
 import { Button, Chip, Field, NodeMark, ToneDot, busyAgents, runTone, toneLabel } from './ui';
@@ -36,12 +36,13 @@ export function Feature({ card }: { card: Card }) {
   const hasRun = run !== undefined;
   useEffect(() => setTab(hasRun ? 'activity' : 'design'), [hasRun]);
 
-  const start = () => {
+  // Pressed while the brief is still being talked into, it starts once the last words are in.
+  const start = useAfterSpeech(() => {
     const problem = teamProblem(draft.team);
     if (problem) return toast('error', problem);
     flush();
     send({ type: 'start_card', id: card.id });
-  };
+  });
   const restart = () =>
     ask({
       title: 'Start again?',
@@ -389,14 +390,16 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
     element.style.overflowY = wanted > 160 ? 'auto' : 'hidden';
   }, [text]);
 
-  if (!run.live) {
-    return <div className="composer composer-off">These agents have stopped. Continue to pick the conversation back up.</div>;
-  }
-  const submit = () => {
+  // Sent while still talking, it goes once the last words are in.
+  const submit = useAfterSpeech(() => {
     if (!text.trim()) return;
     send({ type: 'send_message', id: card, text });
     setText('');
-  };
+  });
+
+  if (!run.live) {
+    return <div className="composer composer-off">These agents have stopped. Continue to pick the conversation back up.</div>;
+  }
   const working = run.status === 'working';
   return (
     <div className="composer">

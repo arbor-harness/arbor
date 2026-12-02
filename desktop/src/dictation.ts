@@ -38,6 +38,32 @@ interface DictationState {
 const fields = new Map<string, (spoken: string) => void>();
 let backend: Backend | null = null;
 
+/** What is waiting for the words being said to be in their field, told whether they got there. */
+const awaiting = new Set<(said: boolean) => void>();
+function settle(said: boolean): void {
+  const waiting = [...awaiting];
+  awaiting.clear();
+  for (const then of waiting) then(said);
+}
+
+/**
+ * Finish what is being said, and call `then` once its words are in the field: `then(true)`, or
+ * `then(false)` if they never get there, because the recording was thrown away or could not be
+ * made out. Returns `false`, without calling `then`, when there is nothing to wait for.
+ */
+export function whenSaid(then: (said: boolean) => void): boolean {
+  const { field, status, send, cancel } = useDictation.getState();
+  if (!field) return false;
+  if (status?.phase !== 'recording' && status?.phase !== 'transcribing') {
+    // The microphone is still starting: nothing has been said yet.
+    cancel();
+    return false;
+  }
+  awaiting.add(then);
+  if (status.phase === 'recording') send({ type: 'finish' });
+  return true;
+}
+
 /** Make a field able to receive dictation. Returns how to take it away again. */
 export function registerField(id: string, insert: (spoken: string) => void): () => void {
   fields.set(id, insert);
@@ -110,6 +136,7 @@ export const useDictation = create<DictationState>()((set, get) => ({
   cancel() {
     if (get().field) get().send({ type: 'cancel' });
     set({ field: null, ...QUIET });
+    settle(false);
   },
 
   closeSetup: () => set({ setupOpen: false, waiting: null }),
@@ -140,10 +167,12 @@ function heard(update: VoiceUpdate): void {
     case 'heard':
       if (state.field) fields.get(state.field)?.(update.text);
       useDictation.setState({ field: null, ...QUIET });
+      settle(state.field !== null);
       break;
     case 'problem':
       useStore.getState().toast('warn', update.text);
       useDictation.setState({ field: null, ...QUIET });
+      settle(false);
       break;
   }
 }

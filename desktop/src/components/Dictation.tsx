@@ -2,8 +2,8 @@
 // speech model the first time, and the settings.
 
 import { Check, Download, Mic, RefreshCw, Square } from 'lucide-react';
-import { type ReactNode, type Ref, type TextareaHTMLAttributes, useEffect, useId, useRef } from 'react';
-import { chosenModel, dictationProblem, insertSpoken, megabytes, registerField, useDictation } from '../dictation';
+import { type ReactNode, type Ref, type TextareaHTMLAttributes, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { chosenModel, dictationProblem, insertSpoken, megabytes, registerField, useDictation, whenSaid } from '../dictation';
 import type { VoiceModel } from '../types';
 import { Modal } from './Dialogs';
 import { Button, Spinner } from './ui';
@@ -120,6 +120,35 @@ export function SpeechArea({ value, onValue, ref, children, className = '', onKe
       </div>
     </div>
   );
+}
+
+/**
+ * `action`, made to wait for words still being said. Used mid-sentence, it finishes the
+ * recording and goes ahead once what was said is in its field, so that sending or creating
+ * takes the words along without the microphone being pressed first. If the words are lost
+ * instead, it does not go ahead: what was said is not sent without its last words.
+ */
+export function useAfterSpeech<A extends unknown[]>(action: (...args: A) => void): (...args: A) => void {
+  // The action as of the latest render, which sees the text with the words in.
+  const latest = useRef(action);
+  latest.current = action;
+  const waiting = useRef(false);
+  const [due, setDue] = useState<{ args: A } | null>(null);
+  useEffect(() => {
+    if (!due) return;
+    setDue(null);
+    latest.current(...due.args);
+  }, [due]);
+  return useCallback((...args: A) => {
+    // Pressed twice while the words are being written out: go ahead once.
+    if (waiting.current) return;
+    const waits = whenSaid((said) => {
+      waiting.current = false;
+      if (said) setDue({ args });
+    });
+    if (waits) waiting.current = true;
+    else latest.current(...args);
+  }, []);
 }
 
 /** The microphone for one field: press to talk, press again when done. */
