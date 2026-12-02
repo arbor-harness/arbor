@@ -1,4 +1,4 @@
-// The architect's progress notes: the current one beside the agent tree, and all of them in a tab.
+// The architect's progress notes: all of them, in a tab.
 
 import { ago, when } from '../format';
 import { useNow } from '../moves';
@@ -20,35 +20,6 @@ export function NoteBody({ note, folder }: { note: ProgressNote; folder: string 
         <Prose text={note.done || 'Nothing yet.'} folder={folder} className="note-text" />
       </div>
     </div>
-  );
-}
-
-/** The current note, always in view beside the agent tree. */
-export function NotesPane({ card, onOpenAll }: { card: Card; onOpenAll: () => void }) {
-  useNow();
-  const earlier = (card.earlier_notes ?? []).length;
-  const note = card.progress;
-  return (
-    <aside className="notes-pane" aria-label="Notes">
-      <header className="notes-head">
-        <span className="notes-title">Notes</span>
-        {note && (
-          <span className="notes-time" title={new Date(note.at_ms).toLocaleString()}>
-            noted {ago(note.at_ms)}
-          </span>
-        )}
-      </header>
-      <div className="notes-scroll">
-        {note ? <NoteBody note={note} folder={card.cwd} /> : <p className="notes-empty">{NO_NOTES}</p>}
-      </div>
-      {earlier > 0 && (
-        <footer className="notes-foot">
-          <button type="button" className="notes-more" onClick={onOpenAll}>
-            {earlier} earlier {earlier === 1 ? 'note' : 'notes'}
-          </button>
-        </footer>
-      )}
-    </aside>
   );
 }
 

@@ -16,7 +16,7 @@ import { AgentTree, type TreeItem, type TreeLane } from './AgentTree';
 import { SpeechArea, useAfterSpeech } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
 import { ModelSwitch, modelOf } from './ModelSwitch';
-import { NotesPane, NotesTab } from './Notes';
+import { NotesTab } from './Notes';
 import { SessionToldDialog } from './SystemPrompt';
 import { Terminal } from './Terminal';
 import { Button, Chip, Field, NodeMark, Spinner, ToneDot, busyAgents, runTone, toneLabel } from './ui';
@@ -215,7 +215,6 @@ export function Feature({ card }: { card: Card }) {
         <Activity
           card={card}
           run={run}
-          onOpenNotes={() => setTab('notes')}
           onSwitch={(change) => {
             // What was being changed in the brief and team is saved first, then joined by
             // this, so that neither undoes the other.
@@ -299,7 +298,7 @@ function useDraft(card: Card) {
 // ---------------------------------------------------------------------------------------------
 // Agents at work
 
-function Activity({ card, run, onSwitch, onOpenNotes }: { card: Card; run: RunView; onSwitch(change: (team: TeamDesign) => TeamDesign): void; onOpenNotes(): void }) {
+function Activity({ card, run, onSwitch }: { card: Card; run: RunView; onSwitch(change: (team: TeamDesign) => TeamDesign): void }) {
   const selected = useStore((s) => s.selectedNode[card.id] ?? 0);
   const selectNode = useStore((s) => s.selectNode);
   const entries = useStore((s) => s.transcripts[card.id]?.[selected]);
@@ -340,19 +339,16 @@ function Activity({ card, run, onSwitch, onOpenNotes }: { card: Card; run: RunVi
 
   return (
     <div className="feature-body">
-      <div className="tree-row">
-        <section className="tree-pane" aria-label="Agents">
-          <AgentTree
-            items={items}
-            root="0"
-            lanes={lanes}
-            selected={String(node.id)}
-            // A stage is not an agent: only agents have a terminal to show.
-            onSelect={(id) => /^\d+$/.test(id) && selectNode(card.id, Number(id))}
-          />
-        </section>
-        <NotesPane card={card} onOpenAll={onOpenNotes} />
-      </div>
+      <section className="tree-pane" aria-label="Agents">
+        <AgentTree
+          items={items}
+          root="0"
+          lanes={lanes}
+          selected={String(node.id)}
+          // A stage is not an agent: only agents have a terminal to show.
+          onSelect={(id) => /^\d+$/.test(id) && selectNode(card.id, Number(id))}
+        />
+      </section>
 
       <section className="terminal-pane" aria-label={`Terminal of ${node.title}`}>
         <header className="terminal-head">
