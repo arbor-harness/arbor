@@ -1,11 +1,13 @@
 // Tool servers (MCP): tools from outside Arbor that every agent is given, whichever provider
 // runs it. Each is set up here once: what it is called, how it is reached, and what it has to
-// present there. Arbor keeps what is typed as a key and never shows it again.
+// present there. Arbor keeps what is typed as a key and never shows it again. A server with no
+// key to give is signed in to in the browser instead, from here.
 
-import { Pencil, Plug, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { LogIn, Pencil, Plug, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { openExternal } from '../api';
 import { useStore } from '../store';
-import type { ProviderInfo, Secret, Server, ServerCheck, ServerDraft } from '../types';
+import type { ProviderInfo, Secret, Server, ServerCheck, ServerDraft, SignInDraft } from '../types';
 import { Modal } from './Dialogs';
 import { Button, Field, Spinner } from './ui';
 
@@ -25,7 +27,7 @@ function ServersList() {
 
   // Whatever has not been tried since Arbor started is tried now, so that what shows is true.
   useEffect(() => {
-    const untried = useStore.getState().servers.some((server) => !server.problem && !server.checking && server.checks.length === 0);
+    const untried = useStore.getState().servers.some((server) => !server.problem && !server.checking && server.checks.length === 0 && !(server.kind === 'url' && server.sign_in && !server.signed_in));
     if (untried) send({ type: 'check_servers', id: null });
   }, [send]);
 
@@ -65,8 +67,8 @@ function ServersList() {
             <div className="servers-empty">
               <Plug size={22} />
               <p>
-                No servers yet. One is either a web address, such as Linear’s <span className="mono">https://mcp.linear.app/mcp</span> with an API key from its settings, or a
-                command that runs on this computer.
+                No servers yet. One is either a web address, such as Linear’s <span className="mono">https://mcp.linear.app/mcp</span>, with an API key from its settings or a
+                sign-in in your browser, or a command that runs on this computer.
               </p>
             </div>
           )}
@@ -76,8 +78,8 @@ function ServersList() {
         </div>
         <p className="modal-text prompt-note">
           Agents are given a server, or a change to one, the next time they are started or continued. The keys and values you enter are kept on this computer, in a file only you
-          can read, and are handed to a provider’s app only when it starts an agent. Arbor does not show them again. A server that can only be signed in to in a browser cannot be
-          set up here yet.
+          can read, and are handed to a provider’s app only when it starts an agent. Arbor does not show them again. A server you sign in to in your browser is signed in to once,
+          for every provider’s agents: Arbor keeps the sign-in, renews it, and hands it to no app.
         </p>
       </Modal>
       {editing && <ServerForm server={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
@@ -109,10 +111,29 @@ function siteOf(url: string): string {
   }
 }
 
+/** The sign-in pages already opened, so that looking at the servers again does not open one twice. */
+const pagesOpened = new Set<string>();
+
 function ServerRow({ server, onEdit }: { server: Server; onEdit(): void }) {
   const send = useStore((s) => s.send);
   const ask = useStore((s) => s.ask);
   const where = server.kind === 'url' ? siteOf(server.url) : server.command;
+  const signsIn = server.kind === 'url' && !!server.sign_in;
+  // The page to sign in on is opened in the person's browser as soon as it is known.
+  const page = server.sign_in_url;
+  useEffect(() => {
+    if (!page || pagesOpened.has(page)) return;
+    pagesOpened.add(page);
+    openExternal(page);
+  }, [page]);
+  const signOut = () =>
+    ask({
+      title: `Sign out of ${server.name}?`,
+      body: 'Arbor forgets the sign-in, and agents go without its tools until somebody signs in again.',
+      action: 'Sign out',
+      danger: true,
+      run: () => send({ type: 'sign_out_server', id: server.id }),
+    });
   const remove = () =>
     ask({
       title: `Remove ${server.name}?`,
@@ -137,7 +158,7 @@ function ServerRow({ server, onEdit }: { server: Server; onEdit(): void }) {
         <span className="server-where mono" title={where}>
           {where}
         </span>
-        <button type="button" className="icon-btn" aria-label={`Try ${server.name} again`} title="Try it again" disabled={server.checking || !!server.problem} onClick={() => send({ type: 'check_servers', id: server.id })}>
+        <button type="button" className="icon-btn" aria-label={`Try ${server.name} again`} title="Try it again" disabled={server.checking || !!server.problem || (signsIn && !server.signed_in)} onClick={() => send({ type: 'check_servers', id: server.id })}>
           <RefreshCw size={14} />
         </button>
         <button type="button" className="icon-btn" aria-label={`Change ${server.name}`} title="Change it" onClick={onEdit}>
@@ -147,7 +168,33 @@ function ServerRow({ server, onEdit }: { server: Server; onEdit(): void }) {
           <Trash2 size={14} />
         </button>
       </header>
-      {server.problem ? (
+      {signsIn && server.signing_in ? (
+        <p className="account-line">
+          <Spinner size={12} />
+          <span>
+            {page ? 'Waiting for you to sign in, in your browser. ' : 'Finding where to sign in… '}
+            {page && (
+              <button type="button" className="link" onClick={() => openExternal(page)}>
+                Open the page again
+              </button>
+            )}{' '}
+            <button type="button" className="link" onClick={() => send({ type: 'cancel_server_sign_in', id: server.id })}>
+              Cancel
+            </button>
+          </span>
+        </p>
+      ) : signsIn && !server.signed_in ? (
+        <>
+          <p className={`account-line ${server.sign_in_problem ? 'account-problem' : ''}`}>
+            <span>{server.sign_in_problem ?? 'Nobody is signed in to it, so agents go without it.'}</span>
+          </p>
+          <p className="account-line">
+            <Button small variant="primary" icon={<LogIn size={13} />} onClick={() => send({ type: 'sign_in_server', id: server.id })}>
+              Sign in
+            </Button>
+          </p>
+        </>
+      ) : server.problem ? (
         <p className="account-line account-problem">
           <span>
             Agents go without it. {server.problem}{' '}
@@ -170,6 +217,15 @@ function ServerRow({ server, onEdit }: { server: Server; onEdit(): void }) {
       )}
       <p className="account-line server-note">
         {!server.enabled ? 'Switched off: no agent is given it.' : server.trusted ? 'Agents use its tools without asking.' : 'Agents ask before using a tool that changes something.'}
+        {signsIn && server.signed_in && (
+          <>
+            {' '}
+            Signed in.{' '}
+            <button type="button" className="link" onClick={signOut}>
+              Sign out
+            </button>
+          </>
+        )}
       </p>
     </section>
   );
@@ -284,6 +340,16 @@ function ServerForm({ server, onClose }: { server: Server | null; onClose(): voi
   const [command, setCommand] = useState(server?.kind === 'command' ? server.command : '');
   const [env, setEnv] = useState<Row[]>(server?.kind === 'command' ? server.env.map(saved) : []);
   const [trusted, setTrusted] = useState(server?.trusted ?? false);
+  // A server with no key to give is signed in to in the browser. A few services want Arbor
+  // registered with them by hand first, and then what they gave is entered too.
+  const signIn = server?.kind === 'url' ? server.sign_in : undefined;
+  const [byKey, setByKey] = useState(!signIn);
+  const [clientId, setClientId] = useState(signIn?.client_id ?? '');
+  const [clientSecret, setClientSecret] = useState('');
+  const [port, setPort] = useState(signIn?.port ? String(signIn.port) : '');
+  const [scopes, setScopes] = useState(signIn?.scopes ?? '');
+  const [appOpen, setAppOpen] = useState(!!(signIn?.client_id || signIn?.port || signIn?.scopes));
+  const secretSaved = !!signIn?.secret && !lost;
 
   // The form stays open on what was typed until Arbor says whether it was saved.
   const [saving, setSaving] = useState<number | null>(null);
@@ -310,13 +376,24 @@ function ServerForm({ server, onClose }: { server: Server | null; onClose(): voi
   // A key is being sent: one typed now, or the saved one kept.
   const keyKept = keyName !== undefined && keepKey && key === '';
   const keyTwice = (key.trim() !== '' || keyKept) && begun(headers).some((row) => row.name.trim().toLowerCase() === 'authorization');
+  const portNumber = port.trim() === '' ? null : Number(port.trim());
+  const signInProblem = (): string | null => {
+    if (address !== '' && !/^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/?#]|$))/i.test(address)) return 'Signing in is only done with a server at an https:// address, or one on this computer.';
+    if (begun(headers).some((row) => row.name.trim().toLowerCase() === 'authorization')) return 'A server you sign in to is not given a key as well: remove the Authorization header.';
+    if (/\s/.test(clientId.trim())) return 'The client ID may not have spaces in it.';
+    if (clientId.trim() === '' && clientSecret.trim() !== '') return 'A client secret goes with a client ID: enter that too.';
+    if (portNumber !== null && (!/^\d+$/.test(port.trim()) || portNumber < 1024 || portNumber > 65535)) return 'The port the browser comes back to has to be between 1024 and 65535.';
+    return null;
+  };
   const problem =
     (name.trim() === '' ? null : nameProblem(name.trim(), taken)) ??
     (kind === 'url'
       ? ((address !== '' && !/^https?:\/\/[^\s/?#]+[^\s]*$/i.test(address) ? 'A server’s address starts with https:// (or http:// for one on this computer) and has no spaces in it.' : null) ??
-        (keyKept && lost ? 'Enter the key again: the one that was saved is no longer on this computer. Or remove it, if the server needs none.' : null) ??
-        (keyTwice ? 'The header Authorization is given twice: once as the key, and once under Other headers.' : null) ??
-        (key.includes('${') ? rewritten('the key') : null) ??
+        (byKey
+          ? ((keyKept && lost ? 'Enter the key again: the one that was saved is no longer on this computer. Or remove it, if the server needs none.' : null) ??
+            (keyTwice ? 'The header Authorization is given twice: once as the key, and once under Other headers.' : null) ??
+            (key.includes('${') ? rewritten('the key') : null))
+          : signInProblem()) ??
         rowsProblem(headers, 'header'))
       : ((quoteLeftOpen(command) ? 'The command has a quote that is never closed.' : null) ?? rowsProblem(env, 'variable')));
 
@@ -325,10 +402,17 @@ function ServerForm({ server, onClose }: { server: Server | null; onClose(): voi
     const typed = key.trim();
     // "Bearer" is how nearly every server wants a key presented; one typed with its own word in front is sent as typed.
     const presented = /^[A-Za-z][\w-]* \S/.test(typed) ? typed : `Bearer ${typed}`;
-    const authorization: Secret[] = typed ? [{ name: keyName ?? 'Authorization', value: presented }] : keyKept ? [{ name: keyName, value: null }] : [];
+    const authorization: Secret[] = !byKey ? [] : typed ? [{ name: keyName ?? 'Authorization', value: presented }] : keyKept ? [{ name: keyName, value: null }] : [];
     const basics = { name: name.trim(), enabled: server?.enabled ?? true, trusted };
+    const said = (text: string) => (text.trim() === '' ? null : text.trim());
+    // The secret left empty keeps the one that is saved, while it still goes with the same client ID.
+    const sign_in: SignInDraft | null = byKey
+      ? null
+      : { client_id: said(clientId), client_secret: said(clientSecret), keep_secret: said(clientSecret) === null && secretSaved && said(clientId) !== null, port: portNumber, scopes: said(scopes) };
     const draft: ServerDraft =
-      kind === 'url' ? { ...basics, kind, url: address, headers: [...authorization, ...begun(headers).map(toSecret)] } : { ...basics, kind, command: command.trim(), env: begun(env).map(toSecret) };
+      kind === 'url'
+        ? { ...basics, kind, url: address, headers: [...authorization, ...begun(headers).map(toSecret)], sign_in }
+        : { ...basics, kind, command: command.trim(), env: begun(env).map(toSecret) };
     // A number of this form's own, for the answer to come back under.
     const request = 1 + Math.floor(Math.random() * 2 ** 31);
     setRefused(null);
@@ -355,7 +439,7 @@ function ServerForm({ server, onClose }: { server: Server | null; onClose(): voi
         <div className="choices">
           <button type="button" className={`choice ${kind === 'url' ? 'is-selected' : ''}`} aria-pressed={kind === 'url'} onClick={() => setKind('url')}>
             <span className="choice-title">At a web address</span>
-            <span className="choice-body">A service’s own server, such as Linear’s. Usually it wants an API key.</span>
+            <span className="choice-body">A service’s own server, such as Linear’s. It wants an API key, or for you to sign in.</span>
           </button>
           <button type="button" className={`choice ${kind === 'command' ? 'is-selected' : ''}`} aria-pressed={kind === 'command'} onClick={() => setKind('command')}>
             <span className="choice-title">A command on this computer</span>
@@ -378,7 +462,62 @@ function ServerForm({ server, onClose }: { server: Server | null; onClose(): voi
               onBlur={() => name.trim() === '' && setName(nameFrom(address))}
             />
           </Field>
-          <Field
+          <div className="field">
+            <span className="field-label">How it knows it is you</span>
+            <div className="choices">
+              <button type="button" className={`choice ${byKey ? 'is-selected' : ''}`} aria-pressed={byKey} onClick={() => setByKey(true)}>
+                <span className="choice-title">An API key, or nothing</span>
+                <span className="choice-body">A key or token from the service’s settings, pasted here. Or a server that asks for none.</span>
+              </button>
+              <button type="button" className={`choice ${!byKey ? 'is-selected' : ''}`} aria-pressed={!byKey} onClick={() => setByKey(false)}>
+                <span className="choice-title">Sign in in your browser</span>
+                <span className="choice-body">For a server with no key to give, such as Notion’s or Slack’s. You sign in once, for every provider’s agents.</span>
+              </button>
+            </div>
+          </div>
+          {!byKey && (
+            <div className="field">
+              <span className="field-hint">
+                When you save, your browser opens the service’s sign-in page, and Arbor waits for you there. Most services need nothing more.{' '}
+                {!appOpen && (
+                  <button type="button" className="link" onClick={() => setAppOpen(true)}>
+                    The service gave me a client ID
+                  </button>
+                )}
+              </span>
+            </div>
+          )}
+          {!byKey && appOpen && (
+            <>
+              <Field
+                label="Client ID"
+                hint="Only for a service that wants each app registered with it by hand, as Slack does: you create an app in the service’s settings, and it gives you this."
+              >
+                <input className="mono" spellCheck={false} autoComplete="off" value={clientId} placeholder="Leave empty unless the service gave you one" onChange={(event) => setClientId(event.target.value)} />
+              </Field>
+              <Field label="Client secret" hint="If the service gave one with the client ID. It is kept like a key.">
+                <input
+                  className="mono"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={clientSecret}
+                  placeholder={secretSaved ? 'Saved. Type a new one to replace it.' : 'Paste it here'}
+                  onChange={(event) => setClientSecret(event.target.value)}
+                />
+              </Field>
+              <Field
+                label="Port the browser comes back to"
+                hint={`For a service that has to be told the whole return address ahead of time. Give the service http://localhost:${/^\d+$/.test(port.trim()) ? port.trim() : 'PORT'}/callback as the redirect address of your app. Left empty, any free port is used.`}
+              >
+                <input className="mono" inputMode="numeric" spellCheck={false} value={port} placeholder="3118" onChange={(event) => setPort(event.target.value)} />
+              </Field>
+              <Field label="What to ask to be allowed" hint="Scopes, with spaces between them, for a service whose app is allowed fewer than the server suggests. Left empty, what the server suggests is asked for.">
+                <input className="mono" spellCheck={false} value={scopes} placeholder="search:read.public chat:write" onChange={(event) => setScopes(event.target.value)} />
+              </Field>
+            </>
+          )}
+          {byKey && <Field
             label="API key or token"
             hint={
               keyName && !keepKey && key === ''
@@ -400,7 +539,7 @@ function ServerForm({ server, onClose }: { server: Server | null; onClose(): voi
                 <Button onClick={() => setKeepKey(!keepKey)}>{keepKey ? 'Remove it' : 'Keep it'}</Button>
               )}
             </div>
-          </Field>
+          </Field>}
           <div className="field">
             <span className="field-label">Other headers</span>
             <Rows rows={headers} onRows={setHeaders} what="header" namePlaceholder="X-Api-Key" />

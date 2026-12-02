@@ -17,6 +17,8 @@
 //! - [`schedule`]: questions put to a session on a timer.
 //! - [`servers`]: tool servers the person set up for every agent to use, whichever CLI runs it.
 //! - `signin`: running a CLI's own sign-in for the person.
+//! - `oauth`: signing in to a tool server in the person's browser.
+//! - `relay`: how agents reach a tool server the person signed in to.
 //! - [`suggest`]: having the architect propose its own team for a feature.
 //! - [`shipped`]: the commits and pull requests a feature's agents shipped, as links.
 //! - [`history`]: what every session's agents did, kept on disk as it happens.
@@ -37,9 +39,11 @@ pub mod gemini;
 pub mod history;
 pub mod hub;
 pub mod lean;
+mod oauth;
 pub mod plan;
 mod process;
 pub mod raise;
+mod relay;
 pub mod run;
 pub mod schedule;
 pub mod servers;

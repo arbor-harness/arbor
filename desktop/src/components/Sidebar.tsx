@@ -189,12 +189,13 @@ function ServersRow() {
   const on = servers.filter((server) => server.enabled);
   // One that agents go without until it is given its key again is worth a look.
   const broken = on.some((server) => server.problem);
-  const detail = servers.length === 0 ? 'none' : broken ? 'needs a key' : on.length === servers.length ? `${on.length} on` : `${on.length} of ${servers.length} on`;
+  const signedOut = on.some((server) => server.kind === 'url' && server.sign_in && !server.signed_in);
+  const detail = servers.length === 0 ? 'none' : broken ? 'needs a key' : signedOut ? 'needs signing in' : on.length === servers.length ? `${on.length} on` : `${on.length} of ${servers.length} on`;
   return (
     <button type="button" className="provider" title="Tools from outside Arbor that every agent can use, whichever provider runs it" onClick={() => open(true)}>
       <Plug size={12} />
       <span>MCP servers</span>
-      <span className={`provider-auth ${broken ? 'tone-red' : ''}`}>{detail}</span>
+      <span className={`provider-auth ${broken || signedOut ? 'tone-red' : ''}`}>{detail}</span>
     </button>
   );
 }

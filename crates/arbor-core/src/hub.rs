@@ -32,7 +32,9 @@ use crate::event::{
 };
 use crate::run::{Run, RunStatus};
 use crate::schedule::{self, Schedule, ScheduleDraft, ScheduleRun};
-use crate::servers::{self, Reach, Secrets, Server, ServerDraft};
+use crate::servers::{self, Kept, Reach, Secrets, Server, ServerDraft};
+use crate::oauth::{self, Grant};
+use crate::relay::{Relay, Told, Upstream};
 use crate::signin;
 use crate::suggest::{self, Suggestion};
 use crate::tools::{self, Callers, ToolCall, ToolReply, ToolSpec};
@@ -215,6 +217,19 @@ pub enum Command {
         #[serde(default)]
         id: Option<u64>,
     },
+    /// Sign in to a tool server that is signed in to in a browser. The page to send the
+    /// person's browser to arrives with the server, in a [`Change::Servers`].
+    SignInServer {
+        id: u64,
+    },
+    /// Call a sign-in to a tool server off.
+    CancelServerSignIn {
+        id: u64,
+    },
+    /// Forget the sign-in to a tool server. Agents go without it until somebody signs in again.
+    SignOutServer {
+        id: u64,
+    },
 }
 
 /// One change to what an interface shows. `seq` orders updates and lets an interface that
@@ -320,13 +335,22 @@ pub struct ServerView {
     #[serde(flatten)]
     pub server: Server,
     /// Why agents are not given it as it stands, if they are not: something it needs is no
-    /// longer on this machine.
+    /// longer on this machine. One that only wants signing in to says so with `signed_in`.
     pub problem: Option<String>,
     /// The CLIs are being asked to try it.
     pub checking: bool,
     /// What each CLI made of it when last tried, in the order the CLIs are listed. Empty until
     /// it has been tried.
     pub checks: Vec<ServerCheck>,
+    /// For a server that is signed in to in a browser: whether somebody is signed in.
+    pub signed_in: bool,
+    /// A sign-in to it is under way.
+    pub signing_in: bool,
+    /// The page to sign in on, once the sign-in under way has found it. The person's browser
+    /// has to be sent there.
+    pub sign_in_url: Option<String>,
+    /// Why the last sign-in did not work, or why the one there was is no longer good.
+    pub sign_in_problem: Option<String>,
 }
 
 /// What one CLI made of a tool server when asked to try it.
@@ -581,6 +605,23 @@ impl Hub {
                 }
             }
         }
+        // Signing in to tool servers, and the way agents reach the ones signed in to.
+        let http = oauth::client().ok();
+        let (relay, relay_task) = match (&http, random_token()) {
+            (Some(http), Some(token)) => {
+                let messages = messages.downgrade();
+                let tell = move |told| {
+                    if let Some(messages) = messages.upgrade() {
+                        let _ = messages.send(Message::Relay(told));
+                    }
+                };
+                match Relay::serve(http.clone(), token, tell) {
+                    Ok((relay, task)) => (Some(relay), Some(task)),
+                    Err(_) => (None, None),
+                }
+            }
+            _ => (None, None),
+        };
         let mut state = State {
             config,
             board,
@@ -614,7 +655,16 @@ impl Hub {
             servers_dirty: false,
             tried: HashMap::new(),
             next_try: 0,
+            http,
+            relay,
+            relay_task,
+            server_sign_ins: HashMap::new(),
+            server_sign_in_problems: HashMap::new(),
         };
+        let ids: Vec<u64> = state.board.servers.iter().map(|s| s.id).collect();
+        for id in ids {
+            state.sync_relay(id);
+        }
         // Runs that came due while the app was closed are not made up for: the timing starts
         // again from now.
         let ids: Vec<u64> = state.board.schedules.iter().map(|s| s.id).collect();
@@ -821,8 +871,34 @@ enum Message {
         attempt: u64,
         progress: signin::Progress,
     },
+    /// A sign-in to a tool server has something to report, as the `attempt`-th sign-in.
+    ServerSignIn {
+        server: u64,
+        attempt: u64,
+        progress: ServerSignInProgress,
+    },
+    /// The relay renewed a token, or found a sign-in no longer good.
+    Relay(Told),
     Snapshot(oneshot::Sender<Snapshot>),
     Shutdown(oneshot::Sender<()>),
+}
+
+/// What a sign-in to a tool server has to report.
+#[derive(Debug)]
+enum ServerSignInProgress {
+    /// The page to sign in on.
+    Page(String),
+    /// It is over: what signing in gave, or why not.
+    Finished(Result<Grant, String>),
+}
+
+/// A sign-in to a tool server under way.
+struct ServerSignIn {
+    /// Tells what this sign-in reports from what an earlier one did.
+    attempt: u64,
+    /// Stopping it calls the sign-in off.
+    task: JoinHandle<()>,
+    url: Option<String>,
 }
 
 struct Tracked {
@@ -934,6 +1010,16 @@ struct State {
     /// What the CLIs made of each tool server when it was last tried, by the server's id.
     tried: HashMap<u64, Tried>,
     next_try: u64,
+    /// For signing in to tool servers and passing agents' calls on to them. `None` if it
+    /// could not be made.
+    http: Option<reqwest::Client>,
+    /// How agents reach the tool servers the person signed in to, if it could be started.
+    relay: Option<Arc<Relay>>,
+    relay_task: Option<JoinHandle<()>>,
+    /// Sign-ins to tool servers under way, by the server's id.
+    server_sign_ins: HashMap<u64, ServerSignIn>,
+    /// Why the last sign-in to a tool server did not work, by the server's id.
+    server_sign_in_problems: HashMap<u64, String>,
 }
 
 /// One try of a tool server by the CLIs.
@@ -949,6 +1035,12 @@ impl Drop for State {
     fn drop(&mut self) {
         if let Some(server) = &self.tool_server {
             server.abort();
+        }
+        if let Some(relay) = &self.relay_task {
+            relay.abort();
+        }
+        for sign_in in self.server_sign_ins.values() {
+            sign_in.task.abort();
         }
     }
 }
@@ -998,6 +1090,10 @@ impl State {
                     Some(Message::ServersTried { attempt, provider, reports }) => {
                         self.servers_tried(attempt, &provider, reports);
                     }
+                    Some(Message::ServerSignIn { server, attempt, progress }) => {
+                        self.server_sign_in_progress(server, attempt, progress);
+                    }
+                    Some(Message::Relay(told)) => self.relay_told(told),
                     Some(Message::Snapshot(reply)) => {
                         self.flush();
                         let _ = reply.send(self.snapshot());
@@ -1227,7 +1323,20 @@ impl State {
                     self.servers_dirty = true;
                 }
             }
+            Command::SignInServer { id } => self.sign_in_server(id),
+            Command::CancelServerSignIn { id } => {
+                if let Some(sign_in) = self.server_sign_ins.remove(&id) {
+                    sign_in.task.abort();
+                    self.servers_dirty = true;
+                }
+            }
+            Command::SignOutServer { id } => {
+                self.forget_sign_in(id);
+                self.server_sign_in_problems.remove(&id);
+            }
             Command::DeleteServer { id } => {
+                self.forget_sign_in(id);
+                self.server_sign_in_problems.remove(&id);
                 if self.board.remove_server(id) {
                     self.secrets_dirty |= self.secrets.keep_only(&self.board.servers);
                     self.tried.remove(&id);
@@ -2022,7 +2131,7 @@ impl State {
         }
         let (mut given, mut without) = (Vec::new(), Vec::new());
         for server in wanted {
-            match server.tool(self.secrets.of(server.id)) {
+            match self.tool_of(server) {
                 Ok(tool) => given.push(tool),
                 Err(why) => without.push(format!(
                     "These agents go without the \"{}\" tools. {why}",
@@ -2053,7 +2162,8 @@ impl State {
             return Err(problem);
         }
         let id = id.unwrap_or_else(|| self.board.new_server_id());
-        let (server, values) = draft.settle(id, kept.as_ref());
+        let was = self.board.server(id).cloned();
+        let (server, values) = draft.settle(id, was.as_ref(), kept.as_ref());
         match self.board.server_mut(id) {
             Some(saved) => *saved = server,
             None => self.board.servers.push(server),
@@ -2061,9 +2171,202 @@ impl State {
         self.secrets_dirty |= self.secrets.set(id, values);
         self.board_dirty = true;
         self.servers_dirty = true;
-        // Whether it works is the first thing anyone wants to know of it.
-        self.try_servers(&[id]);
+        // A sign-in under way was to the server as it was.
+        if let Some(sign_in) = self.server_sign_ins.remove(&id) {
+            sign_in.task.abort();
+        }
+        self.server_sign_in_problems.remove(&id);
+        self.sync_relay(id);
+        let signs_in = self
+            .board
+            .server(id)
+            .and_then(|server| server.signed_in_to(self.secrets.of(id)));
+        match signs_in {
+            // Nothing can be tried of a server nobody is signed in to: that comes first.
+            Some(to) if to.kept.grant.is_none() => {
+                self.tried.remove(&id);
+                self.sign_in_server(id);
+            }
+            // Whether it works is the first thing anyone wants to know of it.
+            _ => self.try_servers(&[id]),
+        }
         Ok(())
+    }
+
+    /// The server as an agent's CLI is given it, or why agents go without it.
+    fn tool_of(&self, server: &Server) -> Result<ToolServer, String> {
+        let door = self.relay.as_ref().map(|relay| relay.door(server.id));
+        server.tool(self.secrets.of(server.id), door)
+    }
+
+    /// Have the relay pass calls on to the server numbered `id` as it now stands, if
+    /// somebody is signed in to it, and not otherwise.
+    fn sync_relay(&mut self, id: u64) {
+        let Some(relay) = &self.relay else {
+            return;
+        };
+        let upstream = self.board.server(id).and_then(|server| {
+            let to = server.signed_in_to(self.secrets.of(id))?;
+            Some(Upstream {
+                name: server.name.clone(),
+                url: to.url,
+                headers: to.headers,
+                grant: to.kept.grant?,
+            })
+        });
+        match upstream {
+            Some(upstream) => relay.set(id, upstream),
+            None => relay.forget(id),
+        }
+    }
+
+    /// Sign in to the tool server numbered `id` in the person's browser. How it goes arrives
+    /// as messages.
+    fn sign_in_server(&mut self, id: u64) {
+        if self.server_sign_ins.contains_key(&id) {
+            return;
+        }
+        let Some(server) = self.board.server(id) else {
+            return;
+        };
+        let name = server.name.clone();
+        let Some(to) = server.signed_in_to(self.secrets.of(id)) else {
+            let why = match self.tool_of(server) {
+                Err(why) => why,
+                Ok(_) => "It is not set up to be signed in to.".to_owned(),
+            };
+            return self.notify(
+                NoticeLevel::Warn,
+                &format!("\"{name}\" cannot be signed in to as it stands. {why}"),
+            );
+        };
+        let Some(http) = self.http.clone() else {
+            return self.notify(
+                NoticeLevel::Error,
+                "Arbor could not set up what it signs in to tool servers with. Starting it \
+                 again may put that right.",
+            );
+        };
+        self.next_sign_in += 1;
+        let attempt = self.next_sign_in;
+        let messages = self.messages.clone();
+        let ask = to.ask();
+        let task = tokio::spawn(async move {
+            let report = |progress| {
+                if let Some(messages) = messages.upgrade() {
+                    let _ = messages.send(Message::ServerSignIn {
+                        server: id,
+                        attempt,
+                        progress,
+                    });
+                }
+            };
+            let outcome = oauth::sign_in(&http, ask, |url| {
+                report(ServerSignInProgress::Page(url));
+            })
+            .await;
+            report(ServerSignInProgress::Finished(outcome));
+        });
+        self.server_sign_ins.insert(
+            id,
+            ServerSignIn {
+                attempt,
+                task,
+                url: None,
+            },
+        );
+        self.server_sign_in_problems.remove(&id);
+        self.servers_dirty = true;
+    }
+
+    fn server_sign_in_progress(&mut self, id: u64, attempt: u64, progress: ServerSignInProgress) {
+        let Some(sign_in) = self
+            .server_sign_ins
+            .get_mut(&id)
+            .filter(|sign_in| sign_in.attempt == attempt)
+        else {
+            // Left over from a sign-in that was called off.
+            return;
+        };
+        self.servers_dirty = true;
+        match progress {
+            ServerSignInProgress::Page(url) => sign_in.url = Some(url),
+            ServerSignInProgress::Finished(outcome) => {
+                self.server_sign_ins.remove(&id);
+                match outcome {
+                    Ok(grant) => {
+                        self.secrets_dirty |= self.secrets.set_grant(id, Some(grant));
+                        self.sync_relay(id);
+                        self.try_servers(&[id]);
+                    }
+                    Err(why) => {
+                        let name = self
+                            .board
+                            .server(id)
+                            .map(|server| server.name.clone())
+                            .unwrap_or_default();
+                        self.notify(
+                            NoticeLevel::Error,
+                            &format!("Signing in to \"{name}\" did not work. {why}"),
+                        );
+                        self.server_sign_in_problems.insert(id, why);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Call off a sign-in to the server numbered `id` and forget the one there is. Agents go
+    /// without the server until somebody signs in again.
+    fn forget_sign_in(&mut self, id: u64) {
+        if let Some(sign_in) = self.server_sign_ins.remove(&id) {
+            sign_in.task.abort();
+            self.servers_dirty = true;
+        }
+        let signed_in = Kept::of(self.secrets.of(id)).grant.is_some();
+        if signed_in {
+            self.secrets_dirty |= self.secrets.set_grant(id, None);
+            self.tried.remove(&id);
+            self.servers_dirty = true;
+        }
+        if let Some(relay) = &self.relay {
+            relay.forget(id);
+        }
+    }
+
+    /// The relay renewed a token, which is kept in place of the one before, or found that a
+    /// sign-in is no longer good.
+    fn relay_told(&mut self, told: Told) {
+        match told {
+            Told::Renewed { server, grant } => {
+                // Unless the person has signed out, or in again, in the meantime.
+                let kept = Kept::of(self.secrets.of(server)).grant;
+                if kept.is_some_and(|kept| kept.refresh_token != grant.refresh_token || kept.access_token != grant.access_token)
+                    && self.relay.as_ref().and_then(|relay| relay.grant(server)).as_ref() == Some(&grant)
+                {
+                    self.secrets_dirty |= self.secrets.set_grant(server, Some(grant));
+                }
+            }
+            Told::Lapsed { server, why } => {
+                let Some(name) = self.board.server(server).map(|server| server.name.clone())
+                else {
+                    return;
+                };
+                if Kept::of(self.secrets.of(server)).grant.is_none() {
+                    return;
+                }
+                self.forget_sign_in(server);
+                self.notify(
+                    NoticeLevel::Warn,
+                    &format!(
+                        "The sign-in to \"{name}\" is no longer good, so agents go without its \
+                         tools: {why} Sign in to it again under MCP servers."
+                    ),
+                );
+                self.server_sign_in_problems
+                    .insert(server, format!("The sign-in is no longer good: {why}"));
+            }
+        }
     }
 
     /// Have each CLI that is given tool servers try the ones numbered `which`, in one go.
@@ -2077,7 +2380,7 @@ impl State {
             .servers
             .iter()
             .filter(|server| which.contains(&server.id))
-            .filter_map(|server| Some((server.id, server.tool(self.secrets.of(server.id)).ok()?)))
+            .filter_map(|server| Some((server.id, self.tool_of(server).ok()?)))
             .unzip();
         self.servers_dirty = true;
         if ids.is_empty() {
@@ -2172,11 +2475,21 @@ impl State {
             .iter()
             .map(|server| {
                 let tried = self.tried.get(&server.id);
+                let sign_in = self.server_sign_ins.get(&server.id);
                 ServerView {
                     server: server.clone(),
-                    problem: server.tool(self.secrets.of(server.id)).err(),
+                    // That nobody is signed in is said by `signed_in`, and is not something
+                    // lost from this machine.
+                    problem: self
+                        .tool_of(server)
+                        .err()
+                        .filter(|why| why != servers::NOT_SIGNED_IN),
                     checking: tried.is_some_and(|tried| !tried.waiting.is_empty()),
                     checks: tried.map(|tried| tried.checks.clone()).unwrap_or_default(),
+                    signed_in: Kept::of(self.secrets.of(server.id)).grant.is_some(),
+                    signing_in: sign_in.is_some(),
+                    sign_in_url: sign_in.and_then(|sign_in| sign_in.url.clone()),
+                    sign_in_problem: self.server_sign_in_problems.get(&server.id).cloned(),
                 }
             })
             .collect()
@@ -5322,6 +5635,7 @@ mod tests {
             enabled: true,
             trusted: false,
             reach: ReachDraft::Url {
+                sign_in: None,
                 url: url.into(),
                 headers: key
                     .map(|key| secret("Authorization", Some(&format!("Bearer {key}"))))
@@ -5600,6 +5914,197 @@ mod tests {
         );
     }
 
+    /// A server at `url` that is signed in to in a browser.
+    fn signed_in_to(name: &str, url: &str) -> ServerDraft {
+        let mut draft = at(name, url, None);
+        draft.reach = ReachDraft::Url {
+            url: url.into(),
+            headers: vec![secret("X-Extra", Some("more"))],
+            sign_in: Some(crate::servers::SignInDraft::default()),
+        };
+        draft
+    }
+
+    /// Call a tool server as an agent's CLI would, where its agent was told to. Returns the
+    /// status and what came back.
+    async fn reach_through(server: &ToolServer, method: &str) -> (u16, String) {
+        let Transport::Http { url, headers } = &server.transport else {
+            panic!("not reached over HTTP: {server:?}");
+        };
+        let mut request = reqwest::Client::new()
+            .post(url)
+            .header("content-type", "application/json")
+            .body(json!({ "jsonrpc": "2.0", "id": 1, "method": method }).to_string());
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        let answer = request.send().await.unwrap();
+        (answer.status().as_u16(), answer.text().await.unwrap())
+    }
+
+    // Not with the clock paused: this talks over real connections, which a paused clock
+    // would time out at once.
+    #[tokio::test]
+    async fn a_server_with_no_key_is_signed_in_to_in_the_browser_and_reached_by_every_agent() {
+        use crate::oauth::tests::{browse, service};
+        let service = service(true).await;
+        let mut f = fixture();
+        f.save(None, signed_in_to("pretend", &service.url()));
+
+        // Saved, the sign-in starts by itself and says where the browser has to go. Until it
+        // is done there is nothing for a CLI to try.
+        let servers = f
+            .servers(|servers| servers.len() == 1 && servers[0].sign_in_url.is_some())
+            .await;
+        let id = servers[0].server.id;
+        assert!(servers[0].signing_in && !servers[0].signed_in);
+        assert_eq!(servers[0].problem, None);
+        assert!(servers[0].checks.is_empty() && !servers[0].checking);
+        let page = servers[0].sign_in_url.clone().unwrap();
+        assert!(page.starts_with(&format!("{}/authorize?", service.base)), "{page}");
+
+        // The person signs in there, and the browser comes back.
+        assert!(browse(&page).await.contains("Signed in"));
+        let servers = f.tried(1).await;
+        assert!(servers[0].signed_in && !servers[0].signing_in);
+        assert_eq!(servers[0].sign_in_url, None);
+        assert_eq!(servers[0].problem, None);
+        assert_eq!(servers[0].checks.len(), 2);
+
+        // What signing in gave is kept with the secrets, and nowhere an interface sees.
+        let kept = std::fs::read_to_string(f.dir.path().join("board.secrets.json")).unwrap();
+        assert!(kept.contains("access-1") && kept.contains("refresh-1"));
+        let board = std::fs::read_to_string(f.dir.path().join("board.json")).unwrap();
+        assert!(!board.contains("access-1") && !board.contains("refresh-1"));
+        let shown = serde_json::to_string(&f.hub.snapshot().await.unwrap().servers).unwrap();
+        assert!(!shown.contains("access-1") && !shown.contains("refresh-1"), "{shown}");
+
+        // An agent is not handed the token either: it is given an address on this machine,
+        // and what it sends there reaches the server with the token and the header set up.
+        f.finished("Look around").await;
+        let given = f.spawned.lock().unwrap()[0].tool_servers[1].clone();
+        assert_eq!(given.name, "pretend");
+        let Transport::Http { url, headers } = &given.transport else {
+            panic!("{given:?}");
+        };
+        assert!(url.starts_with("http://127.0.0.1:") && url.ends_with(&format!("/{id}/mcp")), "{url}");
+        assert!(!headers.iter().any(|(_, value)| value.contains("access-1")));
+        let (status, body) = reach_through(&given, "tools/list").await;
+        assert_eq!(status, 200);
+        assert!(body.contains("look"), "{body}");
+        let (_, body) = reach_through(&given, "anything").await;
+        assert!(body.contains("more"), "{body}");
+
+        // The token runs out while the agent is at work: the next call gets a new one, which
+        // is kept in place of the old.
+        service.said.lock().unwrap().good.clear();
+        assert_eq!(reach_through(&given, "tools/list").await.0, 200);
+        let secrets = f.dir.path().join("board.secrets.json");
+        for _ in 0..200 {
+            if std::fs::read_to_string(&secrets).unwrap().contains("refresh-2") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let kept = std::fs::read_to_string(&secrets).unwrap();
+        assert!(kept.contains("access-2") && !kept.contains("access-1"), "the renewed token was not kept");
+
+        // Changed in a way that leaves it the same sign-in, the person stays signed in.
+        let mut renamed = signed_in_to("renamed", &service.url());
+        renamed.trusted = true;
+        if let ReachDraft::Url { headers, .. } = &mut renamed.reach {
+            headers[0].value = None;
+        }
+        f.save(Some(id), renamed);
+        let servers = f
+            .servers(|servers| servers[0].server.name == "renamed" && !servers[0].checking && !servers[0].checks.is_empty())
+            .await;
+        assert!(servers[0].signed_in && !servers[0].signing_in);
+        assert_eq!(reach_through(&given, "anything").await.0, 200);
+
+        // The service stops taking the sign-in altogether: the agent is told what to ask
+        // for, the person is told, and agents go without the server until it is put right.
+        {
+            let mut said = service.said.lock().unwrap();
+            said.good.clear();
+            said.refuse = Some((400, "invalid_grant"));
+        }
+        let (status, body) = reach_through(&given, "tools/list").await;
+        assert_eq!(status, 401);
+        assert!(body.contains("sign in to it again"), "{body}");
+        assert!(f.notice().await.contains("no longer good"));
+        let servers = f.servers(|servers| !servers[0].signed_in).await;
+        assert!(servers[0].sign_in_problem.as_deref().unwrap().contains("no longer good"));
+        assert!(!std::fs::read_to_string(&secrets).unwrap().contains("access-"));
+
+        // Signing in again puts it right, for the agent already at work too.
+        f.hub.command(Command::SignInServer { id });
+        let servers = f.servers(|servers| servers[0].sign_in_url.is_some()).await;
+        assert!(browse(servers[0].sign_in_url.as_deref().unwrap()).await.contains("Signed in"));
+        f.servers(|servers| servers[0].signed_in && !servers[0].checking && !servers[0].checks.is_empty())
+            .await;
+        assert_eq!(reach_through(&given, "tools/list").await.0, 200);
+
+        // Signed out, what was kept goes and nothing is passed on.
+        f.hub.command(Command::SignOutServer { id });
+        f.servers(|servers| !servers[0].signed_in).await;
+        assert!(!std::fs::read_to_string(&secrets).unwrap().contains("access-"));
+        assert_eq!(reach_through(&given, "tools/list").await.0, 401);
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_can_be_called_off_and_one_that_fails_says_why() {
+        use crate::oauth::tests::service;
+        // This one wants each application registered with it by hand.
+        let service = service(false).await;
+        let mut f = fixture();
+        f.save(None, signed_in_to("closed", &service.url()));
+        assert!(f.notice().await.contains("does not let an app introduce itself"));
+        let servers = f.servers(|servers| servers[0].sign_in_problem.is_some()).await;
+        assert!(!servers[0].signing_in && !servers[0].signed_in);
+        let id = servers[0].server.id;
+
+        // Given the application as the service knows it, the sign-in gets as far as the page.
+        let mut known = signed_in_to("closed", &service.url());
+        if let ReachDraft::Url { sign_in, headers, .. } = &mut known.reach {
+            headers[0].value = None;
+            *sign_in = Some(crate::servers::SignInDraft {
+                client_id: Some("known".into()),
+                client_secret: Some("s3cret".into()),
+                ..Default::default()
+            });
+        }
+        f.save(Some(id), known);
+        let servers = f.servers(|servers| servers[0].sign_in_url.is_some()).await;
+        assert_eq!(servers[0].sign_in_problem, None);
+        let page = servers[0].sign_in_url.clone().unwrap();
+        assert!(page.contains("client_id=known"), "{page}");
+        // The secret is kept, and said to be, without being shown.
+        let shown = serde_json::to_string(&servers).unwrap();
+        assert!(shown.contains("\"secret\":true") && !shown.contains("s3cret"), "{shown}");
+
+        // Called off: nothing is left waiting for the browser.
+        f.hub.command(Command::CancelServerSignIn { id });
+        let servers = f.servers(|servers| !servers[0].signing_in).await;
+        assert!(!servers[0].signed_in);
+        let back = reqwest::Url::parse(&page)
+            .unwrap()
+            .query_pairs()
+            .find(|(name, _)| name == "redirect_uri")
+            .unwrap()
+            .1
+            .into_owned();
+        let mut gone = false;
+        for _ in 0..100 {
+            if reqwest::Client::new().get(&back).send().await.is_err() {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(gone, "the sign-in was left listening");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_server_can_be_changed_without_its_key_being_typed_again_and_forgotten() {
         let mut f = fixture();
@@ -5628,6 +6133,7 @@ mod tests {
         changed.reach = ReachDraft::Url {
             url: "https://mcp.linear.app/v2".into(),
             headers: vec![secret("Authorization", None), secret("X-Team", Some("blue"))],
+            sign_in: None,
         };
         f.save(Some(id), changed);
         let servers = f
@@ -5949,6 +6455,7 @@ mod tests {
                         reach: Reach::Url {
                             url: "https://mcp.linear.app/mcp".into(),
                             headers: vec!["Authorization".into()],
+                            sign_in: None,
                         },
                     },
                     problem: None,
@@ -5959,6 +6466,10 @@ mod tests {
                         tools: vec!["list_issues".into()],
                         problem: None,
                     }],
+                    signed_in: false,
+                    signing_in: false,
+                    sign_in_url: None,
+                    sign_in_problem: None,
                 }],
             },
         };
@@ -5969,8 +6480,65 @@ mod tests {
                 "kind": "url", "url": "https://mcp.linear.app/mcp", "headers": ["Authorization"],
                 "problem": null, "checking": false,
                 "checks": [{ "provider": "codex", "label": "Codex", "tools": ["list_issues"], "problem": null }],
+                "signed_in": false, "signing_in": false, "sign_in_url": null, "sign_in_problem": null,
             }] })
         );
+        // One that is signed in to in a browser, as an application registered by hand.
+        assert_eq!(
+            serde_json::from_value::<Command>(json!({
+                "type": "save_server", "id": null, "request": null,
+                "draft": { "name": "slack", "enabled": true, "trusted": false, "kind": "url",
+                           "url": "https://mcp.slack.com/mcp", "headers": [],
+                           "sign_in": { "client_id": "123.456", "client_secret": null,
+                                        "keep_secret": true, "port": 3118, "scopes": null } },
+            }))
+            .unwrap(),
+            Command::SaveServer {
+                id: None,
+                draft: ServerDraft {
+                    name: "slack".into(),
+                    enabled: true,
+                    trusted: false,
+                    reach: ReachDraft::Url {
+                        url: "https://mcp.slack.com/mcp".into(),
+                        headers: vec![],
+                        sign_in: Some(crate::servers::SignInDraft {
+                            client_id: Some("123.456".into()),
+                            client_secret: None,
+                            keep_secret: true,
+                            port: Some(3118),
+                            scopes: None,
+                        }),
+                    },
+                },
+                request: None,
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(Reach::Url {
+                url: "https://mcp.slack.com/mcp".into(),
+                headers: vec![],
+                sign_in: Some(crate::servers::SignIn {
+                    client_id: Some("123.456".into()),
+                    secret: true,
+                    port: Some(3118),
+                    scopes: None,
+                }),
+            })
+            .unwrap(),
+            json!({ "kind": "url", "url": "https://mcp.slack.com/mcp", "headers": [],
+                    "sign_in": { "client_id": "123.456", "secret": true, "port": 3118 } })
+        );
+        for (sent, command) in [
+            ("sign_in_server", Command::SignInServer { id: 2 }),
+            ("cancel_server_sign_in", Command::CancelServerSignIn { id: 2 }),
+            ("sign_out_server", Command::SignOutServer { id: 2 }),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<Command>(json!({ "type": sent, "id": 2 })).unwrap(),
+                command
+            );
+        }
         assert_eq!(
             serde_json::from_value::<Command>(json!({
                 "type": "save_server", "id": 2,

@@ -296,7 +296,38 @@ export interface ProviderInfo {
 /** How a tool server is reached: by a command run on this computer, or at a web address. */
 export type Reach =
   | { kind: 'command'; command: string; /** The environment variables it is given, by name. */ env: string[] }
-  | { kind: 'url'; url: string; /** The headers sent with every call, by name. */ headers: string[] };
+  | {
+      kind: 'url';
+      url: string;
+      /** The headers sent with every call, by name. */
+      headers: string[];
+      /** Present when it has no key to give and is signed in to in a browser instead. */
+      sign_in?: SignInSettings;
+    };
+
+/**
+ * How Arbor stands with a service that is signed in to in a browser. Most services need none
+ * of it: Arbor introduces itself. Some want each app registered with them by hand.
+ */
+export interface SignInSettings {
+  /** Arbor as the service knows it. */
+  client_id?: string;
+  /** A secret is kept to go with the client ID. It is never sent here. */
+  secret: boolean;
+  /** The port on this computer the browser comes back to, when the service has to be told. */
+  port?: number;
+  /** What to ask to be allowed, in place of what the server suggests. */
+  scopes?: string;
+}
+
+/** `SignInSettings` as it is sent to be saved. A null secret with `keep_secret` keeps the saved one. */
+export interface SignInDraft {
+  client_id: string | null;
+  client_secret: string | null;
+  keep_secret: boolean;
+  port: number | null;
+  scopes: string | null;
+}
 
 /** What one provider's app made of a tool server when it was asked to try it. */
 export interface ServerCheck {
@@ -326,6 +357,14 @@ export type Server = {
   checking: boolean;
   /** What each made of it when last tried. Empty until it has been tried. */
   checks: ServerCheck[];
+  /** For one that is signed in to in a browser: whether somebody is signed in. */
+  signed_in: boolean;
+  /** A sign-in to it is under way. */
+  signing_in: boolean;
+  /** The page to sign in on, once the sign-in under way has found it. */
+  sign_in_url: string | null;
+  /** Why the last sign-in did not work, or why the one there was is no longer good. */
+  sign_in_problem: string | null;
 } & Reach;
 
 /** One secret of a server: an environment variable or a header. Null keeps the value already saved. */
@@ -336,7 +375,7 @@ export interface Secret {
 
 export type ServerDraft = { name: string; enabled: boolean; trusted: boolean } & (
   | { kind: 'command'; command: string; env: Secret[] }
-  | { kind: 'url'; url: string; headers: Secret[] }
+  | { kind: 'url'; url: string; headers: Secret[]; sign_in: SignInDraft | null }
 );
 
 export interface Snapshot {
@@ -408,7 +447,12 @@ export type Command =
   | { type: 'set_server_enabled'; id: number; enabled: boolean }
   | { type: 'delete_server'; id: number }
   /** Have each provider's app try a tool server, or with a null id all of them. */
-  | { type: 'check_servers'; id: number | null };
+  | { type: 'check_servers'; id: number | null }
+  /** Sign in to a tool server in the browser. The page to open arrives with the server. */
+  | { type: 'sign_in_server'; id: number }
+  | { type: 'cancel_server_sign_in'; id: number }
+  /** Forget the sign-in to a tool server. */
+  | { type: 'sign_out_server'; id: number };
 
 /** A speech model dictation can use. */
 export interface VoiceModel {

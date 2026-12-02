@@ -7,6 +7,10 @@
 //! with (keys, tokens, the values of headers and of environment variables) is kept apart, in a
 //! file only the person can read. Those values are never sent to an interface, and leave this
 //! process only for the CLI that has to present them.
+//!
+//! A server with no key to give is signed in to in the person's browser instead: see
+//! [`crate::oauth`]. What signing in gave is kept with the server's other secrets, and is
+//! handed to no CLI at all: agents reach such a server by way of [`crate::relay`].
 
 use std::collections::BTreeMap;
 use std::io;
@@ -15,6 +19,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{ToolServer, Transport};
+use crate::oauth::{Ask, Grant};
 
 /// The longest one call to a tool of a server the person set up may take, in seconds.
 pub const CALL_TIMEOUT_SECS: u64 = 150;
@@ -22,6 +27,8 @@ pub const CALL_TIMEOUT_SECS: u64 = 150;
 const MAX_NAME: usize = 32;
 /// The name agents know the application's own tools by, which no other server may take.
 pub(crate) const OWN: &str = "arbor";
+/// What a sign-in is kept under among a server's secrets. Not a name a header can have.
+const SIGN_IN: &str = ":sign-in";
 
 /// A tool server as it is saved and shown: everything about it except its secrets, which are
 /// here only as the names they go under.
@@ -62,7 +69,95 @@ pub enum Reach {
         /// The headers sent with every call, by name. Their values are secrets.
         #[serde(default)]
         headers: Vec<String>,
+        /// It has no key to give: the person signs in to it in their browser.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sign_in: Option<SignIn>,
     },
+}
+
+/// How the application stands with a service the person signs in to in a browser. Most
+/// services need none of it said: the application introduces itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignIn {
+    /// The application as the service knows it, for a service that wants each application
+    /// registered with it by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// A secret is kept to go with that.
+    #[serde(default)]
+    pub secret: bool,
+    /// The port on this computer the browser comes back to, for a service that has to be told
+    /// the whole return address ahead of time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// What to ask to be allowed, in place of what the server suggests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<String>,
+}
+
+/// [`SignIn`] as an interface sends it.
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct SignInDraft {
+    #[serde(default)]
+    pub client_id: Option<String>,
+    /// The secret that goes with the client ID, when one was typed.
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    /// With no secret typed: keep the one already saved. An interface is never told it, so
+    /// it cannot send it back.
+    #[serde(default)]
+    pub keep_secret: bool,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub scopes: Option<String>,
+}
+
+/// Without the secret: a draft is part of a command, and commands get printed.
+impl std::fmt::Debug for SignInDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let secret = match (&self.client_secret, self.keep_secret) {
+            (Some(_), _) => "given",
+            (None, true) => "kept",
+            (None, false) => "none",
+        };
+        f.debug_struct("SignInDraft")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &secret)
+            .field("port", &self.port)
+            .field("scopes", &self.scopes)
+            .finish()
+    }
+}
+
+/// What is kept of a sign-in, among a server's secrets.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Kept {
+    /// The secret of an application registered by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    /// What signing in gave. `None` when nobody is signed in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<Grant>,
+}
+
+impl Kept {
+    /// What is kept in `values`. Nothing, if nothing is or it cannot be read.
+    pub fn of(values: Option<&Values>) -> Self {
+        values
+            .and_then(|values| values.get(SIGN_IN))
+            .and_then(|kept| serde_json::from_str(kept).ok())
+            .unwrap_or_default()
+    }
+
+    /// Put this among `values`, in place of what was kept there.
+    fn keep(&self, values: &mut Values) {
+        if *self == Self::default() {
+            values.remove(SIGN_IN);
+        } else if let Ok(kept) = serde_json::to_string(self) {
+            values.insert(SIGN_IN.to_owned(), kept);
+        }
+    }
 }
 
 /// What a new or changed server is made of, as an interface sends it.
@@ -89,6 +184,8 @@ pub enum ReachDraft {
         url: String,
         #[serde(default)]
         headers: Vec<Secret>,
+        #[serde(default)]
+        sign_in: Option<SignInDraft>,
     },
 }
 
@@ -115,7 +212,7 @@ impl std::fmt::Debug for Reach {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Command { command, env } => shown(f, Some(command), None, env),
-            Self::Url { url, headers } => shown(f, None, Some(url), headers),
+            Self::Url { url, headers, .. } => shown(f, None, Some(url), headers),
         }
     }
 }
@@ -124,7 +221,7 @@ impl std::fmt::Debug for ReachDraft {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Command { command, env } => shown(f, Some(command), None, env),
-            Self::Url { url, headers } => shown(f, None, Some(url), headers),
+            Self::Url { url, headers, .. } => shown(f, None, Some(url), headers),
         }
     }
 }
@@ -197,6 +294,16 @@ impl Secrets {
         }
         self.0.insert(server, values);
         true
+    }
+
+    /// Keep `grant` as what signing in to `server` gave, or with `None` nothing: nobody is
+    /// signed in to it any more. Returns whether that changed anything.
+    pub(crate) fn set_grant(&mut self, server: u64, grant: Option<Grant>) -> bool {
+        let mut values = self.0.get(&server).cloned().unwrap_or_default();
+        let mut kept = Kept::of(Some(&values));
+        kept.grant = grant;
+        kept.keep(&mut values);
+        self.set(server, values)
     }
 
     /// Drop what is kept for every server but `servers`. Returns whether anything went.
@@ -325,8 +432,17 @@ impl ServerDraft {
                     }
                 }
             }
-            ReachDraft::Url { url, headers } => {
+            ReachDraft::Url {
+                url,
+                headers,
+                sign_in,
+            } => {
                 if let Some(problem) = url_problem(url.trim()) {
+                    return Some(problem);
+                }
+                if let Some(sign_in) = sign_in
+                    && let Some(problem) = sign_in.problem(url.trim(), headers, kept)
+                {
                     return Some(problem);
                 }
                 let mut seen: Vec<String> = Vec::new();
@@ -375,8 +491,10 @@ impl ServerDraft {
     }
 
     /// The server this makes, numbered `id`, and the secrets to keep for it. A secret given no
-    /// value keeps the one in `kept`. Only for a draft that has no [`ServerDraft::problem`].
-    pub fn settle(self, id: u64, kept: Option<&Values>) -> (Server, Values) {
+    /// value keeps the one in `kept`, which is what was kept for the server as it `was`. A
+    /// sign-in is kept while it is still a sign-in to the same thing as the same application.
+    /// Only for a draft that has no [`ServerDraft::problem`].
+    pub fn settle(self, id: u64, was: Option<&Server>, kept: Option<&Values>) -> (Server, Values) {
         let mut values = Values::new();
         let mut names = |secrets: Vec<Secret>| -> Vec<String> {
             secrets
@@ -400,10 +518,58 @@ impl ServerDraft {
                 command: command.trim().to_owned(),
                 env: names(env),
             },
-            ReachDraft::Url { url, headers } => Reach::Url {
-                url: url.trim().to_owned(),
-                headers: names(headers),
-            },
+            ReachDraft::Url {
+                url,
+                headers,
+                sign_in,
+            } => {
+                let url = url.trim().to_owned();
+                let headers = names(headers);
+                let sign_in = sign_in.map(|draft| {
+                    let before = Kept::of(kept);
+                    let said = |text: Option<String>| {
+                        text.map(|text| text.trim().to_owned())
+                            .filter(|text| !text.is_empty())
+                    };
+                    let client_id = said(draft.client_id);
+                    let client_secret = client_id.as_ref().and_then(|_| {
+                        said(draft.client_secret)
+                            .or_else(|| before.client_secret.clone().filter(|_| draft.keep_secret))
+                    });
+                    let sign_in = SignIn {
+                        client_id,
+                        secret: client_secret.is_some(),
+                        port: draft.port,
+                        scopes: said(draft.scopes),
+                    };
+                    // The port is only where the browser comes back to: changing it leaves
+                    // whoever is signed in signed in.
+                    let same = was.is_some_and(|was| match &was.reach {
+                        Reach::Url {
+                            url: old_url,
+                            sign_in: Some(old),
+                            ..
+                        } => {
+                            *old_url == url
+                                && old.client_id == sign_in.client_id
+                                && old.scopes == sign_in.scopes
+                                && before.client_secret == client_secret
+                        }
+                        _ => false,
+                    });
+                    Kept {
+                        client_secret,
+                        grant: before.grant.filter(|_| same),
+                    }
+                    .keep(&mut values);
+                    sign_in
+                });
+                Reach::Url {
+                    url,
+                    headers,
+                    sign_in,
+                }
+            }
         };
         let server = Server {
             id,
@@ -413,6 +579,75 @@ impl ServerDraft {
             reach,
         };
         (server, values)
+    }
+}
+
+impl SignInDraft {
+    /// Why a server at `url`, sent `headers`, cannot be signed in to as this says, if it
+    /// cannot. `kept` are the secrets already saved for it.
+    fn problem(&self, url: &str, headers: &[Secret], kept: Option<&Values>) -> Option<String> {
+        let lower = url.to_ascii_lowercase();
+        let here = ["http://localhost", "http://127.0.0.1", "http://[::1]"]
+            .iter()
+            .any(|local| {
+                lower
+                    .strip_prefix(local)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/', '?', '#']))
+            });
+        if !lower.starts_with("https://") && !here {
+            return Some(
+                "Signing in is only done with a server at an https:// address, or one on this \
+                 computer."
+                    .to_owned(),
+            );
+        }
+        if headers
+            .iter()
+            .any(|header| header.name.trim().eq_ignore_ascii_case("authorization"))
+        {
+            return Some(
+                "A server you sign in to is not given a key as well: signing in is what says \
+                 who is calling. Remove the key, or set the server up with the key alone."
+                    .to_owned(),
+            );
+        }
+        let typed = |text: &Option<String>| {
+            text.as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        let client_id = typed(&self.client_id);
+        if let Some(id) = &client_id
+            && id.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Some("The client ID may not have spaces in it.".to_owned());
+        }
+        let secret = typed(&self.client_secret);
+        if client_id.is_none() && (secret.is_some() || self.keep_secret) {
+            return Some("A client secret goes with a client ID: enter that too.".to_owned());
+        }
+        if secret.as_deref().is_some_and(|secret| secret.chars().any(char::is_control)) {
+            return Some("The client secret may not run over more than one line.".to_owned());
+        }
+        if secret.is_none() && self.keep_secret && Kept::of(kept).client_secret.is_none() {
+            return Some(
+                "The client secret is no longer on this computer. Enter it again.".to_owned(),
+            );
+        }
+        if self.port.is_some_and(|port| port < 1024) {
+            return Some(
+                "The port the browser comes back to has to be between 1024 and 65535.".to_owned(),
+            );
+        }
+        if self
+            .scopes
+            .as_deref()
+            .is_some_and(|scopes| scopes.chars().any(char::is_control))
+        {
+            return Some("What to ask to be allowed has to fit on one line.".to_owned());
+        }
+        None
     }
 }
 
@@ -439,8 +674,14 @@ fn url_problem(url: &str) -> Option<String> {
 
 impl Server {
     /// The server as an agent's CLI is given it, with the secrets it has to present. Says why
-    /// not if something it needs is missing.
-    pub fn tool(&self, secrets: Option<&Values>) -> Result<ToolServer, String> {
+    /// not if something it needs is missing. A server the person signs in to is reached by
+    /// way of the relay, at the `door` it has for this server: an address on this machine and
+    /// the `Authorization` to send there.
+    pub fn tool(
+        &self,
+        secrets: Option<&Values>,
+        door: Option<(String, String)>,
+    ) -> Result<ToolServer, String> {
         let valued = |names: &[String], what: &str| -> Result<Vec<(String, String)>, String> {
             names
                 .iter()
@@ -472,10 +713,31 @@ impl Server {
                     env: valued(env, "variable")?,
                 }
             }
-            Reach::Url { url, headers } => Transport::Http {
+            Reach::Url {
+                url,
+                headers,
+                sign_in: None,
+            } => Transport::Http {
                 url: url.clone(),
                 headers: valued(headers, "header")?,
             },
+            Reach::Url { headers, .. } => {
+                valued(headers, "header")?;
+                if Kept::of(secrets).grant.is_none() {
+                    return Err(NOT_SIGNED_IN.to_owned());
+                }
+                let Some((url, authorization)) = door else {
+                    return Err(
+                        "Arbor could not open the way its agents reach a server that is signed \
+                         in to. Starting Arbor again may put that right."
+                            .to_owned(),
+                    );
+                };
+                Transport::Http {
+                    url,
+                    headers: vec![("Authorization".to_owned(), authorization)],
+                }
+            }
         };
         Ok(ToolServer {
             name: self.name.clone(),
@@ -483,6 +745,57 @@ impl Server {
             trusted: self.trusted,
             call_timeout_secs: CALL_TIMEOUT_SECS,
         })
+    }
+}
+
+/// What is said of a server nobody is signed in to.
+pub(crate) const NOT_SIGNED_IN: &str =
+    "Nobody is signed in to it. Sign in to it under MCP servers.";
+
+/// A server the person signs in to, as the relay and the sign-in need it.
+pub(crate) struct SignedInTo {
+    pub url: String,
+    /// Sent with every call besides the token, as (name, value).
+    pub headers: Vec<(String, String)>,
+    pub sign_in: SignIn,
+    pub kept: Kept,
+}
+
+impl Server {
+    /// This server as one the person signs in to, with what is kept for it in `secrets`.
+    /// `None` if it is not such a server, or a header it is to be sent is no longer here.
+    pub(crate) fn signed_in_to(&self, secrets: Option<&Values>) -> Option<SignedInTo> {
+        let Reach::Url {
+            url,
+            headers,
+            sign_in: Some(sign_in),
+        } = &self.reach
+        else {
+            return None;
+        };
+        let headers = headers
+            .iter()
+            .map(|name| Some((name.clone(), secrets?.get(name)?.clone())))
+            .collect::<Option<Vec<_>>>()?;
+        Some(SignedInTo {
+            url: url.clone(),
+            headers,
+            sign_in: sign_in.clone(),
+            kept: Kept::of(secrets),
+        })
+    }
+}
+
+impl SignedInTo {
+    /// What to ask of the sign-in.
+    pub fn ask(&self) -> Ask {
+        Ask {
+            url: self.url.clone(),
+            client_id: self.sign_in.client_id.clone(),
+            client_secret: self.kept.client_secret.clone(),
+            port: self.sign_in.port,
+            scopes: self.sign_in.scopes.clone(),
+        }
     }
 }
 
@@ -575,6 +888,7 @@ mod tests {
             reach: ReachDraft::Url {
                 url: url.into(),
                 headers,
+                sign_in: None,
             },
         }
     }
@@ -683,6 +997,141 @@ mod tests {
         assert!(env(vec![secret("KEY", None)]).unwrap().contains("a value"));
     }
 
+    /// `draft` as one that is signed in to in a browser, as `sign_in` says.
+    fn signing_in(mut draft: ServerDraft, sign_in: SignInDraft) -> ServerDraft {
+        if let ReachDraft::Url { sign_in: wanted, .. } = &mut draft.reach {
+            *wanted = Some(sign_in);
+        }
+        draft
+    }
+
+    fn grant() -> Grant {
+        Grant {
+            access_token: "acc3ss".into(),
+            refresh_token: Some("r3fresh".into()),
+            expires_at_ms: Some(1),
+            token_endpoint: "https://example.com/token".into(),
+            client_id: "app".into(),
+            client_secret: None,
+            secret_in_body: false,
+            resource: "https://example.com/mcp".into(),
+        }
+    }
+
+    #[test]
+    fn a_server_that_is_signed_in_to_is_checked_like_any_other() {
+        let problem = |url: &str, headers, sign_in| {
+            signing_in(at(url, headers), sign_in).problem(&[], None)
+        };
+        let plain = SignInDraft::default;
+        assert_eq!(problem("https://example.com/mcp", vec![], plain()), None);
+        assert_eq!(problem("http://localhost:8080/mcp", vec![], plain()), None);
+        assert!(problem("http://example.com/mcp", vec![], plain()).unwrap().contains("https://"));
+        assert!(problem("http://localhost.example.com/mcp", vec![], plain()).unwrap().contains("https://"));
+        // Signing in is what says who is calling: a key as well is one too many.
+        let key = vec![secret("authorization", Some("Bearer k"))];
+        assert!(problem("https://example.com/mcp", key, plain()).unwrap().contains("not given a key as well"));
+        let other = vec![secret("X-Team", Some("blue"))];
+        assert_eq!(problem("https://example.com/mcp", other, plain()), None);
+
+        let with = |sign_in| problem("https://example.com/mcp", vec![], sign_in);
+        let secret_alone = SignInDraft { client_secret: Some("s".into()), ..plain() };
+        assert!(with(secret_alone).unwrap().contains("goes with a client ID"));
+        let spaced = SignInDraft { client_id: Some("my app".into()), ..plain() };
+        assert!(with(spaced).unwrap().contains("spaces"));
+        let low = SignInDraft { port: Some(80), ..plain() };
+        assert!(with(low).unwrap().contains("between 1024 and 65535"));
+        // A secret to be kept has to be there to keep.
+        let keeping = SignInDraft { client_id: Some("app".into()), keep_secret: true, ..plain() };
+        assert!(with(keeping).unwrap().contains("no longer on this computer"));
+        let whole = SignInDraft {
+            client_id: Some(" 123.456 ".into()),
+            client_secret: Some("s3cret".into()),
+            port: Some(3118),
+            scopes: Some("chat:write search:read.public".into()),
+            keep_secret: false,
+        };
+        assert_eq!(with(whole), None);
+    }
+
+    #[test]
+    fn a_sign_in_is_kept_while_it_is_a_sign_in_to_the_same_thing() {
+        let app = || SignInDraft {
+            client_id: Some(" app ".into()),
+            client_secret: Some(" s3cret ".into()),
+            port: Some(3118),
+            ..SignInDraft::default()
+        };
+        let draft = |url: &str, sign_in| signing_in(at(url, vec![secret("X-Team", Some("blue"))]), sign_in);
+        let (server, mut values) = draft("https://example.com/mcp", app()).settle(4, None, None);
+        assert_eq!(
+            server.reach,
+            Reach::Url {
+                url: "https://example.com/mcp".into(),
+                headers: vec!["X-Team".into()],
+                sign_in: Some(SignIn {
+                    client_id: Some("app".into()),
+                    secret: true,
+                    port: Some(3118),
+                    scopes: None,
+                }),
+            }
+        );
+        assert_eq!(Kept::of(Some(&values)).client_secret.as_deref(), Some("s3cret"));
+        // Nobody is signed in yet, so agents go without it, and the relay has nothing to pass on.
+        assert_eq!(server.tool(Some(&values), None).unwrap_err(), NOT_SIGNED_IN);
+        let to = server.signed_in_to(Some(&values)).unwrap();
+        assert_eq!(to.ask().client_secret.as_deref(), Some("s3cret"));
+        assert_eq!(to.ask().port, Some(3118));
+        assert!(to.kept.grant.is_none());
+
+        // Somebody signs in.
+        let mut secrets = Secrets::default();
+        secrets.set(4, values);
+        assert!(secrets.set_grant(4, Some(grant())));
+        assert!(!secrets.set_grant(4, Some(grant())));
+        values = secrets.of(4).unwrap().clone();
+        assert_eq!(values["X-Team"], "blue");
+
+        // An agent's CLI is given the door on this machine, and not the token.
+        let door = ("http://127.0.0.1:9/4/mcp".to_owned(), "Bearer relay".to_owned());
+        let tool = server.tool(Some(&values), Some(door)).unwrap();
+        assert_eq!(
+            tool.transport,
+            Transport::Http {
+                url: "http://127.0.0.1:9/4/mcp".into(),
+                headers: vec![("Authorization".into(), "Bearer relay".into())],
+            }
+        );
+        assert!(server.tool(Some(&values), None).unwrap_err().contains("could not open the way"));
+
+        // Changed with the secret left alone and another port: still signed in.
+        let kept_secret = || SignInDraft { client_secret: None, keep_secret: true, port: Some(4000), ..app() };
+        let (again, kept) = draft("https://example.com/mcp", kept_secret()).settle(4, Some(&server), Some(&values));
+        assert_eq!(Kept::of(Some(&kept)).grant, Some(grant()));
+        assert_eq!(Kept::of(Some(&kept)).client_secret.as_deref(), Some("s3cret"));
+        assert!(matches!(&again.reach, Reach::Url { sign_in: Some(SignIn { port: Some(4000), secret: true, .. }), .. }));
+
+        // Another address, another application or other things asked for: a new sign-in.
+        for changed in [
+            draft("https://example.com/v2", kept_secret()),
+            draft("https://example.com/mcp", SignInDraft { client_id: Some("other".into()), ..kept_secret() }),
+            draft("https://example.com/mcp", SignInDraft { client_secret: Some("new".into()), ..kept_secret() }),
+            draft("https://example.com/mcp", SignInDraft { scopes: Some("read".into()), ..kept_secret() }),
+        ] {
+            let (_, kept) = changed.settle(4, Some(&server), Some(&values));
+            assert_eq!(Kept::of(Some(&kept)).grant, None);
+        }
+        // No longer signed in to at all: nothing of the sign-in is kept.
+        let (plain, kept) = at("https://example.com/mcp", vec![]).settle(4, Some(&server), Some(&values));
+        assert!(kept.is_empty());
+        assert!(plain.signed_in_to(None).is_none());
+
+        // Neither the tokens nor the secret are ever printed.
+        let printed = format!("{:?} {:?} {:?}", app(), grant(), secrets);
+        assert!(!printed.contains("s3cret") && !printed.contains("acc3ss") && !printed.contains("r3fresh"), "{printed}");
+    }
+
     #[test]
     fn a_secret_left_alone_keeps_its_value_and_one_left_out_goes() {
         let first = run(
@@ -690,7 +1139,7 @@ mod tests {
             vec![secret(" API_KEY ", Some(" k-1\n")), secret("REGION", Some("eu"))],
         );
         assert_eq!(first.problem(&[], None), None);
-        let (server, values) = first.settle(7, None);
+        let (server, values) = first.settle(7, None, None);
         assert_eq!(server.id, 7);
         assert_eq!(
             server.reach,
@@ -704,7 +1153,7 @@ mod tests {
         // Changed without the key being typed again, and with one variable taken away.
         let again = run("python3 ~/server.py --fast", vec![secret("API_KEY", None)]);
         assert_eq!(again.problem(&[], Some(&values)), None);
-        let (server, values) = again.settle(7, Some(&values));
+        let (server, values) = again.settle(7, Some(&server), Some(&values));
         assert_eq!(values, Values::from([("API_KEY".to_owned(), "k-1".to_owned())]));
         assert!(matches!(&server.reach, Reach::Command { env, .. } if env == &["API_KEY"]));
     }
@@ -715,8 +1164,8 @@ mod tests {
             "https://mcp.linear.app/mcp",
             vec![secret("Authorization", Some("Bearer lin_key"))],
         )
-        .settle(1, None);
-        let tool = server.tool(Some(&values)).unwrap();
+        .settle(1, None, None);
+        let tool = server.tool(Some(&values), None).unwrap();
         assert_eq!(tool.name, "linear");
         assert!(!tool.trusted);
         assert_eq!(tool.call_timeout_secs, CALL_TIMEOUT_SECS);
@@ -727,7 +1176,7 @@ mod tests {
                 headers: vec![("Authorization".into(), "Bearer lin_key".into())],
             }
         );
-        let missing = server.tool(None).unwrap_err();
+        let missing = server.tool(None, None).unwrap_err();
         assert!(missing.contains("header Authorization"), "{missing}");
         assert!(missing.contains("enter it again"), "{missing}");
 
@@ -735,8 +1184,8 @@ mod tests {
             r#"node "my server.js" --root ~/notes"#,
             vec![secret("TOKEN", Some("t"))],
         )
-        .settle(2, None);
-        let Transport::Command { program, args, env } = server.tool(Some(&values)).unwrap().transport
+        .settle(2, None, None);
+        let Transport::Command { program, args, env } = server.tool(Some(&values), None).unwrap().transport
         else {
             panic!("a command");
         };
@@ -774,13 +1223,13 @@ mod tests {
             "https://me:pa55@mcp.example.com/s/k3y-in-path?key=k3y-in-query",
             vec![secret("Authorization", Some("Bearer t0ken"))],
         );
-        let printed = format!("{draft:?} {:?}", draft.clone().settle(1, None).0);
+        let printed = format!("{draft:?} {:?}", draft.clone().settle(1, None, None).0);
         for hidden in ["pa55", "k3y", "t0ken"] {
             assert!(!printed.contains(hidden), "{printed}");
         }
         assert!(printed.contains("https://mcp.example.com") && printed.contains("Authorization"));
         let draft = run("notes-server --token arg-s3cret", vec![secret("KEY", Some("env-s3cret"))]);
-        let printed = format!("{draft:?} {:?}", draft.clone().settle(1, None).0);
+        let printed = format!("{draft:?} {:?}", draft.clone().settle(1, None, None).0);
         assert!(!printed.contains("s3cret"), "{printed}");
         assert!(printed.contains("notes-server") && printed.contains("KEY"), "{printed}");
 
@@ -822,6 +1271,7 @@ mod tests {
             Reach::Url {
                 url: "https://mcp.linear.app/mcp".into(),
                 headers: vec![],
+                sign_in: None,
             }
         );
         assert!(!servers[1].enabled && servers[1].trusted);

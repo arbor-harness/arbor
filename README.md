@@ -228,7 +228,7 @@ Where things are kept, all in the app's data folder beside each other (or beside
 | What | Where |
 | --- | --- |
 | Features, teams, stages, schedules, added accounts, progress notes, shipped links, tool servers | `board.json`, rewritten whole on each change. Only you can read it |
-| What your tool servers were given: keys, and the values of headers and variables | `board.secrets.json`. Only you can read it |
+| What your tool servers were given: keys, the values of headers and variables, and sign-ins | `board.secrets.json`. Only you can read it |
 | What every session's agents did | `arbor.db`, an SQLite database: one row per thing that happened. Only you can read it |
 | The architect's conversation itself | the CLI's own files; Arbor keeps its id |
 
@@ -295,11 +295,29 @@ every feature are given it, whichever of Claude Code and Codex runs them. Gemini
 not given them yet, and their terminal says so.
 
 - **Two kinds.** A server is either at a web address, such as Linear's
-  `https://mcp.linear.app/mcp`, with the API key it wants and any other headers, or a command
+  `https://mcp.linear.app/mcp`, with the API key it wants or a sign-in in your browser, and
+  any other headers, or a command
   that runs on this computer, such as `npx -y @modelcontextprotocol/server-filesystem ~/notes`,
   with the environment variables it reads. One you wrote yourself is set up the same way. The
   command is written as in a terminal: quotes group words and `~` is your home folder, but
   nothing else is filled in and no shell runs it.
+- **Signing in instead of a key.** Some servers have no key to give, such as Notion's
+  `https://mcp.notion.com/mcp`: you sign in on the service's own page and allow Arbor in.
+  Choose *Sign in in your browser* for such a server. When you save it your browser opens the
+  page and Arbor waits for you there; *Sign in* on the server does the same later, and *Sign
+  out* forgets the sign-in. You sign in once, for the agents of both CLIs.
+  - Most services let an app introduce itself, and need nothing more than that.
+  - A few want each app registered with them by hand, as Slack's `https://mcp.slack.com/mcp`
+    does. Create an app in the service's settings, give it the redirect address
+    `http://localhost:PORT/callback` with a port you choose, and enter the client ID it gives
+    you, its secret if it has one, and that port under *The service gave me a client ID*. What
+    to ask to be allowed (scopes) can be narrowed there too, for an app that is allowed less
+    than the server suggests.
+  - A sign-in runs out, often within the hour, and agents work for longer. So no CLI is handed
+    it: each is given an address on this computer instead, and Arbor passes what arrives there
+    on to the server with the sign-in of the moment, renewing it when it has to. If the service
+    stops taking the sign-in altogether, Arbor says so, the agents are told to ask you, and
+    signing in again puts it right, for agents already at work too.
 - **Tried by each CLI.** When a server is saved, and whenever you ask, Claude Code and Codex
   are each started with it and say whether they reached it and which tools it offers. No agent
   is started and no model is asked anything, so it costs none of your subscription. You know a
@@ -321,10 +339,12 @@ not given them yet, and their terminal says so.
   variable's value with `${` in it reaches Claude Code through its environment, because
   written in the file Claude Code would take it for a reference to a variable and change it. A
   header's value it changes either way, so a key with `${` in it is not accepted at all.
+  A sign-in is kept in the same file and handed to no CLI at all: see above.
 - **Who is not given them.** A copy of a session made to answer another session's question is
   to change nothing anywhere, so it gets Arbor's own tools and no others. On Claude Code the
   workers of a *lean* team start without any tool server's tools.
-- **Not yet.** A server that can only be signed in to in a browser, with no key to give it.
+- **Not yet.** Signing in to a server from a browser on another computer than the one Arbor
+  runs on: the browser has to come back to Arbor on the same machine.
 
 Servers set up in a CLI itself are still used by that CLI's agents, as before.
 
