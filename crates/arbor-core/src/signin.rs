@@ -124,14 +124,28 @@ async fn run(
                 (Some(_), None) => {}
                 (None, _) => listening = false,
             },
-            status = child.wait() => break match status {
-                Ok(status) if status.success() => Ok(()),
-                Ok(_) => Err(match last_line(&said) {
-                    Some(line) => format!("Signing in did not work: {line}"),
-                    None => "Signing in did not work.".to_owned(),
-                }),
-                Err(error) => Err(format!("Signing in did not work: {error}.")),
-            },
+            status = child.wait() => {
+                // Its last words may not have been read yet: it can be seen to have gone
+                // before they are. With it gone they are all there is to come, so they are
+                // waited for, though not for long, should something of its own be holding
+                // its output open.
+                if talking {
+                    let rest = async {
+                        while let Some(piece) = said_rx.recv().await {
+                            said.push_str(&piece);
+                        }
+                    };
+                    let _ = tokio::time::timeout(Duration::from_secs(2), rest).await;
+                }
+                break match status {
+                    Ok(status) if status.success() => Ok(()),
+                    Ok(_) => Err(match last_line(&said) {
+                        Some(line) => format!("Signing in did not work: {line}"),
+                        None => "Signing in did not work.".to_owned(),
+                    }),
+                    Err(error) => Err(format!("Signing in did not work: {error}.")),
+                };
+            }
             () = &mut deadline => {
                 let _ = child.start_kill();
                 break Err("Signing in was given up on after a quarter of an hour. Try again when you are ready.".to_owned());
