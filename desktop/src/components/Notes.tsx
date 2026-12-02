@@ -5,6 +5,7 @@ import { useNow } from '../moves';
 import type { Card, ProgressNote } from '../types';
 import { Prose } from './Prose';
 
+const NO_NOTE_SINCE_RESTART = 'No note yet since this was started again. The earlier ones are below.';
 const NO_NOTES = 'No notes yet. The architect notes where the work stands as it goes: what is done and what is left.';
 
 /** One note in full: what is left, then what is done. */
@@ -31,7 +32,11 @@ export function NotesTab({ card }: { card: Card }) {
   return (
     <div className="notes-tab">
       <div className="notes-column">
-        {!note && <p className="notes-empty">{NO_NOTES}</p>}
+        {!note && (
+          <article className="notes-entry">
+            <p className="notes-empty">{earlier.length ? NO_NOTE_SINCE_RESTART : NO_NOTES}</p>
+          </article>
+        )}
         {note && (
           <article className="notes-entry" aria-label="Current note">
             <header className="notes-entry-head">
