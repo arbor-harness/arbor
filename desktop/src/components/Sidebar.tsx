@@ -1,5 +1,6 @@
-import { CalendarClock, Mic, ScrollText, SquareKanban } from 'lucide-react';
+import { CalendarClock, Folder, Mic, Plus, ScrollText, SquareKanban } from 'lucide-react';
 import { chosenModel, dictationProblem, useDictation } from '../dictation';
+import { projectsOf } from '../projects';
 import { useStore } from '../store';
 import type { Column, RateLimit } from '../types';
 import { inOrder } from '../team';
@@ -21,6 +22,12 @@ export function Sidebar() {
   const runs = useStore((s) => s.runs);
   const view = useStore((s) => s.view);
   const open = useStore((s) => s.open);
+  const project = useStore((s) => s.project);
+  const added = useStore((s) => s.addedProjects);
+  const openProject = useStore((s) => s.openProject);
+  const addProject = useStore((s) => s.addProject);
+  const pickFolder = useStore((s) => s.backend?.pickFolder);
+  const projects = projectsOf(cards, added, project);
   const usage = useStore((s) => s.usage);
   const providers = useStore((s) => s.providers);
   const account = useStore((s) => s.account);
@@ -42,11 +49,45 @@ export function Sidebar() {
       </div>
 
       <nav className="nav">
-        <button type="button" className={`nav-item ${view.kind === 'board' ? 'is-active' : ''}`} onClick={() => open({ kind: 'board' })}>
+        <button
+          type="button"
+          className={`nav-item ${view.kind === 'board' && project === null ? 'is-active' : ''}`}
+          title="Every project's features on one board"
+          onClick={() => openProject(null)}
+        >
           <SquareKanban size={16} />
           <span>Board</span>
           <span className="nav-count">{cards.length}</span>
         </button>
+        {/* One board per folder. With a single folder its board is the board above. */}
+        {(projects.length > 1 || project !== null) &&
+          projects.map((p) => (
+            <button
+              type="button"
+              key={p.folder}
+              className={`nav-item is-sub ${view.kind === 'board' && project === p.folder ? 'is-active' : ''}`}
+              title={p.folder}
+              onClick={() => openProject(p.folder)}
+            >
+              <Folder size={14} />
+              <span className="nav-name">{p.name}</span>
+              <span className="nav-count">{p.cards}</span>
+            </button>
+          ))}
+        {pickFolder && (
+          <button
+            type="button"
+            className="nav-item is-sub is-quiet"
+            title="Choose a folder. It gets a board of its own."
+            onClick={async () => {
+              const folder = await pickFolder();
+              if (folder) addProject(folder);
+            }}
+          >
+            <Plus size={14} />
+            <span>Add project</span>
+          </button>
+        )}
         <button type="button" className={`nav-item ${view.kind === 'schedules' ? 'is-active' : ''}`} onClick={() => open({ kind: 'schedules' })}>
           <CalendarClock size={16} />
           <span>Schedules</span>

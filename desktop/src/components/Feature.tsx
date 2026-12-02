@@ -5,6 +5,7 @@ import { ArrowDown, ArrowLeft, ArrowUp, CircleCheck, ExternalLink, Folder, Folde
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ago, count, duration, shortModel } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
+import { projectOf } from '../projects';
 import { useStore } from '../store';
 import { addStage, editStage, inOrder, kindOf, leanLine, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, removeStage, renameInStages, stageOf, teamProblem, times } from '../team';
 import { COLUMNS, type ApprovalView, type Card, type CardDraft, type NodeView, type Role, type RunView } from '../types';
@@ -26,6 +27,8 @@ export function Feature({ card }: { card: Card }) {
   const run = useStore((s) => s.runs[card.id]);
   const send = useStore((s) => s.send);
   const open = useStore((s) => s.open);
+  const project = useStore((s) => s.project);
+  const openProject = useStore((s) => s.openProject);
   const ask = useStore((s) => s.ask);
   const toast = useStore((s) => s.toast);
   const moveCard = useStore((s) => s.moveCard);
@@ -86,7 +89,7 @@ export function Feature({ card }: { card: Card }) {
   return (
     <div className="feature">
       <header className="feature-head">
-        <button type="button" className="icon-btn" onClick={() => open({ kind: 'board' })} aria-label="Back to the board">
+        <button type="button" className="icon-btn" onClick={() => (project === null ? open({ kind: 'board' }) : openProject(projectOf(card.cwd)))} aria-label="Back to the board">
           <ArrowLeft size={17} />
         </button>
         <div className="feature-title">

@@ -11,9 +11,10 @@ import {
 } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ExternalLink, Folder, Play, Plus, Users } from 'lucide-react';
+import { ExternalLink, Folder, Play, Plus, Users, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { count, folderName, shortModel } from '../format';
+import { projectOf, projectsOf } from '../projects';
 import { shortProvider } from '../team';
 import { useStore } from '../store';
 import { COLUMNS, type Card, type Column, type RunView } from '../types';
@@ -22,6 +23,12 @@ import { Button, ToneDot, runTone, toneLabel, workingLine } from './ui';
 export function Board() {
   const cards = useStore((s) => s.cards);
   const runs = useStore((s) => s.runs);
+  const project = useStore((s) => s.project);
+  const removeProject = useStore((s) => s.removeProject);
+  const added = useStore((s) => s.addedProjects);
+  // What this board shows. A drop is still worked out among every card, since a card's place in
+  // its column is counted there.
+  const shown = project === null ? cards : cards.filter((c) => projectOf(c.cwd) === project);
   const moveCard = useStore((s) => s.moveCard);
   const ask = useStore((s) => s.ask);
   const toast = useStore((s) => s.toast);
@@ -75,9 +82,15 @@ export function Board() {
     <div className="page">
       <header className="page-head">
         <div>
-          <h1>Board</h1>
-          <p className="page-sub">Describe a feature, give it a team, and drag it into progress.</p>
+          <h1>{project === null ? 'Board' : (projectsOf(cards, added, project).find((p) => p.folder === project)?.name ?? project)}</h1>
+          <p className={`page-sub ${project === null ? '' : 'mono'}`}>{project ?? 'Describe a feature, give it a team, and drag it into progress.'}</p>
         </div>
+        <span className="page-space" />
+        {project !== null && shown.length === 0 && (
+          <Button icon={<X size={15} />} onClick={() => removeProject(project)}>
+            Remove project
+          </Button>
+        )}
         <Button variant="primary" icon={<Plus size={15} />} onClick={() => setNewFeatureOpen(true)}>
           New feature
         </Button>
@@ -86,7 +99,7 @@ export function Board() {
       <DndContext sensors={sensors} collisionDetection={closestCorners} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragging(null)}>
         <div className="board">
           {COLUMNS.map((column) => (
-            <ColumnView key={column.id} column={column} cards={cards.filter((c) => c.column === column.id)} runs={runs} />
+            <ColumnView key={column.id} column={column} cards={shown.filter((c) => c.column === column.id)} runs={runs} />
           ))}
         </div>
         <DragOverlay dropAnimation={null}>{dragging && <CardFace card={dragging} run={runs[dragging.id]} lifted />}</DragOverlay>

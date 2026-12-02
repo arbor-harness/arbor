@@ -3,6 +3,7 @@
 import { create } from 'zustand';
 import { type Backend, connect } from './api';
 import { useDictation } from './dictation';
+import { projectOf, rememberProject, rememberProjects, rememberedProject, rememberedProjects } from './projects';
 import type { Card, Column, Command, Entry, Level, ProviderInfo, RateLimit, RunView, Schedule, SessionPrompt, Snapshot, TeamSuggestion, Update } from './types';
 
 export type View = { kind: 'board' } | { kind: 'schedules' } | { kind: 'feature'; card: number };
@@ -64,6 +65,10 @@ interface State {
   suggested: Record<number, TeamSuggestion>;
 
   view: View;
+  /** The project whose board is showing, by its folder; null shows every project's features. */
+  project: string | null;
+  /** Projects added by hand, by folder: they are listed before they have a feature. */
+  addedProjects: string[];
   /** Per card, the agent whose terminal is showing. */
   selectedNode: Record<number, number>;
   newFeatureOpen: boolean;
@@ -79,6 +84,12 @@ interface State {
   boot(): Promise<void>;
   send(command: Command): void;
   open(view: View): void;
+  /** Show one project's board, or with null the board of everything. */
+  openProject(project: string | null): void;
+  /** Start a project in `folder`, and show its board. */
+  addProject(folder: string): void;
+  /** Take a project off the list. Its features, if it has any, keep it there. */
+  removeProject(folder: string): void;
   selectNode(card: number, node: number): void;
   setNewFeatureOpen(open: boolean): void;
   setAccountsOpen(open: boolean): void;
@@ -112,6 +123,8 @@ export const useStore = create<State>()((set, get) => ({
   sessionPrompt: { text: '', usual: '', changed: false },
   suggested: {},
   view: { kind: 'board' },
+  project: rememberedProject(),
+  addedProjects: rememberedProjects(),
   selectedNode: {},
   newFeatureOpen: false,
   accountsOpen: false,
@@ -160,6 +173,26 @@ export const useStore = create<State>()((set, get) => ({
   },
 
   open: (view) => set({ view }),
+  openProject(project) {
+    rememberProject(project);
+    set({ project, view: { kind: 'board' } });
+  },
+  addProject(folder) {
+    const project = projectOf(folder);
+    if (!project) return;
+    const added = get().addedProjects;
+    if (!added.includes(project)) {
+      rememberProjects([...added, project]);
+      set({ addedProjects: [...added, project] });
+    }
+    get().openProject(project);
+  },
+  removeProject(folder) {
+    const added = get().addedProjects.filter((project) => project !== folder);
+    rememberProjects(added);
+    set({ addedProjects: added });
+    if (get().project === folder) get().openProject(null);
+  },
   selectNode: (card, node) => set((state) => ({ selectedNode: { ...state.selectedNode, [card]: node } })),
   // What was suggested for one feature is of no use to the next.
   setNewFeatureOpen: (open) => set({ newFeatureOpen: open, suggested: {} }),

@@ -1,6 +1,7 @@
 import { FolderOpen, Play, RefreshCw, Sparkles } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { defaultLine, effortOn, findModel, usualModel } from '../models';
+import { projectOf } from '../projects';
 import { useStore } from '../store';
 import { emptyTeam, firstProvider, inOrder, kindOf, leanLine, moveTeam, permissionChoices, planLine, rememberFolder, rememberLean, rememberMode, rememberedFolder, rememberedLean, rememberedMode, starterTeam } from '../team';
 import { titleFrom } from '../title';
@@ -32,7 +33,9 @@ function NewFeatureForm() {
     if (titleFollows) setTitle(titleFrom(text));
   };
   // The folder the last feature was given, or the app's default the first time.
-  const [cwd, setCwd] = useState(() => rememberedFolder() || defaultCwd);
+  // On a project's board, that project's folder.
+  const project = useStore((s) => s.project);
+  const [cwd, setCwd] = useState(() => project ?? (rememberedFolder() || defaultCwd));
   const [team, setTeam] = useState<'starter' | 'suggested' | 'none'>('starter');
   // Whatever the last feature was given: someone who lets agents work freely means it every time.
   const [mode, setMode] = useState<PermissionMode>(rememberedMode);
@@ -133,6 +136,8 @@ function NewFeatureForm() {
     rememberMode(mode);
     rememberLean(lean);
     rememberFolder(cwd);
+    // Created from one project's board for another folder: go where it went.
+    if (project !== null && projectOf(cwd) !== project) useStore.getState().openProject(projectOf(cwd));
     close();
   });
 
