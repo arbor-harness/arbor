@@ -72,6 +72,9 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The speech engine uses parts of C++ that macOS has had since 10.15. Without this
+          # the Mac build aims at an older macOS and the engine does not compile.
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
           # Signing and notarising for macOS. Without these secrets the app is still built,
           # unsigned: see "Install it" in the README for what that means when opening it.
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
