@@ -21,84 +21,102 @@ interface SpeechAreaProps extends Omit<TextareaHTMLAttributes<HTMLTextAreaElemen
 
 /**
  * A text area you can talk into: a microphone sits in its corner, and while it is being talked
- * into, the words made out so far are shown beside it.
+ * into, the words made out so far are written into it where the caret was, and rewritten as
+ * more is said.
  */
-export function SpeechArea({ value, onValue, ref, children, className = '', onKeyDown, ...rest }: SpeechAreaProps) {
+export function SpeechArea({ value, onValue, ref, children, className = '', onKeyDown, placeholder, readOnly, ...rest }: SpeechAreaProps) {
   const id = useId();
   const box = useRef<HTMLTextAreaElement | null>(null);
   const latest = useRef({ value, onValue });
   latest.current = { value, onValue };
+  const active = useDictation((s) => s.field === id);
+  const partial = useDictation((s) => (s.field === id ? s.partial : ''));
+  /**
+   * While being talked into: the text as it was before, where in it the words go, and the text
+   * as it was last written with the words in.
+   */
+  const talk = useRef<{ before: string; start: number; end: number; shown: string } | null>(null);
+
+  /** Write `words` in as what has been said, in place of whatever was written as said before. */
+  const say = useRef((words: string): number => {
+    const element = box.current;
+    const text = latest.current.value;
+    let now = talk.current;
+    // Text changed by something else, such as being sent, is no longer the text it began in.
+    if (now && now.shown !== text) now = talk.current = { before: text, start: text.length, end: text.length, shown: text };
+    if (!now) {
+      // Where the caret was; at the end if the field was never clicked into.
+      const focused = element && document.activeElement === element;
+      now = talk.current = { before: text, start: focused ? element.selectionStart : text.length, end: focused ? element.selectionEnd : text.length, shown: text };
+    }
+    const next = insertSpoken(now.before, words, now.start, now.end);
+    now.shown = next.value;
+    if (next.value !== text) latest.current.onValue(next.value);
+    // After React has put the new text in, keep the newest words in view.
+    requestAnimationFrame(() => {
+      if (!element) return;
+      if (document.activeElement === element) element.setSelectionRange(next.caret, next.caret);
+      if (next.caret === next.value.length) element.scrollTop = element.scrollHeight;
+    });
+    return next.caret;
+  }).current;
 
   useEffect(
     () =>
       registerField(id, (spoken) => {
-        const element = box.current;
-        const text = latest.current.value;
-        // Where the caret was; at the end if the field was never clicked into.
-        const focused = element && document.activeElement === element;
-        const start = focused ? element.selectionStart : text.length;
-        const end = focused ? element.selectionEnd : text.length;
-        const next = insertSpoken(text, spoken, start, end);
-        latest.current.onValue(next.value);
-        // After React has put the new text in, leave the caret after what was said.
+        const caret = say(spoken);
+        talk.current = null;
+        // Leave the caret after what was said.
         requestAnimationFrame(() => {
-          element?.focus();
-          element?.setSelectionRange(next.caret, next.caret);
+          box.current?.focus();
+          box.current?.setSelectionRange(caret, caret);
         });
       }),
-    [id],
+    [id, say],
   );
+
+  useEffect(() => {
+    if (!active) return;
+    say('');
+    return () => {
+      // Over without the finished words arriving: it was thrown away, so the text goes back to
+      // what it was.
+      const left = talk.current;
+      talk.current = null;
+      if (left && left.shown !== left.before && latest.current.value === left.shown) latest.current.onValue(left.before);
+    };
+  }, [active, say]);
+
+  useEffect(() => {
+    if (active && talk.current) say(partial);
+  }, [active, partial, say]);
 
   return (
     <div className={`speech ${className}`}>
-      <div className="speech-box">
-        <textarea
-          {...rest}
-          ref={(element) => {
-            box.current = element;
-            if (typeof ref === 'function') ref(element);
-            else if (ref) ref.current = element;
-          }}
-          value={value}
-          onChange={(event) => onValue(event.target.value)}
-          onKeyDown={(event) => {
-            if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'd') {
-              event.preventDefault();
-              useDictation.getState().toggle(id);
-              return;
-            }
-            onKeyDown?.(event);
-          }}
-        />
-        <div className="speech-tools">
-          <MicButton field={id} />
-          {children}
-        </div>
-      </div>
-      <LiveWords field={id} />
-    </div>
-  );
-}
-
-/**
- * What has been made out so far of what is being said into one field. It is rewritten as more
- * is said, so it stays out of the field itself: only the finished text goes in there.
- */
-function LiveWords({ field }: { field: string }) {
-  const listening = useDictation((s) => s.field === field && (s.status?.phase === 'recording' || s.status?.phase === 'transcribing'));
-  const words = useDictation((s) => (s.field === field ? s.partial : ''));
-  const lines = useRef<HTMLDivElement | null>(null);
-  // When there is more than fits, it is the newest words that are wanted.
-  useEffect(() => {
-    if (lines.current) lines.current.scrollTop = lines.current.scrollHeight;
-  }, [words]);
-
-  if (!listening) return null;
-  return (
-    // Not announced as it changes: it changes several times a sentence.
-    <div className={`speech-live ${words ? '' : 'is-waiting'}`} aria-live="off">
-      <div ref={lines} className="speech-live-words">
-        {words || 'Listening…'}
+      <textarea
+        {...rest}
+        ref={(element) => {
+          box.current = element;
+          if (typeof ref === 'function') ref(element);
+          else if (ref) ref.current = element;
+        }}
+        value={value}
+        // Typing would be lost to the next rewrite of what is being said.
+        readOnly={readOnly || active}
+        placeholder={active ? 'Listening…' : placeholder}
+        onChange={(event) => onValue(event.target.value)}
+        onKeyDown={(event) => {
+          if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'd') {
+            event.preventDefault();
+            useDictation.getState().toggle(id);
+            return;
+          }
+          onKeyDown?.(event);
+        }}
+      />
+      <div className="speech-tools">
+        <MicButton field={id} />
+        {children}
       </div>
     </div>
   );

@@ -16,8 +16,8 @@ interface DictationState {
   level: number;
   elapsedMs: number;
   /**
-   * While recording, and until the words arrive: what has been made out so far. It is shown
-   * beside the field and never put into it, because it changes as more is said.
+   * While recording, and until the words arrive: what has been made out so far. The field
+   * shows it where the words will go, and rewrites it as more is said.
    */
   partial: string;
   /** A field whose microphone was pressed before there was a speech model to use. */

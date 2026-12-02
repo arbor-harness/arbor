@@ -1788,41 +1788,16 @@ select:focus {
 
 /* ---------------------------------------------------------------- dictation */
 
-/* A text area with a microphone in its corner and, while it is being talked into, the words
-   made out so far beneath it. */
+/* A text area with a microphone in its corner. */
 .speech {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.speech-box {
   position: relative;
   display: flex;
   min-width: 0;
 }
-.speech-box > textarea {
+.speech > textarea {
   flex: 1;
   /* Room for the microphone, so text never runs under it. */
   padding-right: 42px;
-}
-/* Dashed and dim: these words are not in the field, and may still change. */
-.speech-live {
-  margin-top: 6px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px dashed var(--border-strong);
-  color: var(--text-2);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-.speech-live.is-waiting {
-  color: var(--text-3);
-}
-/* Four lines at most, cut at whole lines; the newest are kept in view. */
-.speech-live-words {
-  max-height: 6em;
-  overflow: hidden;
-  overflow-wrap: anywhere;
 }
 .speech-tools {
   position: absolute;
@@ -1883,14 +1858,9 @@ select:focus {
   white-space: nowrap;
 }
 
-/* The message box at the foot of a feature: the microphone sits inside it, on the right. It is
-   at the bottom of the window, so the words made out so far go above it and grow upwards. */
+/* The message box at the foot of a feature: the microphone sits inside it, on the right. */
 .composer .speech {
   flex: 1;
-  flex-direction: column-reverse;
-}
-.composer .speech-live {
-  margin: 0 0 6px;
 }
 
 .models {
