@@ -12,6 +12,7 @@
 //! - [`changes`]: what changed in a feature's folder, read from git, to be reviewed.
 //! - [`plan`]: the order a team works in, and following a team through it.
 //! - [`library`]: agents designed once and kept with the board, to use in any feature.
+//! - [`local`]: models on the person's own computer, given a feature's small tasks.
 //! - [`raise`]: giving a worker more to think with when its task is beyond it.
 //! - [`document`]: reading a Markdown file an agent wrote, to be shown formatted.
 //! - [`schedule`]: questions put to a session on a timer.
@@ -39,6 +40,7 @@ pub mod gemini;
 pub mod history;
 pub mod hub;
 pub mod library;
+pub mod local;
 mod oauth;
 pub mod outside;
 pub mod own_copy;

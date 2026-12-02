@@ -3135,6 +3135,40 @@ select:focus {
 }
 .chip-link:hover .chip {
   border-color: var(--accent);
+
+/* ---------------------------------------------------------------- local models */
+
+/* The servers found running on this computer, under the models that are set up. */
+.local-found {
+  margin-top: 18px;
+}
+.local-found > .account {
+  margin-top: 6px;
+}
+.local-found > .account-line {
+  color: var(--text-3);
+}
+/* One model a server has: what it is called, what is known of it, and the way to add it. */
+.local-model {
+  gap: 10px;
+}
+.local-model-id {
+  color: var(--text);
+  user-select: text;
+  -webkit-user-select: text;
+}
+/* What architects are told, folded away until asked for. */
+.local-brief {
+  margin-top: 16px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.local-brief > summary {
+  cursor: pointer;
+}
+.local-brief > .prompt-told {
+  margin-top: 8px;
+  max-height: 34vh;
 }
 
 /* Said across the top while the disk has little room left. */

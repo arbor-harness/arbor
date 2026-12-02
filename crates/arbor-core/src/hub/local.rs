@@ -1,0 +1,677 @@
+//! Local models as the running application has them: the ones the person set up, what is known
+//! of each right now, and the tasks architects have handed them.
+//!
+//! An architect hands a task over with a tool of the application's own. The task is then run
+//! here, by [`crate::local::worker`], and what the worker does is fed into the architect's
+//! session as if a sub-agent of its CLI had done it: the worker shows in that feature's tree,
+//! its questions to the person show among the feature's approvals, and it stops when the
+//! session does.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use serde::Serialize;
+use serde_json::Value;
+use tokio::sync::{Notify, mpsc, oneshot};
+
+use super::{Caller, Change, Message, State, now_ms};
+use crate::event::{NoticeLevel, SubagentOutcome};
+use crate::local::chat::{self, Endpoint};
+use crate::local::find::{self, Found, Tried};
+use crate::local::worker::{self, Answers, Job, Limits, Outside};
+use crate::local::{self, KEY, LocalDraft, LocalModel};
+use crate::servers::Values;
+use crate::tools::ToolReply;
+
+/// The tool an architect hands a task to a local model with.
+pub(super) const TOOL: &str = "local_task";
+/// Tasks local models may be at work on at once, over every feature. They share one computer,
+/// and most servers answer one request at a time.
+const MOST_TASKS: usize = 4;
+
+/// Everything about local models that an interface shows.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LocalView {
+    pub models: Vec<LocalModelView>,
+    /// The servers found running on this computer when last looked for.
+    pub found: Vec<Found>,
+    /// They are being looked for.
+    pub finding: bool,
+    /// What every architect started from now on is told about the local models, word for word.
+    /// `None` when there is none to tell of.
+    pub brief: Option<String>,
+}
+
+/// A local model as an interface is shown it. Its key, if it has one, is not here.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LocalModelView {
+    #[serde(flatten)]
+    pub model: LocalModel,
+    /// A key is kept for its server.
+    pub has_key: bool,
+    /// Its server is on this computer. What is sent to any other leaves the machine.
+    pub on_this_computer: bool,
+    /// Whether it is there is being asked.
+    pub checking: bool,
+    /// Why it cannot be given tasks as things stand, if it cannot.
+    pub problem: Option<String>,
+    /// It is being tried: asked something, to see whether it uses tools and how fast it is.
+    pub trying: bool,
+    /// What came of trying it last, since the application started.
+    pub tried: Option<Tried>,
+}
+
+/// What is known of one local model beyond what is saved of it.
+#[derive(Debug, Default)]
+struct Known {
+    /// The number of the look that is under way, which tells its answer from an earlier one's.
+    checking: Option<u64>,
+    /// Why its server or the model itself was not there when last looked for.
+    unreachable: Option<String>,
+    trying: Option<u64>,
+    tried: Option<Tried>,
+}
+
+/// A task a local model is at work on.
+struct Task {
+    card: u64,
+    generation: u64,
+    stop: Arc<Notify>,
+}
+
+/// Something a task that reports back has to say about local models.
+#[derive(Debug)]
+pub(super) enum News {
+    Found(Vec<Found>),
+    Listed {
+        request: u64,
+        outcome: Result<Found, String>,
+    },
+    Reached {
+        id: u64,
+        attempt: u64,
+        outcome: Result<(), String>,
+    },
+    Tried {
+        id: u64,
+        attempt: u64,
+        tried: Tried,
+    },
+    TaskOver {
+        task: u64,
+    },
+}
+
+/// What the hub keeps about local models while it runs.
+pub(super) struct Local {
+    /// For talking to model servers. `None` if it could not be made.
+    http: Option<reqwest::Client>,
+    known: HashMap<u64, Known>,
+    next_attempt: u64,
+    found: Vec<Found>,
+    finding: bool,
+    tasks: HashMap<u64, Task>,
+    next_task: u64,
+    /// The questions local workers have for the person, each with the way to answer it.
+    answers: Answers,
+    /// Something an interface shows changed since the last flush.
+    pub(super) dirty: bool,
+}
+
+impl Local {
+    pub(super) fn new() -> Self {
+        Self {
+            http: chat::client().ok(),
+            known: HashMap::new(),
+            next_attempt: 0,
+            found: Vec::new(),
+            finding: false,
+            tasks: HashMap::new(),
+            next_task: 0,
+            answers: Answers::default(),
+            dirty: false,
+        }
+    }
+
+    /// Stop every task under way, as the application closes.
+    pub(super) fn stop_all(&mut self) {
+        for task in self.tasks.values() {
+            task.stop.notify_one();
+        }
+    }
+}
+
+impl State {
+    /// Where `model` is asked, with the key kept for it.
+    fn local_endpoint(&self, model: &LocalModel) -> Endpoint {
+        Endpoint {
+            url: model.url.clone(),
+            model: model.model.clone(),
+            key: self.secrets.of(model.id).and_then(|kept| kept.get(KEY)).cloned(),
+        }
+    }
+
+    /// Why `model` cannot be given tasks as things stand, if it cannot: it is not there, the
+    /// last try of it failed, or it does not use tools.
+    fn local_problem(&self, model: &LocalModel) -> Option<String> {
+        let known = self.local.known.get(&model.id);
+        known
+            .and_then(|known| known.unreachable.clone())
+            .or_else(|| known.and_then(|known| known.tried.as_ref()?.problem.clone()))
+            .or_else(|| {
+                (model.tools == Some(false)).then(|| {
+                    "When it was tried it did not call the tool it was offered. A model that \
+                     does not use tools cannot run a command or open a file, so it is given no \
+                     tasks."
+                        .to_owned()
+                })
+            })
+    }
+
+    /// The local models an architect is told of: switched on, and with nothing known to stand
+    /// in the way of giving them a task.
+    pub(super) fn offered_local(&self) -> Vec<LocalModel> {
+        self.board
+            .local
+            .iter()
+            .filter(|model| model.enabled && self.local_problem(model).is_none())
+            .cloned()
+            .collect()
+    }
+
+    /// What an architect started now is told about local models, if there are any to tell of.
+    pub(super) fn local_brief(&self) -> Option<String> {
+        local::brief(&self.offered_local(), TOOL)
+    }
+
+    /// How long a call to the application's own tools may take, in seconds: longer than any
+    /// local task, when there is a local model to hand one to.
+    pub(super) fn tool_call_secs(&self, usual: u64) -> u64 {
+        if self.board.local.iter().any(LocalModel::usable) {
+            usual.max(Limits::longest().as_secs() + 60)
+        } else {
+            usual
+        }
+    }
+
+    pub(super) fn local_view(&self) -> LocalView {
+        let models = self
+            .board
+            .local
+            .iter()
+            .map(|model| {
+                let known = self.local.known.get(&model.id);
+                LocalModelView {
+                    model: model.clone(),
+                    has_key: self.secrets.of(model.id).is_some_and(|kept| kept.contains_key(KEY)),
+                    on_this_computer: local::on_this_computer(&model.url),
+                    checking: known.is_some_and(|known| known.checking.is_some()),
+                    problem: self.local_problem(model),
+                    trying: known.is_some_and(|known| known.trying.is_some()),
+                    tried: known.and_then(|known| known.tried.clone()),
+                }
+            })
+            .collect();
+        LocalView {
+            models,
+            found: self.local.found.clone(),
+            finding: self.local.finding,
+            brief: self.local_brief(),
+        }
+    }
+
+    /// Set up a local model, or with `id` change the one there is. Says why not if it cannot
+    /// be saved as it is.
+    pub(super) fn save_local(&mut self, id: Option<u64>, draft: LocalDraft) -> Result<(), String> {
+        let was = match id {
+            Some(id) => Some(
+                self.board
+                    .local_model(id)
+                    .cloned()
+                    .ok_or("That local model no longer exists.")?,
+            ),
+            None => None,
+        };
+        let taken: Vec<String> = self
+            .board
+            .local
+            .iter()
+            .filter(|other| Some(other.id) != id)
+            .map(|other| other.name.to_lowercase())
+            .collect();
+        if let Some(problem) = draft.problem(&taken) {
+            return Err(problem);
+        }
+        let id = id.unwrap_or_else(|| self.board.new_server_id());
+        let model = draft.settle(id, was.as_ref());
+        // The key: a new one, none any more, or the one there was.
+        if let Some(key) = &draft.key {
+            let mut kept = Values::new();
+            if !key.trim().is_empty() {
+                kept.insert(KEY.to_owned(), key.trim().to_owned());
+            }
+            self.secrets_dirty |= self.secrets.set(id, kept);
+        }
+        // What was found out about another model, or the same one elsewhere, is of no use.
+        let same = was
+            .as_ref()
+            .is_some_and(|was| was.url == model.url && was.model == model.model);
+        if !same || draft.key.is_some() {
+            self.local.known.remove(&id);
+        }
+        match self.board.local_model_mut(id) {
+            Some(saved) => *saved = model,
+            None => self.board.local.push(model),
+        }
+        self.board_dirty = true;
+        self.local.dirty = true;
+        // Tried straight away, so that the person knows it works before a feature relies on it.
+        if !same || draft.key.is_some() || was.is_some_and(|was| was.tools.is_none()) {
+            self.try_local(id);
+        } else {
+            self.check_local(id);
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_local_enabled(&mut self, id: u64, enabled: bool) {
+        if let Some(model) = self.board.local_model_mut(id)
+            && model.enabled != enabled
+        {
+            model.enabled = enabled;
+            self.board_dirty = true;
+            self.local.dirty = true;
+            if enabled {
+                self.check_local(id);
+            }
+        }
+    }
+
+    pub(super) fn delete_local(&mut self, id: u64) {
+        let before = self.board.local.len();
+        self.board.local.retain(|model| model.id != id);
+        if self.board.local.len() != before {
+            self.local.known.remove(&id);
+            self.secrets_dirty |= self.secrets.keep_only(&self.board.kept_for());
+            self.board_dirty = true;
+            self.local.dirty = true;
+        }
+    }
+
+    /// Look for model servers in the usual places on this computer.
+    pub(super) fn find_local(&mut self) {
+        let Some(http) = self.local.http.clone() else {
+            return;
+        };
+        if std::mem::replace(&mut self.local.finding, true) {
+            return;
+        }
+        self.local.dirty = true;
+        let messages = self.messages.clone();
+        tokio::spawn(async move {
+            let found = find::find(&http).await;
+            if let Some(messages) = messages.upgrade() {
+                let _ = messages.send(Message::Local(News::Found(found)));
+            }
+        });
+    }
+
+    /// List the models of the server at an address the person typed. With `id` and no `key`,
+    /// the key kept for that local model is presented.
+    pub(super) fn list_local(&mut self, request: u64, url: &str, key: Option<String>, id: Option<u64>) {
+        let refuse = |state: &mut Self, why: String| {
+            state.outbox.push(Change::LocalListed {
+                request,
+                server: None,
+                problem: Some(why),
+            });
+        };
+        let url = match local::address(url) {
+            Ok(url) => url,
+            Err(why) => return refuse(self, why),
+        };
+        let Some(http) = self.local.http.clone() else {
+            return refuse(self, "This copy of Arbor cannot reach model servers.".to_owned());
+        };
+        let key = key.filter(|key| !key.trim().is_empty()).or_else(|| {
+            let kept = self.secrets.of(id?)?;
+            kept.get(KEY).cloned()
+        });
+        let messages = self.messages.clone();
+        tokio::spawn(async move {
+            let outcome = find::models_at(&http, &url, key.as_deref()).await;
+            if let Some(messages) = messages.upgrade() {
+                let _ = messages.send(Message::Local(News::Listed { request, outcome }));
+            }
+        });
+    }
+
+    /// Ask whether the local model `id` is there. Costs its server next to nothing.
+    pub(super) fn check_local(&mut self, id: u64) {
+        let (Some(http), Some(model)) = (self.local.http.clone(), self.board.local_model(id)) else {
+            return;
+        };
+        let at = self.local_endpoint(model);
+        self.local.next_attempt += 1;
+        let attempt = self.local.next_attempt;
+        self.local.known.entry(id).or_default().checking = Some(attempt);
+        self.local.dirty = true;
+        let messages = self.messages.clone();
+        tokio::spawn(async move {
+            let outcome = find::reach(&http, &at).await;
+            if let Some(messages) = messages.upgrade() {
+                let _ = messages.send(Message::Local(News::Reached { id, attempt, outcome }));
+            }
+        });
+    }
+
+    /// Ask whether each local model that is switched on is there.
+    pub(super) fn check_local_models(&mut self) {
+        let ids: Vec<u64> = self
+            .board
+            .local
+            .iter()
+            .filter(|model| model.enabled)
+            .map(|model| model.id)
+            .collect();
+        for id in ids {
+            // One look at a time is enough.
+            if self.local.known.get(&id).is_none_or(|known| known.checking.is_none()) {
+                self.check_local(id);
+            }
+        }
+    }
+
+    /// Have the local model `id` answer something, to find out whether it uses tools and how
+    /// fast it is. Its server loads it for this, which can take a while.
+    pub(super) fn try_local(&mut self, id: u64) {
+        let (Some(http), Some(model)) = (self.local.http.clone(), self.board.local_model(id)) else {
+            return;
+        };
+        if self.local.known.get(&id).is_some_and(|known| known.trying.is_some()) {
+            return;
+        }
+        let at = self.local_endpoint(model);
+        let effort = model.effort.clone();
+        self.local.next_attempt += 1;
+        let attempt = self.local.next_attempt;
+        let known = self.local.known.entry(id).or_default();
+        known.trying = Some(attempt);
+        // Whatever a look under way finds, the try will know better.
+        known.checking = None;
+        self.local.dirty = true;
+        let messages = self.messages.clone();
+        tokio::spawn(async move {
+            let tried = find::try_model(&http, &at, effort.as_deref()).await;
+            if let Some(messages) = messages.upgrade() {
+                let _ = messages.send(Message::Local(News::Tried { id, attempt, tried }));
+            }
+        });
+    }
+
+    pub(super) fn local_news(&mut self, news: News) {
+        match news {
+            News::Found(found) => {
+                self.local.found = found;
+                self.local.finding = false;
+                self.local.dirty = true;
+            }
+            News::Listed { request, outcome } => {
+                let (server, problem) = match outcome {
+                    Ok(server) => (Some(server), None),
+                    Err(why) => (None, Some(why)),
+                };
+                self.outbox.push(Change::LocalListed {
+                    request,
+                    server,
+                    problem,
+                });
+            }
+            News::Reached { id, attempt, outcome } => {
+                let Some(known) = self.local.known.get_mut(&id).filter(|known| known.checking == Some(attempt))
+                else {
+                    return;
+                };
+                known.checking = None;
+                known.unreachable = outcome.err();
+                // A try that failed before it could tell anything about the model, as when
+                // its server was not running, says nothing now that the model is there.
+                let told_nothing = |tried: &Tried| tried.tools.is_none() && tried.problem.is_some();
+                if known.unreachable.is_none() && known.tried.as_ref().is_some_and(told_nothing) {
+                    known.tried = None;
+                }
+                self.local.dirty = true;
+            }
+            News::Tried { id, attempt, tried } => {
+                let Some(known) = self.local.known.get_mut(&id).filter(|known| known.trying == Some(attempt))
+                else {
+                    return;
+                };
+                known.trying = None;
+                // What the try found is what is known now.
+                known.unreachable = None;
+                if let Some(tools) = tried.tools
+                    && let Some(model) = self.board.local_model_mut(id)
+                    && model.tools != Some(tools)
+                {
+                    // Kept with the model: it holds until the model is tried again.
+                    model.tools = Some(tools);
+                    self.board_dirty = true;
+                }
+                known.tried = Some(tried);
+                self.local.dirty = true;
+            }
+            News::TaskOver { task } => {
+                self.local.tasks.remove(&task);
+            }
+        }
+    }
+
+    /// Stop the local tasks of `card`: those of its `generation`-th run, or with `None` all.
+    pub(super) fn stop_local_tasks(&mut self, card: u64, generation: Option<u64>) {
+        for task in self.local.tasks.values() {
+            if task.card == card && generation.is_none_or(|generation| task.generation == generation) {
+                task.stop.notify_one();
+            }
+        }
+    }
+
+    /// Give a local worker of `card` the person's answer to its question `request`. Returns
+    /// whether it was a local worker's question at all.
+    pub(super) fn answer_local(&mut self, card: u64, request: &str, allow: bool) -> bool {
+        let waiting = self
+            .local
+            .answers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(request);
+        let Some(answer) = waiting else {
+            return false;
+        };
+        let _ = answer.send(allow);
+        if let Some(tracked) = self.runs.get_mut(&card) {
+            tracked.dirty |= tracked.run.approval_answered(request);
+        }
+        true
+    }
+
+    /// Hand a task to a local model on behalf of the architect that asked, and answer the
+    /// architect with the model's report once it is done.
+    pub(super) fn local_task(&mut self, caller: Caller, arguments: &Value, reply: oneshot::Sender<ToolReply>) {
+        let refuse = |reply: oneshot::Sender<ToolReply>, why: String| {
+            let _ = reply.send(ToolReply::error(why));
+        };
+        if !caller.may_ask {
+            return refuse(
+                reply,
+                "This is a copy made to answer one question, and is to change nothing: it cannot \
+                 hand tasks on. Answer from what you know."
+                    .to_owned(),
+            );
+        }
+        let task = arguments["task"].as_str().unwrap_or_default().trim().to_owned();
+        if task.is_empty() {
+            return refuse(reply, "Give the task: what to do, in which files, and what to report back.".to_owned());
+        }
+        let usable: Vec<&LocalModel> = self.board.local.iter().filter(|model| model.usable()).collect();
+        let names = || {
+            let names: Vec<String> = usable.iter().map(|model| format!("`{}`", model.name)).collect();
+            names.join(", ")
+        };
+        let wanted = arguments["model"].as_str().map(str::trim).filter(|name| !name.is_empty());
+        let model = match (wanted, usable.as_slice()) {
+            (_, []) => {
+                return refuse(
+                    reply,
+                    "No local model is set up in Arbor, or none that can use tools. Do the task \
+                     yourself, or give it to a worker."
+                        .to_owned(),
+                );
+            }
+            (None, [only]) => *only,
+            (None, _) => return refuse(reply, format!("Say which local model in `model`: {}.", names())),
+            (Some(name), _) => {
+                let found = usable
+                    .iter()
+                    .find(|model| model.name.eq_ignore_ascii_case(name) || model.model.eq_ignore_ascii_case(name));
+                match found {
+                    Some(model) => *model,
+                    None => {
+                        return refuse(
+                            reply,
+                            format!("There is no local model called {name}. The ones there are: {}.", names()),
+                        );
+                    }
+                }
+            }
+        };
+        let Some(card) = self.board.card(caller.card) else {
+            return refuse(reply, "That feature no longer exists.".to_owned());
+        };
+        // The session that asked has to be there still: its tree is where the worker shows.
+        let running = self
+            .runs
+            .get(&caller.card)
+            .is_some_and(|tracked| tracked.generation == caller.generation && tracked.run.is_live());
+        if !running {
+            return refuse(reply, "This session's agents are no longer running.".to_owned());
+        }
+        // Where its agents work, which is its own copy of the project if it has one.
+        let place = card.place().to_owned();
+        if !Path::new(&place).is_dir() {
+            return refuse(reply, format!("The feature's folder {place} is gone."));
+        }
+        let Some(http) = self.local.http.clone() else {
+            return refuse(reply, "This copy of Arbor cannot reach model servers. Do the task yourself.".to_owned());
+        };
+        if self.local.tasks.len() >= MOST_TASKS {
+            return refuse(
+                reply,
+                "The local models are busy with as many tasks as they are given at once. Do this \
+                 one yourself, or try again when one has finished."
+                    .to_owned(),
+            );
+        }
+
+        let title = arguments["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| task.lines().next().unwrap_or_default());
+        let title: String = title.chars().take(80).collect();
+        self.local.next_task += 1;
+        let number = self.local.next_task;
+        let job = Job {
+            // Unlike any other worker's of this session, before or after the application was
+            // last closed: a worker's events are matched to its place in the tree by it.
+            id: format!("local-{}-{number}", now_ms()),
+            at: self.local_endpoint(model),
+            // Never the name of one of the team's own workers: the tree tells workers apart
+            // by it, and a local model is not one of the CLI's.
+            role: Some(if card.team.workers.iter().any(|worker| worker.name == model.name) {
+                format!("local-{}", model.name)
+            } else {
+                model.name.clone()
+            }),
+            title,
+            task,
+            cwd: place.into(),
+            permission: card.permission_mode,
+            effort: model.effort.clone(),
+            limits: Limits::of(model.strength),
+        };
+        let (name, called) = (model.name.clone(), model.model.clone());
+        let stop = Arc::new(Notify::new());
+        self.local.tasks.insert(
+            number,
+            Task {
+                card: caller.card,
+                generation: caller.generation,
+                stop: stop.clone(),
+            },
+        );
+        let (told, mut events) = mpsc::unbounded_channel();
+        let outside = Outside {
+            events: told,
+            answers: self.local.answers.clone(),
+            stop: stop.clone(),
+        };
+
+        // What the worker does reaches the session as what one of its own agents did.
+        let messages = self.messages.clone();
+        let (card, generation) = (caller.card, caller.generation);
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                let Some(messages) = messages.upgrade() else {
+                    break;
+                };
+                let _ = messages.send(Message::Agent {
+                    card,
+                    generation,
+                    event,
+                });
+            }
+        });
+        let messages = self.messages.clone();
+        tokio::spawn(async move {
+            let mut reply = reply;
+            let done = {
+                let work = worker::run(&http, job, outside);
+                tokio::pin!(work);
+                tokio::select! {
+                    done = &mut work => done,
+                    // The architect is no longer waiting for the answer: it was interrupted,
+                    // or gave up. Nobody is left to hand the work to.
+                    () = reply.closed() => {
+                        stop.notify_one();
+                        work.await
+                    }
+                }
+            };
+            let told = done.told(&name, &called);
+            let _ = reply.send(match done.outcome {
+                SubagentOutcome::Completed => ToolReply::ok(told),
+                SubagentOutcome::Failed | SubagentOutcome::Stopped => ToolReply::error(told),
+            });
+            if let Some(messages) = messages.upgrade() {
+                let _ = messages.send(Message::Local(News::TaskOver { task: number }));
+            }
+        });
+    }
+
+    /// Say in the terminal of `card` which local models its architect was told of.
+    pub(super) fn note_local(&self, offered: &[LocalModel]) -> Option<(NoticeLevel, String)> {
+        let names: Vec<&str> = offered.iter().map(|model| model.name.as_str()).collect();
+        (!names.is_empty()).then(|| {
+            (
+                NoticeLevel::Info,
+                format!(
+                    "The architect can hand small tasks to {} on this computer: {}.",
+                    if names.len() == 1 { "the local model" } else { "the local models" },
+                    names.join(", ")
+                ),
+            )
+        })
+    }
+}

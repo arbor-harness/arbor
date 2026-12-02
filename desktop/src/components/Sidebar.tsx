@@ -1,4 +1,4 @@
-import { Bot, CalendarClock, Folder, Mic, Plug, Plus, ScrollText, SquareKanban } from 'lucide-react';
+import { Bot, CalendarClock, Cpu, Folder, Mic, Plug, Plus, ScrollText, SquareKanban } from 'lucide-react';
 import { chosenModel, dictationProblem, useDictation } from '../dictation';
 import { projectsOf } from '../projects';
 import { useStore } from '../store';
@@ -143,6 +143,7 @@ export function Sidebar() {
       <div className="side-foot">
         <SystemPromptRow />
         <ServersRow />
+        <LocalRow />
         <DictationRow />
         {inOrder(providers).map((provider) => (
           <div key={provider.id} className="provider-block">
@@ -207,6 +208,23 @@ function ServersRow() {
       <Plug size={12} />
       <span>MCP servers</span>
       <span className={`provider-auth ${broken || signedOut ? 'tone-red' : ''}`}>{detail}</span>
+    </button>
+  );
+}
+
+/** How many models on this computer are given small tasks, and the way to set them up. */
+function LocalRow() {
+  const models = useStore((s) => s.local.models);
+  const open = useStore((s) => s.setLocalOpen);
+  const on = models.filter((model) => model.enabled);
+  // One that is switched on and cannot be given tasks as things stand is worth a look.
+  const broken = on.some((model) => model.problem && !model.trying && !model.checking);
+  const detail = models.length === 0 ? 'none' : broken ? 'needs a look' : on.length === models.length ? `${on.length} on` : `${on.length} of ${models.length} on`;
+  return (
+    <button type="button" className="provider" title="Models running on this computer, which take a feature’s small tasks at no cost to your subscriptions" onClick={() => open(true)}>
+      <Cpu size={12} />
+      <span>Local models</span>
+      <span className={`provider-auth ${broken ? 'tone-red' : ''}`}>{detail}</span>
     </button>
   );
 }

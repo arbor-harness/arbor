@@ -28,6 +28,8 @@ use crate::shipped::{self, Shipped};
 use crate::history::History;
 use crate::library::{AgentDraft, LibraryAgent};
 use crate::outside;
+use crate::local::LocalDraft;
+use crate::local::find::Found;
 use crate::own_copy;
 use crate::plan::{Gate, PlanView};
 use crate::event::{
@@ -46,6 +48,9 @@ use crate::transcript::{Answer, Entry};
 use crate::tree::{NodeId, NodeState, ROOT};
 
 mod agents;
+mod local;
+
+pub use local::{LocalModelView, LocalView};
 
 /// How often pending changes are sent out. Streaming output arrives far faster than anyone can
 /// read, so changes within a window are sent as one.
@@ -268,6 +273,47 @@ pub enum Command {
     DeleteAgent {
         id: u64,
     },
+    /// Set up a model on the person's own computer to be given small tasks, or with `id`
+    /// change the one there is. Architects are told of it the next time they are started or
+    /// continued. It is tried straight away: see [`Command::TryLocalModel`]. With `request`,
+    /// whether it was saved is answered with a [`Change::LocalSaved`] carrying it.
+    SaveLocalModel {
+        #[serde(default)]
+        id: Option<u64>,
+        draft: LocalDraft,
+        #[serde(default)]
+        request: Option<u64>,
+    },
+    /// Switch a local model off, so that no architect is told of it, or back on.
+    SetLocalModelEnabled {
+        id: u64,
+        enabled: bool,
+    },
+    /// Forget a local model, and the key kept for it.
+    DeleteLocalModel {
+        id: u64,
+    },
+    /// Look for model servers in the usual places on this computer. What is found arrives in
+    /// a [`Change::Local`].
+    FindLocalModels,
+    /// List the models of the server at an address the person typed, answered with a
+    /// [`Change::LocalListed`] carrying `request`. With `id` and no `key`, the key kept for
+    /// that local model is presented.
+    ListLocalModels {
+        request: u64,
+        url: String,
+        #[serde(default)]
+        key: Option<String>,
+        #[serde(default)]
+        id: Option<u64>,
+    },
+    /// Have a local model answer something, to find out whether it uses tools and how fast
+    /// it is. Its server loads it for this. Nothing of any subscription is used.
+    TryLocalModel {
+        id: u64,
+    },
+    /// Ask whether each local model that is switched on is there, which costs next to nothing.
+    CheckLocalModels,
 }
 
 /// One change to what an interface shows. `seq` orders updates and lets an interface that
@@ -350,6 +396,21 @@ pub enum Change {
     /// How much room is left on the disk Arbor keeps its work on.
     Disk {
         disk: DiskView,
+    },
+    /// The local models the person set up, or what is known of them, changed.
+    Local {
+        local: LocalView,
+    },
+    /// The answer to a [`Command::SaveLocalModel`] that gave a number: saved, or why not.
+    LocalSaved {
+        request: u64,
+        problem: Option<String>,
+    },
+    /// The answer to a [`Command::ListLocalModels`]: the server and its models, or why not.
+    LocalListed {
+        request: u64,
+        server: Option<Found>,
+        problem: Option<String>,
     },
     /// Something to tell the person that belongs to no card.
     Notice {
@@ -529,6 +590,8 @@ pub struct Snapshot {
     pub own_server: OwnServerView,
     /// The agents the person designed to use in any feature.
     pub agents: Vec<LibraryAgent>,
+    /// The models on the person's own computer that are given small tasks.
+    pub local: LocalView,
     /// Problems found while starting up, such as a board file that could not be read.
     pub warnings: Vec<String>,
     /// How much room is left on the disk Arbor keeps its work on.
@@ -643,7 +706,7 @@ impl Hub {
             }
         };
         // Whatever is kept for a server that is no longer on the board goes.
-        let secrets_dirty = secrets.keep_only(&board.servers);
+        let secrets_dirty = secrets.keep_only(&board.kept_for());
 
         // The tools agents use to reach other sessions. Without them everything else still works.
         let callers = Callers::default();
@@ -771,6 +834,7 @@ impl Hub {
             server_sign_ins: HashMap::new(),
             server_sign_in_problems: HashMap::new(),
             agents_dirty: false,
+            local: local::Local::new(),
         };
         let ids: Vec<u64> = state.board.servers.iter().map(|s| s.id).collect();
         for id in ids {
@@ -786,6 +850,8 @@ impl Hub {
         // Nothing changed: an interface learns of it from its first snapshot.
         state.own_server_dirty = false;
         state.check_providers();
+        // Whether the local models are there today, before a feature is told of them.
+        state.check_local_models();
         tokio::spawn(state.run(inbox, tool_inbox));
         Self { messages, updates }
     }
@@ -1008,9 +1074,33 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
                 "additionalProperties": false,
             }),
         },
+        ToolSpec {
+            name: local::TOOL,
+            description: "Hand one small, well-defined task to a model running on the person's \
+                          own computer, which costs none of their subscription, and get its \
+                          report back. Only when your instructions list local models: they say \
+                          which there are and what suits them. The model works in this \
+                          feature's folder with tools of its own (run a command, read, write \
+                          and edit files) and sees nothing but the task you write. The report \
+                          comes with Arbor's record of the commands it ran and how each ended. \
+                          The call returns when the task is done, which can take minutes.",
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "task": { "type": "string", "description": "The task, complete in itself: what to do, in which files, and what to report back." },
+                    "model": { "type": "string", "description": "The local model's name, from your instructions. May be left out when there is only one." },
+                    "title": { "type": "string", "description": "The task in a few words, for the person to see." },
+                },
+                "required": ["task"],
+                "additionalProperties": false,
+            }),
+        },
     ];
     if outside {
-        specs.retain(|spec| !matches!(spec.name, "note_progress" | "note_shipped"));
+        // What belongs to a feature's own agents: its notes, and its local helpers.
+        specs.retain(|spec| {
+            !matches!(spec.name, "note_progress" | "note_shipped") && spec.name != local::TOOL
+        });
     }
     specs
 }
@@ -1146,6 +1236,8 @@ enum Message {
     },
     /// The relay renewed a token, or found a sign-in no longer good.
     Relay(Told),
+    /// Something was found out about the local models, or a task one was given is over.
+    Local(local::News),
     Snapshot(oneshot::Sender<Snapshot>),
     Shutdown(oneshot::Sender<()>),
 }
@@ -1324,6 +1416,9 @@ struct State {
     server_sign_in_problems: HashMap<u64, String>,
     /// The library of agents changed since the last flush.
     agents_dirty: bool,
+    /// The models on the person's own computer: what is known of each, and the tasks they
+    /// are at work on.
+    local: local::Local,
 }
 
 /// One try of a tool server by the CLIs.
@@ -1403,6 +1498,7 @@ impl State {
                         self.server_sign_in_progress(server, attempt, progress);
                     }
                     Some(Message::Relay(told)) => self.relay_told(told),
+                    Some(Message::Local(news)) => self.local_news(news),
                     Some(Message::Snapshot(reply)) => {
                         self.flush();
                         let _ = reply.send(self.snapshot());
@@ -1524,6 +1620,8 @@ impl State {
                 self.back_in_progress(id);
             }
             Command::Interrupt { id } => {
+                // What the turn handed to a local model stops with the turn.
+                self.stop_local_tasks(id, None);
                 if let Some(tracked) = self.runs.get_mut(&id) {
                     tracked.run.interrupt();
                     // Whoever is at work for this turn stops with it.
@@ -1533,6 +1631,10 @@ impl State {
                 }
             }
             Command::AnswerApproval { id, request, allow } => {
+                // A local model's worker is the application's own, and is answered here.
+                if self.answer_local(id, &request, allow) {
+                    return;
+                }
                 if let Some(tracked) = self.runs.get_mut(&id) {
                     // A worker outside the architect's CLI asked through its own agent, and
                     // that is where its answer goes.
@@ -1666,7 +1768,7 @@ impl State {
                 self.forget_sign_in(id);
                 self.server_sign_in_problems.remove(&id);
                 if self.board.remove_server(id) {
-                    self.secrets_dirty |= self.secrets.keep_only(&self.board.servers);
+                    self.secrets_dirty |= self.secrets.keep_only(&self.board.kept_for());
                     self.tried.remove(&id);
                     self.board_dirty = true;
                     self.servers_dirty = true;
@@ -1732,6 +1834,27 @@ impl State {
                 }
             }
             Command::DeleteAgent { id } => self.delete_agent(id),
+            Command::SaveLocalModel { id, draft, request } => {
+                let refused = self.save_local(id, draft).err();
+                match (request, refused) {
+                    (Some(request), problem) => {
+                        self.outbox.push(Change::LocalSaved { request, problem });
+                    }
+                    (None, Some(why)) => self.notify(NoticeLevel::Error, &why),
+                    (None, None) => {}
+                }
+            }
+            Command::SetLocalModelEnabled { id, enabled } => self.set_local_enabled(id, enabled),
+            Command::DeleteLocalModel { id } => self.delete_local(id),
+            Command::FindLocalModels => self.find_local(),
+            Command::ListLocalModels {
+                request,
+                url,
+                key,
+                id,
+            } => self.list_local(request, &url, key, id),
+            Command::TryLocalModel { id } => self.try_local(id),
+            Command::CheckLocalModels => self.check_local_models(),
         }
     }
 
@@ -2219,10 +2342,17 @@ impl State {
             None if reaches_arbor => PROGRESS_BRIEF,
             None => "",
         };
+        // The models on the person's own computer, for an architect that can hand them tasks.
+        let local_models = if reaches_arbor {
+            self.offered_local()
+        } else {
+            Vec::new()
+        };
+        let local = crate::local::brief(&local_models, local::TOOL).unwrap_or_default();
         let own = spec.instructions.take().unwrap_or_default();
         let elsewhere = outside::brief(&elsewhere).unwrap_or_default();
         let copied = card.copy.as_ref().map(own_copy::brief).unwrap_or_default();
-        let told = [standing, copied.as_str(), elsewhere.as_str(), own.as_str()]
+        let told = [standing, copied.as_str(), elsewhere.as_str(), local.as_str(), own.as_str()]
             .iter()
             .map(|part| part.trim())
             .filter(|part| !part.is_empty())
@@ -2297,6 +2427,9 @@ impl State {
                         self.board_dirty = true;
                     }
                     self.note_start(id, generation, card.place());
+                    if let Some((level, said)) = self.note_local(&local_models) {
+                        run.notice(level, &said);
+                    }
                     run.send(&card.brief());
                 }
             }
@@ -2307,6 +2440,8 @@ impl State {
         for (level, text) in said {
             run.notice(level, &text);
         }
+        // Whether they are still there, for the next session to be told right.
+        self.check_local_models();
         if let (Some(pid), Some(history)) = (run.pid, &mut self.history) {
             history.agent_started(id, pid, &provider.executable());
         }
@@ -2814,7 +2949,8 @@ impl State {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(token.clone(), caller);
-        let server = ToolServer::own(TOOL_SERVER, &url, &token, ASK_DEADLINE.as_secs());
+        let longest = self.tool_call_secs(ASK_DEADLINE.as_secs());
+        let server = ToolServer::own(TOOL_SERVER, &url, &token, longest);
         Some((server, token))
     }
 
@@ -3209,6 +3345,8 @@ impl State {
 
     /// Withdraw the tokens of a run that is gone.
     fn forget_callers(&mut self, card: u64, generation: u64) {
+        // The tasks its architect handed to local models go with it.
+        self.stop_local_tasks(card, Some(generation));
         self.callers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -3232,6 +3370,7 @@ impl State {
             }
             "ask_session" => return self.ask_session(caller, arguments, call.reply),
             outside::TOOL => return self.hand_to_worker(caller, arguments, call.reply),
+            local::TOOL => return self.local_task(caller, arguments, call.reply),
             "add_feature" | "update_feature" | "move_feature" | "message_feature"
                 if !caller.may_ask =>
             {
@@ -4188,7 +4327,8 @@ impl State {
         self.suggestions.insert(request, call_off);
         // What the person has already set up, for it to use rather than propose again.
         let library = self.board.agents.clone();
-        let prompt = suggest::prompt(description.trim(), &models, &library);
+        let local = crate::local::for_a_team(&self.offered_local());
+        let prompt = suggest::prompt(description.trim(), &models, &library, local.as_deref());
         let messages = self.messages.clone();
         tokio::spawn(async move {
             let called_off = async {
@@ -4399,6 +4539,11 @@ impl State {
                 own_server: self.own_server_view(),
             });
         }
+        if std::mem::take(&mut self.local.dirty) {
+            changes.push(Change::Local {
+                local: self.local_view(),
+            });
+        }
         let mut cards: Vec<u64> = self.runs.keys().copied().collect();
         cards.sort_unstable();
         for card in cards {
@@ -4508,6 +4653,7 @@ impl State {
             servers: self.server_views(),
             own_server: self.own_server_view(),
             agents: self.board.agents.clone(),
+            local: self.local_view(),
             warnings: self.warnings.clone(),
             disk: self.disk,
         }
@@ -4536,6 +4682,7 @@ impl State {
     /// Ask every agent to stop, then keep applying their events until all have exited or the
     /// deadline passes.
     async fn stop_everything(&mut self, inbox: &mut mpsc::UnboundedReceiver<Message>) {
+        self.local.stop_all();
         for tracked in self.runs.values_mut() {
             tracked.run.shutdown();
         }
@@ -4746,6 +4893,7 @@ mod tests {
     use tempfile::TempDir;
 
     mod agent_library;
+    mod local_models;
 
     /// An agent that takes a moment over every message and then answers it, asks permission
     /// when the message says "approval", and exits when told to. It keeps a note of every

@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import { type Backend, connect } from './api';
 import { useDictation } from './dictation';
 import { projectOf, rememberProject, rememberProjects, rememberedProject, rememberedProjects } from './projects';
-import type { Card, Column, Command, Disk, Entry, Level, LibraryAgent, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamSuggestion, Update } from './types';
+import type { Card, Column, Command, Disk, Entry, FoundServer, Level, LibraryAgent, LocalView, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamSuggestion, Update } from './types';
 
 export type View = { kind: 'board' } | { kind: 'schedules' } | { kind: 'agents' } | { kind: 'feature'; card: number };
 
@@ -73,6 +73,12 @@ interface State {
   agents: LibraryAgent[];
   /** Whether each library agent a form sent was saved, by the form's own number: null, or why not. */
   agentSaved: Record<number, string | null>;
+  /** The models on this computer that are given small tasks, and the servers found here. */
+  local: LocalView;
+  /** Whether each local model a form sent was saved, by the form's own number: null, or why not. */
+  localSaved: Record<number, string | null>;
+  /** The models of each server a form asked about, by the form's own number, or why there is no list. */
+  localListed: Record<number, { server: FoundServer | null; problem: string | null }>;
   /** Teams architects have proposed for the feature being described, by the request's number. */
   suggested: Record<number, TeamSuggestion>;
 
@@ -90,6 +96,8 @@ interface State {
   sessionPromptOpen: boolean;
   /** The dialog for the tool servers every agent is given. */
   serversOpen: boolean;
+  /** The dialog for the models on this computer. */
+  localOpen: boolean;
   /** A feature was just created to be started: open it as soon as it exists. */
   openNewCard: boolean;
   confirm: Confirm | null;
@@ -111,6 +119,7 @@ interface State {
   setAccountsOpen(open: boolean): void;
   setSessionPromptOpen(open: boolean): void;
   setServersOpen(open: boolean): void;
+  setLocalOpen(open: boolean): void;
   /**
    * Show who is signed in to what and, if nobody is signed in to `provider`, start signing in
    * to it there and then: the browser opens without anything more being asked.
@@ -148,6 +157,9 @@ export const useStore = create<State>()((set, get) => ({
   serverSaved: {},
   agents: [],
   agentSaved: {},
+  local: { models: [], found: [], finding: false, brief: null },
+  localSaved: {},
+  localListed: {},
   suggested: {},
   view: { kind: 'board' },
   project: rememberedProject(),
@@ -157,6 +169,7 @@ export const useStore = create<State>()((set, get) => ({
   accountsOpen: false,
   sessionPromptOpen: false,
   serversOpen: false,
+  localOpen: false,
   openNewCard: false,
   confirm: null,
   toasts: [],
@@ -238,6 +251,7 @@ export const useStore = create<State>()((set, get) => ({
   setAccountsOpen: (open) => set({ accountsOpen: open }),
   setSessionPromptOpen: (open) => set({ sessionPromptOpen: open }),
   setServersOpen: (open) => set({ serversOpen: open }),
+  setLocalOpen: (open) => set({ localOpen: open }),
   account(provider) {
     set({ accountsOpen: true });
     const known = get().providers.find((p) => p.id === provider);
@@ -282,6 +296,8 @@ function fromSnapshot(snapshot: Snapshot): Partial<State> {
     servers: snapshot.servers,
     ownServer: snapshot.own_server,
     agents: snapshot.agents,
+    // A copy of Arbor from before there were local models says nothing of them.
+    local: snapshot.local ?? { models: [], found: [], finding: false, brief: null },
   };
 }
 
@@ -341,6 +357,12 @@ function applyUpdate(state: State, update: Update): Partial<State> {
       return { seq, agents: update.agents };
     case 'agent_saved':
       return { seq, agentSaved: { ...state.agentSaved, [update.request]: update.problem } };
+    case 'local':
+      return { seq, local: update.local };
+    case 'local_saved':
+      return { seq, localSaved: { ...state.localSaved, [update.request]: update.problem } };
+    case 'local_listed':
+      return { seq, localListed: { ...state.localListed, [update.request]: { server: update.server, problem: update.problem } } };
     case 'notice': {
       const toast = { id: nextToast++, level: update.level, text: update.text };
       setTimeout(() => useStore.getState().dismissToast(toast.id), update.level === 'error' ? 12000 : 6000);

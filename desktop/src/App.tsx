@@ -6,6 +6,7 @@ import { ConfirmDialog, Toasts } from './components/Dialogs';
 import { DocumentViewer } from './components/Document';
 import { DictationKeys, DictationSettings, DictationSetup } from './components/Dictation';
 import { Feature } from './components/Feature';
+import { LocalModelsDialog } from './components/LocalModels';
 import { NewFeatureDialog } from './components/NewFeature';
 import { Schedules } from './components/Schedules';
 import { ServersDialog } from './components/Servers';
@@ -55,6 +56,7 @@ export function App() {
       <AccountsDialog />
       <SessionPromptDialog />
       <ServersDialog />
+      <LocalModelsDialog />
       <DictationSetup />
       <DictationSettings />
       <DictationKeys />

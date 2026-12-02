@@ -12,6 +12,10 @@ they use your Claude, ChatGPT and Google AI subscriptions. Each feature picks wh
 runs its team. Gemini, Gemini 4 Neon on a Google AI Pro or Ultra plan included, runs through
 Antigravity.
 
+A model you run on your own computer can take a feature's small tasks off those subscriptions:
+committing, running the tests, finding things. Each architect is told of it and hands such tasks
+over by itself. See [Local models](#local-models).
+
 You can talk instead of typing. Every box that takes a prompt has a microphone: press it, say
 what you want, press it again, and it is there as text. While you talk, the words made out so
 far are shown beside the box. Your speech is turned into text on your own computer and goes
@@ -191,6 +195,9 @@ and `--provider gemini` on Gemini.
   are set up for your agents: an issue tracker, a database, a script of your own. Set one up
   once and Claude Code and Codex agents are both given it. See
   [Tool servers](#tool-servers-mcp).
+- **Local models.** *Local models* at the foot of the sidebar is where a model running on this
+  computer is set up to take small tasks, at no cost to any subscription. See
+  [Local models](#local-models).
 - **Providers.** The foot of the sidebar shows each CLI, whether it is set up, and how much of
   its subscription limits is used. Click one to check it again, as after logging in.
 - **Dictation.** The microphone in the corner of every prompt box. See [Dictation](#dictation).
@@ -226,8 +233,8 @@ Where things are kept, all in the app's data folder beside each other (or beside
 
 | What | Where |
 | --- | --- |
-| Features, teams, stages, the agent library, schedules, added accounts, progress notes, shipped links, tool servers | `board.json`, rewritten whole on each change. Only you can read it |
-| What your tool servers were given: keys, the values of headers and variables, and sign-ins | `board.secrets.json`. Only you can read it |
+| Features, teams, stages, the agent library, schedules, added accounts, progress notes, shipped links, tool servers, local models | `board.json`, rewritten whole on each change. Only you can read it |
+| What your tool servers were given: keys, the values of headers and variables, and sign-ins; and the key of a local model's server, if it wants one | `board.secrets.json`. Only you can read it |
 | What every session's agents did | `arbor.db`, an SQLite database: one row per thing that happened. Only you can read it |
 | The architect's conversation itself | the CLI's own files; Arbor keeps its id |
 
@@ -469,6 +476,90 @@ and start the first", or "tell the checkout feature the endpoint moved".
   time. A program with the key can start agents, so give it only to one you would let do that.
   It works while Arbor is open.
 
+### Local models
+
+A team's architect and workers run on a subscription, and everything they do comes out of it.
+A good deal of what a team does needs no such model: committing what was built, running the
+tests and saying which failed, finding where a name is used. A model running on your own
+computer can do that, and what it does there costs nothing. Arbor hands it those tasks.
+
+- **Setting one up.** *Local models* at the foot of the sidebar. Arbor looks where each
+  runtime listens unless told otherwise (Ollama, LM Studio, llama.cpp, vLLM, SGLang, Jan,
+  Docker Model Runner, KoboldCpp, text-generation-webui) and lists the models it finds: *Add*
+  beside one is all it takes. A server on another port, or on another computer, is added by
+  its address. Anything that serves the OpenAI chat-completions API works. No CLI is involved,
+  and nothing is installed. For example, Inkling 2 Mini served by Ollama shows up by itself.
+- **Tried before it is used.** A model is tried when you add it, and whenever you press the
+  button on its row: it is asked to call a tool, and timed. That says whether it can be given
+  tasks at all, since a model that does not use tools can neither run a command nor open a
+  file and is told to no architect, and how fast it writes on your computer. Trying a model
+  makes its server load it, which takes a while for a large one. Whether each model is still
+  there is asked far more often, and costs nothing.
+- **What it is given.** You say how far to trust each one. *Small tasks*, the usual choice,
+  are:
+  - git chores: status and diff summaries, staging, a commit message written from the diff,
+    committing, making or switching a branch, pushing, fetching, tagging, finding when a line
+    changed;
+  - running a check and reporting: tests, a linter, a type check, a build or a formatter, and
+    which tests failed or which lines the errors are on;
+  - finding things: where a name is defined or used, which files match a pattern, what a
+    file or a folder holds;
+  - mechanical edits that are spelled out: a rename across a few files, a version number, a
+    changelog entry, a typo, an import;
+  - boilerplate from a pattern: a test case modelled on the one beside it, a config entry,
+    comments for a function;
+  - boiling output down: the gist of a long log, the changes between two commits as a list,
+    a draft of a pull request description from the diff.
+
+  *A worker's tasks too* adds self-contained pieces of code from a clear brief: one function,
+  the tests for one module, a fix whose cause is already known. That is for a model you trust
+  to write code, and it gets more steps and more time. Neither is given what takes judgement
+  or an understanding of the whole codebase: design, a feature that spans files, a bug whose
+  cause is unknown, a merge conflict. You can add a line of your own for the architect to
+  read, such as "use it for every commit and push".
+- **The architect decides.** You do not put a local model in a team. The architect of every
+  feature, whichever CLI runs it, is told which local models there are and what suits them,
+  and hands tasks over itself, with a tool Arbor gives it (`local_task`). What it is told is
+  under *What every architect is told about them* in the same dialog, and in each session's
+  system prompt. An architect asked to suggest a team is told too, so that it proposes no
+  worker for chores.
+- **How the work is done.** Arbor runs the local model itself: it asks the model what to do
+  next, does it, and shows the model what came of it. The model has four tools: run a command,
+  read a file, write one, and change one. It works in the feature's folder, and shows in the
+  feature's tree as one more worker, with a terminal of its own and its tokens counted.
+- **Permissions** are the feature's own. On *Ask first*, reading files in the folder and
+  commands that only look (`git status`, `git log`, `git diff`, `ls`, `grep` and the like,
+  with nothing chained to them and no path that leads out of the folder) go ahead, and
+  anything else is asked about among the feature's approvals. *Edit freely* lets it change
+  files in the folder as well. *Never ask* asks nothing.
+- **Kept on a short lead.** A small model is not a careful one: it can go round in circles,
+  and it can say a thing is done when it is not. So a task is bounded on every side: 30 steps
+  (60 for a capable model), 15 minutes in all (30), 5 minutes for one command and for one
+  answer (10), and a call made a fourth time running ends it. Long output is cut to its
+  beginning and end. A model that stops straight after a mistake is sent back once. And its
+  report is handed to the architect together with Arbor's own record of the commands it
+  actually ran, how each ended, and the files it changed. The architect is told to go by the
+  record. A model that finds its task beyond it says so, and the architect takes the task
+  back.
+- **Thinking.** A model that reasons before it answers can be asked to do less of it, under
+  *How hard it thinks*. Left alone, a small one may think for minutes over a commit.
+- **Ollama and room.** Ollama gives a model room for only 4,096 tokens unless told otherwise,
+  on a computer with little graphics memory. A task with tools fills that at once, and the
+  model then forgets what it was asked. Arbor says so when it tries such a model, and shows
+  it less at a time, but the cure is in Ollama: raise *Context length* in its settings to
+  16,000 or more.
+- **Not on this computer.** Some of what a local server lists is not local: Ollama's cloud
+  models are passed on to its own service. Arbor marks those, and does not offer to add them.
+  A model at an address on another computer can be added, and is said to be elsewhere: what
+  it is given, the contents of files included, is sent there.
+- **What it saves.** Each step an architect takes means its whole conversation read again, and
+  whatever a command printed read on top. A task handed over costs it the words of the task
+  and of the report. The saving grows with the size of the chore, and depends on the local
+  model doing it right: one that fails costs more than it saved, because the architect then
+  does the task as well. A model that is too small for its tasks is better switched off.
+- **Not yet.** A local model as a feature's architect, or as a named worker in a team's
+  stages. Tool servers for local workers. Pictures.
+
 ### Schedules
 
 *Schedules* in the sidebar puts a question to a session on a timer, such as a status summary
@@ -591,15 +682,18 @@ They are different programs, and some of that shows:
   Code reads them from a file, and asks about every tool of a server; Arbor answers for the
   ones marked as only reading, so that you are asked about the same tools on both.
 
-Workers are always sub-agents of the architect's own CLI. A team cannot yet mix them.
+Workers are sub-agents of the architect's own CLI, unless one is set to
+[run on another provider](#workers-on-another-provider). A [local model](#local-models) is
+neither: Arbor runs it itself, for a team of any CLI.
 
 ### Arbor's own tools
 
-So that agents can work the board and ask other sessions questions, Arbor serves its tools to
-its own agents on a port on this machine. The port accepts connections from this machine only,
-each agent gets a token of its own that stops working when the agent goes, and requests from
-web pages are refused. The tools offered to other programs, when you switch that on, are on a
-second port with a key of their own, under the same rules.
+So that agents can work the board, ask other sessions questions, and hand small tasks to a
+local model, Arbor serves its tools to its own agents on a port on this machine. The port
+accepts connections from this machine only, each agent gets a token of its own that stops
+working when the agent goes, and requests from web pages are refused. The tools offered to
+other programs, when you switch that on, are on a second port with a key of their own, under
+the same rules.
 
 ## How much of this has been tried
 
@@ -646,6 +740,24 @@ server its architect was given, read and write alike, through Arbor's adapter fr
 line; and a Codex sub-agent doing the same, with Codex driven by hand. Not tried: a real
 service such as Linear, for want of a key; the desktop window as against the browser; macOS.
 
+Local models have been run on Linux against a real Ollama (0.22.1), on a computer with no
+graphics card, with two small models: Qwen 3 at 4 billion parameters and Qwen 2.5 at 3 billion.
+Through the browser interface: Arbor finding the server and what it has, a cloud model marked
+as not local, a model added with one click and tried (it used the tool, at 11 tokens a second,
+and the warning about Ollama's 4,096 tokens of room came up). From the command line, with real
+tool calls: a commit made, a test run with its two failures named, and a task whose every
+question was refused, which then ran nothing. In features with a real Claude Code architect:
+the architect handing a test run to the local model without being asked to, the worker showing
+in the tree with a terminal of its own, a report that began "Needs more:" taken back by the
+architect, and a commit the model said it had made and had not, which the architect caught
+from Arbor's record and put right. What it showed of models that small: the 4B one thought for
+seven minutes over its first answer, which is what the limit on one answer is for; the 3B one,
+in 4,096 tokens of room, finished one task in four, and that one with an edit nobody asked for;
+given 16,000 tokens it ran the tests and named both failures correctly in half a minute. Not
+tried: Inkling 2 Mini or any model near its size, a graphics card, any runtime but Ollama (the
+others are found and spoken to in the same way, and tested against a stand-in), a server that
+wants a key, Codex or Gemini as the architect that hands over, the desktop window, macOS.
+
 Dictation has been run end to end on Linux, in the browser interface and in the desktop window,
 with a virtual microphone and synthesised speech: the download, recording through PulseAudio,
 the words arriving at the caret, the keyboard shortcut, throwing a recording away, and a spoken
@@ -681,12 +793,16 @@ crates/arbor-core      Everything the app does, with no interface.
   src/board.rs           The Kanban board, each card's team design, and the schedules.
   src/schedule.rs        Cron timing for questions put to a session.
   src/servers.rs         Tool servers the person set up, and what each was given to present.
+  src/local/             Models on the person's own computer: finding them, asking them, and
+                         the worker that does one task with one.
   src/tools.rs           The tool server agents use to reach the application.
   src/plan.rs            The stages a team works in, and following a team through them.
   src/history.rs         What every session did, kept in SQLite as it happens.
   src/document.rs        Reading a Markdown file an agent wrote, to be shown formatted.
   src/hub.rs             All of it as one running application: commands in, updates out.
+  src/hub/local.rs       The hub's part in local models: setting them up, handing them tasks.
   examples/drive.rs      Runs one agent from the command line and prints its events.
+  examples/local.rs      Finds model servers, tries a model, or hands one a task.
 crates/arbor-voice     Dictation, with no interface: commands in, updates out.
   src/mic.rs             Recording from the microphone.
   src/audio.rs           Making a recording fit for the model: one channel, 16 kHz, no silence.
@@ -742,7 +858,8 @@ cd desktop && npm run typecheck
 
 The protocol tests replay sessions captured from the real CLIs
 (`crates/arbor-core/tests/fixtures`). The process tests run stand-in `claude`, `codex` and
-`agy` scripts, the hub tests use scripted agents, and the dictation tests use a pretend microphone and
+`agy` scripts, the hub tests use scripted agents, the local-model tests use a pretend model
+server, and the dictation tests use a pretend microphone and
 a pretend speech model, so no test needs a login, a network or a sound card.
 
 To find out whether dictation works on a machine, `cargo run --release -p arbor-voice --example
@@ -753,6 +870,12 @@ see). One test runs the real speech model on a recording of your own when told w
 must appear, separated by commas). With the first two set, another
 (`real_speech_is_shown_while_it_is_said`) plays the recording at the speed it was made and
 prints the words as they would be shown, with when; add `-- --nocapture` to see them.
+
+To see what Arbor makes of a local model without starting a feature, `cargo run -p arbor-core
+--example local` lists the model servers it finds on this computer; with `--url ADDRESS --model
+NAME --try` it says whether that model uses tools and how fast it is; and with a task in
+quotes it hands the model the task and prints everything the worker does (`--cwd DIR`,
+`--mode bypass`).
 
 To see what an adapter makes of a CLI, `cargo run -p arbor-core --example drive -- codex "List
 the files"` prints every event of one turn; `--wire-log DIR` keeps the CLI's raw output.

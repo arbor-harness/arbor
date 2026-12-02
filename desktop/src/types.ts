@@ -433,6 +433,91 @@ export type ServerDraft = { name: string; enabled: boolean; trusted: boolean } &
   | { kind: 'url'; url: string; headers: Secret[]; sign_in: SignInDraft | null }
 );
 
+/** How much a local model is trusted with: chores only, or a worker's self-contained tasks too. */
+export type Strength = 'small' | 'capable';
+
+/** What came of having a local model answer something, to see what it can do. */
+export interface LocalTried {
+  /** Why it cannot be given tasks, if it cannot. */
+  problem: string | null;
+  /** Whether it called the tool it was offered. Null when it never got that far. */
+  tools: boolean | null;
+  tokens_per_second: number | null;
+  /** Things worth knowing that do not stand in its way. */
+  notes: string[];
+}
+
+/**
+ * A model on the person's own computer, set up to be given a feature's small tasks. The key of
+ * its server, if it has one, never comes here.
+ */
+export interface LocalModel {
+  id: number;
+  /** How an architect refers to it. */
+  name: string;
+  /** Where its server takes chat completions from. */
+  url: string;
+  /** What its server calls it. */
+  model: string;
+  enabled: boolean;
+  strength: Strength;
+  /** What to give it, in the person's own words. */
+  tasks: string;
+  /** How hard it should think, in its server's words; null leaves that to the model. */
+  effort: string | null;
+  /** Whether it used a tool when last tried; null until it has been. */
+  tools: boolean | null;
+  has_key: boolean;
+  /** Its server is on this computer. What is sent to any other leaves the machine. */
+  on_this_computer: boolean;
+  /** Whether it is there is being asked. */
+  checking: boolean;
+  /** Why it cannot be given tasks as things stand, if it cannot. */
+  problem: string | null;
+  /** It is being tried. */
+  trying: boolean;
+  /** What came of trying it last, since Arbor started. */
+  tried: LocalTried | null;
+}
+
+/** A local model as it is sent to be saved. A null key keeps the saved one; an empty one removes it. */
+export interface LocalDraft {
+  name: string;
+  url: string;
+  model: string;
+  enabled: boolean;
+  strength: Strength;
+  tasks: string;
+  effort: string | null;
+  key: string | null;
+}
+
+/** A model server that was found, and the models it has. */
+export interface FoundServer {
+  /** What kind of server it is, as far as can be told. */
+  label: string;
+  url: string;
+  models: FoundModel[];
+}
+
+export interface FoundModel {
+  id: string;
+  /** What is known of it in a few words, such as its size. */
+  note: string | null;
+  /** It does not run on this computer: its server passes what it is sent on to a service elsewhere. */
+  elsewhere: boolean;
+}
+
+/** Everything about local models. */
+export interface LocalView {
+  models: LocalModel[];
+  /** The servers found running on this computer when last looked for. */
+  found: FoundServer[];
+  finding: boolean;
+  /** What every architect started from now on is told about them, word for word. */
+  brief: string | null;
+}
+
 export interface Snapshot {
   seq: number;
   cards: Card[];
@@ -447,6 +532,7 @@ export interface Snapshot {
   own_server: OwnServer;
   /** The agents designed to use in any feature. */
   agents: LibraryAgent[];
+  local: LocalView;
   warnings: string[];
   disk: Disk;
 }
@@ -480,6 +566,11 @@ export type Update = { seq: number } & (
   /** Whether a library agent sent to be saved was: null, or why not. */
   | { type: 'agent_saved'; request: number; problem: string | null }
   | { type: 'disk'; disk: Disk }
+  | { type: 'local'; local: LocalView }
+  /** Whether a local model sent to be saved was: null, or why not. */
+  | { type: 'local_saved'; request: number; problem: string | null }
+  /** The models of the server at an address that was typed, or why there is no list. */
+  | { type: 'local_listed'; request: number; server: FoundServer | null; problem: string | null }
   | { type: 'notice'; level: Level; text: string }
 );
 
@@ -540,7 +631,19 @@ export type Command =
    */
   | { type: 'save_agent'; id: number | null; draft: AgentDraft; request: number | null }
   /** Take an agent out of the library, and out of every team that used it. */
-  | { type: 'delete_agent'; id: number };
+  | { type: 'delete_agent'; id: number }
+  /** Set up a local model, or with an id change the one there is. It is tried straight away. */
+  | { type: 'save_local_model'; id: number | null; draft: LocalDraft; request: number | null }
+  | { type: 'set_local_model_enabled'; id: number; enabled: boolean }
+  | { type: 'delete_local_model'; id: number }
+  /** Look for model servers in the usual places on this computer. */
+  | { type: 'find_local_models' }
+  /** List the models of the server at a typed address. With an id and no key, that model's saved key is used. */
+  | { type: 'list_local_models'; request: number; url: string; key: string | null; id: number | null }
+  /** Have a local model answer something, to see whether it uses tools and how fast it is. */
+  | { type: 'try_local_model'; id: number }
+  /** Ask whether each local model that is switched on is there. */
+  | { type: 'check_local_models' };
 
 /** A speech model dictation can use. */
 export interface VoiceModel {

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{AgentSpec, PermissionMode, Role, Stage};
 use crate::library::{self, LibraryAgent};
+use crate::local::LocalModel;
 use crate::own_copy::OwnCopy;
 use crate::schedule::{Schedule, ScheduleDraft};
 use crate::servers::Server;
@@ -367,6 +368,10 @@ pub struct Board {
     /// person has let any in.
     #[serde(default)]
     pub own_server: Option<OwnServer>,
+    /// Models on the person's own computer, set up to be given a feature's small tasks. The
+    /// key of one whose server wants a key is kept apart, with the tool servers' secrets.
+    #[serde(default)]
+    pub local: Vec<LocalModel>,
     #[serde(default)]
     next_id: u64,
     #[serde(default)]
@@ -536,10 +541,11 @@ impl Board {
         self.servers.iter_mut().find(|server| server.id == id)
     }
 
-    /// An id for a tool server that is about to be added. Ids are never used twice, so the
-    /// secrets kept for one that was removed cannot become another's.
+    /// An id for a tool server or a local model that is about to be added. Ids are never used
+    /// twice, by either, so the secrets kept for one that was removed cannot become another's.
     pub fn new_server_id(&mut self) -> u64 {
-        let highest = self.servers.iter().map(|s| s.id).max().unwrap_or(0);
+        let servers = self.servers.iter().map(|s| s.id);
+        let highest = servers.chain(self.local.iter().map(|m| m.id)).max().unwrap_or(0);
         self.next_server_id = self.next_server_id.max(highest) + 1;
         self.next_server_id
     }
@@ -605,6 +611,20 @@ impl Board {
     pub fn agents_for_every_feature(&self) -> Vec<u64> {
         let given = self.agents.iter().filter(|agent| agent.every_feature);
         given.map(|agent| agent.id).collect()
+    }
+
+    pub fn local_model(&self, id: u64) -> Option<&LocalModel> {
+        self.local.iter().find(|model| model.id == id)
+    }
+
+    pub fn local_model_mut(&mut self, id: u64) -> Option<&mut LocalModel> {
+        self.local.iter_mut().find(|model| model.id == id)
+    }
+
+    /// The ids of everything a secret may be kept for: the tool servers, and the local models.
+    pub fn kept_for(&self) -> Vec<u64> {
+        let servers = self.servers.iter().map(|server| server.id);
+        servers.chain(self.local.iter().map(|model| model.id)).collect()
     }
 
     pub fn remove_server(&mut self, id: u64) -> bool {

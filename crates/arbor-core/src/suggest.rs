@@ -30,7 +30,14 @@ pub struct Suggestion {
 
 /// What the architect is asked. `models` are the ones it may give its workers. `library` is
 /// what the person has already set up for it to use instead of proposing the like again.
-pub fn prompt(description: &str, models: &[ModelChoice], library: &[LibraryAgent]) -> String {
+/// `local` is what it is told of the models on the person's own computer, when there are any
+/// to leave the small tasks to: see [`crate::local::for_a_team`].
+pub fn prompt(
+    description: &str,
+    models: &[ModelChoice],
+    library: &[LibraryAgent],
+    local: Option<&str>,
+) -> String {
     let mut offered = String::new();
     for model in models {
         offered.push_str(&format!("- \"{}\": {}.", model.id, model.label));
@@ -66,6 +73,7 @@ pub fn prompt(description: &str, models: &[ModelChoice], library: &[LibraryAgent
     } else {
         ",\n  \"library\": [\"the-name-of-a-library-agent\"]"
     };
+    let local = local.map(|local| format!("{local}\n\n")).unwrap_or_default();
     format!(
         "You are going to lead the work on a feature in this folder as its architect: you plan \
          it, hand tasks to workers, check what comes back, and talk to the person. Before any of \
@@ -81,6 +89,7 @@ pub fn prompt(description: &str, models: &[ModelChoice], library: &[LibraryAgent
          you would do it better alone, as with a small change in one place.\n\n\
          {models}\n\
          {library}\
+         {local}\
          Stages are the order the team works in. The workers of a stage work side by side, and \
          the stages follow one another. A worker belongs to at most one stage. A stage with no \
          workers is one you do yourself. A stage that checks the work can send it back to an \
@@ -311,7 +320,7 @@ mod tests {
 
     #[test]
     fn the_architect_is_told_the_feature_and_the_models_it_can_hand_out() {
-        let asked = prompt("Add a dark theme.", &models(), &[]);
+        let asked = prompt("Add a dark theme.", &models(), &[], None);
         assert!(asked.contains("<feature>\nAdd a dark theme.\n</feature>"));
         assert!(
             asked.contains("- \"opus\": The opus model. Good at things. Effort levels: low, high.")
@@ -326,8 +335,13 @@ mod tests {
 
     #[test]
     fn with_no_models_known_the_choice_is_left_to_the_person() {
-        let asked = prompt("Add a dark theme.", &[], &[]);
+        let asked = prompt("Add a dark theme.", &[], &[], None);
         assert!(asked.contains("the person will choose them"));
+        assert!(!asked.contains("local model"));
+
+        // With models on the person's own computer, it is told what to leave to them.
+        let asked = prompt("Add a dark theme.", &[], &[], Some("This computer runs local models: `tiny`."));
+        assert!(asked.contains("\nThis computer runs local models: `tiny`.\n\nStages are the order"), "{asked}");
     }
 
     #[test]
@@ -439,7 +453,7 @@ mod tests {
             agent(7, "pr-merger", Place::AtEnd),
             agent(9, "unwanted", Place::AnyTime),
         ];
-        let asked = prompt("Add a dark theme.", &models(), &library);
+        let asked = prompt("Add a dark theme.", &models(), &library, None);
         assert!(asked.contains("- \"docs\": What docs is for.\n"), "{asked}");
         assert!(
             asked.contains("- \"unwanted\": What unwanted is for.\n\nStages are the order"),
@@ -447,7 +461,7 @@ mod tests {
         );
         assert!(asked.contains("\"library\": [\"the-name-of-a-library-agent\"]"), "{asked}");
         // With nothing in the library, nothing is said of one.
-        assert!(!prompt("Add a dark theme.", &models(), &[]).contains("library"));
+        assert!(!prompt("Add a dark theme.", &models(), &[], None).contains("library"));
 
         let said = r#"{ "reasoning": "Build it, then write it up.",
             "workers": [

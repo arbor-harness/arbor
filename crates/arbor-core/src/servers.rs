@@ -306,11 +306,11 @@ impl Secrets {
         self.set(server, values)
     }
 
-    /// Drop what is kept for every server but `servers`. Returns whether anything went.
-    pub fn keep_only(&mut self, servers: &[Server]) -> bool {
+    /// Drop what is kept for everything but what has one of `ids`: the tool servers and the
+    /// local models there are. Returns whether anything went.
+    pub fn keep_only(&mut self, ids: &[u64]) -> bool {
         let before = self.0.len();
-        self.0
-            .retain(|id, _| servers.iter().any(|server| server.id == *id));
+        self.0.retain(|id, _| ids.contains(id));
         self.0.len() != before
     }
 }
@@ -1282,9 +1282,10 @@ mod tests {
         let mut secrets = Secrets::default();
         secrets.set(1, Values::from([("Authorization".to_owned(), "k".to_owned())]));
         secrets.set(9, Values::from([("GONE".to_owned(), "k".to_owned())]));
-        assert!(secrets.keep_only(&servers));
+        let ids: Vec<u64> = servers.iter().map(|server| server.id).collect();
+        assert!(secrets.keep_only(&ids));
         assert!(secrets.of(1).is_some() && secrets.of(9).is_none());
-        assert!(!secrets.keep_only(&servers));
+        assert!(!secrets.keep_only(&ids));
 
         let draft: ServerDraft = serde_json::from_str(
             r#"{ "name": "notes", "kind": "command", "command": "notes-server",
