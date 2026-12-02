@@ -2482,6 +2482,55 @@ select:focus {
   flex: none;
   color: var(--text-3);
 }
+/* A short list of choices that opens under a chip. */
+.chip-menu-anchor {
+  position: relative;
+  display: inline-flex;
+}
+.chip-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  width: 250px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-raised);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+.chip-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.chip-menu-item:hover,
+.chip-menu-item:focus-visible {
+  background: var(--bg-hover);
+  outline: none;
+}
+.chip-menu-item > svg {
+  color: var(--accent);
+}
+.chip-menu-note {
+  margin: 4px 0 0;
+  padding: 8px 8px 6px;
+  border-top: 1px solid var(--border);
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.45;
+}
 .switch-fields {
   display: grid;
   gap: 14px;

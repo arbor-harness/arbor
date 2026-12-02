@@ -371,7 +371,7 @@ function Activity({ card, run, onSwitch }: { card: Card; run: RunView; onSwitch(
           <ModelSwitch card={card} run={run} node={node} onSwitch={onSwitch} />
           {run.switching && (
             <Chip tone="waiting" title="The agents are started again, with the conversation kept, as soon as none of them is in the middle of anything.">
-              New model once idle
+              Changes once idle
             </Chip>
           )}
           <span className="terminal-meta">

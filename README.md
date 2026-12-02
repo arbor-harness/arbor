@@ -108,9 +108,11 @@ and `--provider gemini` on Gemini.
   levels offered are read from that feature's CLI, so they are the ones your account has today.
   Each model can be chosen by a name that follows its newest version or held to one fixed
   version, and *Another model…* takes any name the CLI accepts.
-- **Changing models at work.** The model an agent runs on is shown at the top of its terminal,
-  and is a button: press it to give the architect or a worker of a team at work another model
-  or effort. It is saved with the feature and used from there on. A Claude Code architect
+- **Changing models at work.** The model an agent runs on and how much effort it puts in are
+  shown at the top of its terminal, each as a button of its own: press the model to give the
+  architect or a worker of a team at work another one, or the effort to pick another level
+  from a short list, with the model left as it is. It is saved with the feature and used from
+  there on. A Claude Code architect
   changes over at its very next step, in the middle of a turn too. A Codex architect is told a
   worker's new model and uses it for that worker's next task. Anything else is fixed when the
   agents start, so Arbor starts them again with their conversation kept, as soon as none of
