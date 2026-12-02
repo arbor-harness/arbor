@@ -9,6 +9,7 @@
 //! - [`tree`]: the agents working on one job, each with its own transcript.
 //! - [`run`]: one session: its tree, whether it is working, what it is blocked on.
 //! - [`board`]: the Kanban board of features and the team designed for each.
+//! - [`changes`]: what changed in a feature's folder, read from git, to be reviewed.
 //! - [`plan`]: the order a team works in, and following a team through it.
 //! - [`lean`]: what a team is told so that it spends fewer tokens.
 //! - [`raise`]: giving a worker more to think with when its task is beyond it.
@@ -27,6 +28,7 @@
 
 pub mod agent;
 pub mod board;
+pub mod changes;
 pub mod claude;
 pub mod codex;
 pub mod document;

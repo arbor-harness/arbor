@@ -129,6 +129,10 @@ pub struct Card {
     /// before this was kept start with an empty history.
     #[serde(default)]
     pub moves: Vec<Move>,
+    /// The commit its folder was at when its agents were last started on its brief, where the
+    /// folder is in a git repository. Everything the feature changed is counted from here.
+    #[serde(default)]
+    pub started_from: Option<String>,
 }
 
 /// A card arriving in a column: made (in the backlog), or moved there.
@@ -342,6 +346,7 @@ impl Board {
                 column: Column::Backlog,
                 at_ms: now_ms(),
             }],
+            started_from: None,
         });
         id
     }

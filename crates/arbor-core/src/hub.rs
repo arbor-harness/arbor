@@ -23,6 +23,7 @@ use crate::agent::{
     ToolServer, WorkerModels,
 };
 use crate::board::{Account, Board, Card, CardDraft, Column, ProgressNote, TeamDesign};
+use crate::changes;
 use crate::shipped::{self, Shipped};
 use crate::history::History;
 use crate::plan::{Gate, PlanView};
@@ -788,6 +789,12 @@ enum Message {
         problems: Vec<String>,
         reply: oneshot::Sender<ToolReply>,
     },
+    /// The commit a card's folder was at when its agents were started on its brief.
+    StartedFrom {
+        card: u64,
+        generation: u64,
+        commit: String,
+    },
     AskFinished {
         ask: u64,
         /// The token the answering copy was given, to withdraw.
@@ -965,6 +972,9 @@ impl State {
                     }
                     Some(Message::ShippedChecked { card, links, problems, reply }) => {
                         self.shipped_checked(card, links, problems, reply);
+                    }
+                    Some(Message::StartedFrom { card, generation, commit }) => {
+                        self.started_from(card, generation, commit);
                     }
                     Some(Message::AskFinished { ask, token, outcome }) => {
                         self.ask_finished(ask, token, outcome);
@@ -1574,12 +1584,14 @@ impl State {
                     );
                 } else {
                     // Beginning again: the note of where the last attempt stood is of no use
-                    // to the new one, so it stops being current, but stays among the earlier ones.
+                    // to the new one, so it stops being current, but stays among the earlier
+                    // ones. What it changes is counted from where the folder is now.
                     if let Some(saved) = self.board.card_mut(id)
-                        && saved.shelve_note()
+                        && (saved.shelve_note() | saved.started_from.take().is_some())
                     {
                         self.board_dirty = true;
                     }
+                    self.note_start(id, generation, &card.cwd);
                     run.send(&card.brief());
                 }
             }
@@ -2257,6 +2269,36 @@ impl State {
                 }
             }
         });
+    }
+
+    /// Find the commit `cwd` is at, for the card started there as its `generation`-th run.
+    fn note_start(&self, card: u64, generation: u64, cwd: &str) {
+        let messages = self.messages.clone();
+        let cwd = PathBuf::from(cwd);
+        tokio::spawn(async move {
+            let Some(commit) = changes::head(&cwd).await else {
+                return;
+            };
+            if let Some(messages) = messages.upgrade() {
+                let _ = messages.send(Message::StartedFrom {
+                    card,
+                    generation,
+                    commit,
+                });
+            }
+        });
+    }
+
+    /// Keep the commit a card's work started from, so that all it changes since can be shown.
+    fn started_from(&mut self, card: u64, generation: u64, commit: String) {
+        // Started again meanwhile: that start has its own answer coming.
+        if self.runs.get(&card).is_none_or(|run| run.generation != generation) {
+            return;
+        }
+        if let Some(saved) = self.board.card_mut(card) {
+            saved.started_from = Some(commit);
+            self.board_dirty = true;
+        }
     }
 
     /// Keep the links made from what an agent shipped, and tell it what could not be linked.

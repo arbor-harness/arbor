@@ -1,5 +1,5 @@
-// One feature: its agents as a tree, and under it either the selected agent's terminal or the
-// feature's brief and team design.
+// One feature: its agents as a tree with the selected agent's terminal under it, what it has
+// changed in its folder, or its brief and team design.
 
 import { ArrowDown, ArrowLeft, ArrowUp, CircleCheck, ExternalLink, Folder, FolderOpen, Play, Plus, ScrollText, SendHorizontal, Square, Trash2, UserMinus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -11,6 +11,7 @@ import { addStage, editStage, inOrder, kindOf, leanLine, moveStage, moveTeam, ne
 import { COLUMNS, type ApprovalView, type Card, type CardDraft, type NodeView, type Role, type RunView, type TeamDesign } from '../types';
 import { openExternal } from '../api';
 import { ProviderProblem } from './Accounts';
+import { Changes } from './Changes';
 import { AgentTree, type TreeItem, type TreeLane } from './AgentTree';
 import { SpeechArea, useAfterSpeech } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
@@ -20,7 +21,7 @@ import { SessionToldDialog } from './SystemPrompt';
 import { Terminal } from './Terminal';
 import { Button, Chip, Field, NodeMark, ToneDot, busyAgents, runTone, toneLabel } from './ui';
 
-type Tab = 'activity' | 'notes' | 'design';
+type Tab = 'activity' | 'changes' | 'notes' | 'design';
 
 /** The part of a team being edited: the architect, a worker by position, or a stage by position. */
 type Part = 'architect' | number | { stage: number };
@@ -185,17 +186,24 @@ export function Feature({ card }: { card: Card }) {
         <button type="button" role="tab" aria-selected={tab === 'activity'} className={tab === 'activity' ? 'is-active' : ''} disabled={!run} onClick={() => setTab('activity')}>
           Agents at work
         </button>
+        <button type="button" role="tab" aria-selected={tab === 'changes'} className={tab === 'changes' ? 'is-active' : ''} onClick={() => setTab('changes')}>
+          Changes
+        </button>
         <button type="button" role="tab" aria-selected={tab === 'notes'} className={tab === 'notes' ? 'is-active' : ''} onClick={() => setTab('notes')}>
           Notes
           {noteCount > 0 && <span className="tabs-count">{noteCount}</span>}
         </button>
-        <button type="button" role="tab" aria-selected={tab === 'design'} className={tab === 'design' ? 'is-active' : ''} onClick={() => setTab('design')}>
+        {/* Set once and seldom gone back to: kept to one side, out of the way of the work. */}
+        <button type="button" role="tab" aria-selected={tab === 'design'} className={`tab-quiet ${tab === 'design' ? 'is-active' : ''}`} onClick={() => setTab('design')}>
           Brief and team
         </button>
         {tab === 'design' && run && <span className="tabs-note">Changes here apply the next time this feature is started.</span>}
       </div>
 
-      {tab === 'activity' && run ? (
+      {tab === 'changes' ? (
+        // The architect can be told what to put right from here, with the changes in view.
+        <Changes card={card} run={run} footer={run && <Composer card={card.id} run={run} viewingWorker={false} />} />
+      ) : tab === 'activity' && run ? (
         <Activity
           card={card}
           run={run}

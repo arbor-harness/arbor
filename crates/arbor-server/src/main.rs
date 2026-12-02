@@ -323,7 +323,8 @@ fn voice_command(app: &App, command: Value) -> Result<Value, String> {
 
 /// Handle `{"id": n, "method": "snapshot"}`, `{"id": n, "method": "command", "command": …}`,
 /// the same pair for dictation, `voice_status` and `voice`, and
-/// `{"id": n, "method": "read_document", "folder": …, "path": …}` for a Markdown file.
+/// `{"id": n, "method": "read_document", "folder": …, "path": …}` for a Markdown file, and
+/// `{"id": n, "method": "read_changes", "folder": …, "scope": …}` for what changed in a folder.
 async fn request(app: &App, text: &str) -> Option<Value> {
     let hub = &app.hub;
     let request: Value = serde_json::from_str(text).ok()?;
@@ -349,6 +350,16 @@ async fn request(app: &App, text: &str) -> Option<Value> {
             arbor_core::document::read(field("folder"), field("path"))
                 .await
                 .map(|document| serde_json::to_value(document).unwrap_or(Value::Null))
+        }
+        Some("read_changes") => {
+            let folder = request.get("folder").and_then(Value::as_str).unwrap_or_default();
+            let scope = request.get("scope").cloned().unwrap_or(Value::Null);
+            match serde_json::from_value::<arbor_core::changes::Scope>(scope) {
+                Ok(scope) => arbor_core::changes::read(folder, &scope)
+                    .await
+                    .map(|changes| serde_json::to_value(changes).unwrap_or(Value::Null)),
+                Err(error) => Err(format!("not a scope: {error}")),
+            }
         }
         _ => Err("unknown method".to_owned()),
     };

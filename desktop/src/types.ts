@@ -73,6 +73,8 @@ export interface Card extends CardDraft {
   /** When it was made and each time it changed column since, oldest first. Empty for cards
    * made before this was kept. */
   moves: Move[];
+  /** The commit its folder was at when its agents were last started on its brief, if known. */
+  started_from?: string | null;
 }
 
 /** A card arriving in a column: made (in the backlog), or moved there. */
@@ -454,6 +456,39 @@ export interface DocumentFile {
   /** Where it is, in full. */
   path: string;
   text: string;
+}
+
+/** Which changes are wanted. Mirrors `arbor-core`'s `changes` module, as do the rest. */
+export type ChangeScope = { kind: 'uncommitted' } | { kind: 'since'; commit: string } | { kind: 'commit'; id: string };
+
+export interface Changes {
+  /** The top folder of the repository; every file's path is relative to it. */
+  root: string;
+  files: FileChange[];
+  /** There was more than is here: files were left out. */
+  truncated: boolean;
+}
+
+export interface FileChange {
+  path: string;
+  /** What it was called before, when it was renamed. */
+  old_path: string | null;
+  status: 'added' | 'deleted' | 'modified' | 'renamed';
+  binary: boolean;
+  added: number;
+  removed: number;
+  hunks: Hunk[];
+  /** It changed more than is here: lines were left out. */
+  truncated: boolean;
+}
+
+export interface Hunk {
+  old_start: number;
+  new_start: number;
+  /** What the lines are inside of, such as the function, when git can tell. */
+  section: string;
+  /** Each led by a space (unchanged), `+` (put in), `-` (taken out) or `\` (a remark of git's). */
+  lines: string[];
 }
 
 export const COLUMNS: { id: Column; label: string; hint: string }[] = [

@@ -42,6 +42,15 @@ async fn read_document(
     arbor_core::document::read(&folder, &path).await
 }
 
+/// What changed in the repository `folder` is in, to be reviewed.
+#[tauri::command]
+async fn read_changes(
+    folder: String,
+    scope: arbor_core::changes::Scope,
+) -> Result<arbor_core::changes::Changes, String> {
+    arbor_core::changes::read(&folder, &scope).await
+}
+
 /// What dictation is doing, or why there is none.
 #[cfg(feature = "dictation")]
 #[tauri::command]
@@ -215,6 +224,7 @@ fn main() {
             snapshot,
             command,
             read_document,
+            read_changes,
             voice_status,
             voice
         ])
