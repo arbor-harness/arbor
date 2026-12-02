@@ -119,7 +119,7 @@ function NewFeatureForm() {
 
   const ready = title.trim() !== '' && cwd.trim() !== '' && (team !== 'suggested' || proposed !== null);
   // Pressed while still talking, it goes ahead once the last words are in.
-  const create = useAfterSpeech((start: boolean) => {
+  const [create, waiting] = useAfterSpeech((start: boolean) => {
     if (!ready) return;
     send({
       type: 'create_card',
@@ -149,10 +149,21 @@ function NewFeatureForm() {
       footer={
         <>
           <Button onClick={close}>Cancel</Button>
-          <Button disabled={!ready} onClick={() => create(false)}>
+          <Button
+            disabled={!ready || waiting !== null}
+            icon={waiting?.[0] === false ? <Spinner size={13} /> : undefined}
+            aria-busy={waiting?.[0] === false}
+            onClick={() => create(false)}
+          >
             Add to backlog
           </Button>
-          <Button variant="primary" disabled={!ready} icon={<Play size={13} fill="currentColor" />} onClick={() => create(true)}>
+          <Button
+            variant="primary"
+            disabled={!ready || waiting !== null}
+            icon={waiting?.[0] === true ? <Spinner size={13} /> : <Play size={13} fill="currentColor" />}
+            aria-busy={waiting?.[0] === true}
+            onClick={() => create(true)}
+          >
             Create and start
           </Button>
         </>

@@ -126,29 +126,44 @@ export function SpeechArea({ value, onValue, ref, children, className = '', onKe
  * `action`, made to wait for words still being said. Used mid-sentence, it finishes the
  * recording and goes ahead once what was said is in its field, so that sending or creating
  * takes the words along without the microphone being pressed first. If the words are lost
- * instead, it does not go ahead: what was said is not sent without its last words.
+ * instead, it does not go ahead: what was said is not sent without its last words. It also
+ * says what is waiting, the arguments of the press, so that the button can show it.
  */
-export function useAfterSpeech<A extends unknown[]>(action: (...args: A) => void): (...args: A) => void {
+export function useAfterSpeech<A extends unknown[]>(action: (...args: A) => void): [run: (...args: A) => void, waiting: A | null] {
   // The action as of the latest render, which sees the text with the words in.
   const latest = useRef(action);
   latest.current = action;
-  const waiting = useRef(false);
+  const pressed = useRef(false);
+  const [waiting, setWaiting] = useState<A | null>(null);
   const [due, setDue] = useState<{ args: A } | null>(null);
   useEffect(() => {
     if (!due) return;
     setDue(null);
-    latest.current(...due.args);
+    try {
+      latest.current(...due.args);
+    } finally {
+      pressed.current = false;
+      setWaiting(null);
+    }
   }, [due]);
-  return useCallback((...args: A) => {
-    // Pressed twice while the words are being written out: go ahead once.
-    if (waiting.current) return;
+  const run = useCallback((...args: A) => {
+    // Pressed twice while the words are being written out, or just after they arrive: go
+    // ahead once. The press counts as waiting until the action has run, not only until the
+    // words are in, so a second press in between does not run it twice.
+    if (pressed.current) return;
     const waits = whenSaid((said) => {
-      waiting.current = false;
       if (said) setDue({ args });
+      else {
+        pressed.current = false;
+        setWaiting(null);
+      }
     });
-    if (waits) waiting.current = true;
-    else latest.current(...args);
+    if (waits) {
+      pressed.current = true;
+      setWaiting(args);
+    } else latest.current(...args);
   }, []);
+  return [run, waiting];
 }
 
 /** The microphone for one field: press to talk, press again when done. */

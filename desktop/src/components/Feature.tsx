@@ -19,7 +19,7 @@ import { ModelSwitch, modelOf } from './ModelSwitch';
 import { NotesPane, NotesTab } from './Notes';
 import { SessionToldDialog } from './SystemPrompt';
 import { Terminal } from './Terminal';
-import { Button, Chip, Field, NodeMark, ToneDot, busyAgents, runTone, toneLabel } from './ui';
+import { Button, Chip, Field, NodeMark, Spinner, ToneDot, busyAgents, runTone, toneLabel } from './ui';
 
 type Tab = 'activity' | 'changes' | 'notes' | 'design';
 
@@ -52,7 +52,7 @@ export function Feature({ card }: { card: Card }) {
   useEffect(() => setTab((t) => (t === 'notes' ? t : hasRun ? 'activity' : 'design')), [hasRun]);
 
   // Pressed while the brief is still being talked into, it starts once the last words are in.
-  const start = useAfterSpeech(() => {
+  const [start, starting] = useAfterSpeech(() => {
     const problem = teamProblem(draft.team);
     if (problem) return toast('error', problem);
     flush();
@@ -138,7 +138,13 @@ export function Feature({ card }: { card: Card }) {
               </Button>
             </>
           ) : (
-            <Button variant="primary" icon={<Play size={13} fill="currentColor" />} onClick={start}>
+            <Button
+              variant="primary"
+              icon={starting !== null ? <Spinner size={13} /> : <Play size={13} fill="currentColor" />}
+              disabled={starting !== null}
+              aria-busy={starting !== null}
+              onClick={start}
+            >
               Start
             </Button>
           )}
@@ -173,7 +179,9 @@ export function Feature({ card }: { card: Card }) {
           <Button
             small
             variant="primary"
-            icon={<Play size={12} fill="currentColor" />}
+            icon={starting !== null ? <Spinner size={12} /> : <Play size={12} fill="currentColor" />}
+            disabled={starting !== null}
+            aria-busy={starting !== null}
             onClick={() => (card.session ? send({ type: 'continue_card', id: card.id }) : start())}
           >
             Continue
@@ -470,7 +478,7 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
   }, [text]);
 
   // Sent while still talking, it goes once the last words are in.
-  const submit = useAfterSpeech(() => {
+  const [submit, sending] = useAfterSpeech(() => {
     if (!text.trim()) return;
     send({ type: 'send_message', id: card, text });
     setText('');
@@ -508,7 +516,14 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
           Stop turn
         </Button>
       )}
-      <Button variant="primary" icon={<SendHorizontal size={14} />} disabled={!text.trim()} onClick={submit} aria-label="Send" />
+      <Button
+        variant="primary"
+        icon={sending !== null ? <Spinner size={14} /> : <SendHorizontal size={14} />}
+        disabled={!text.trim() || sending !== null}
+        aria-busy={sending !== null}
+        onClick={submit}
+        aria-label="Send"
+      />
     </div>
   );
 }

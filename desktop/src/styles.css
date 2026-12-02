@@ -389,6 +389,11 @@ button {
     transform: rotate(360deg);
   }
 }
+/* On the filled button the spinner takes the colour of the button's text. */
+.btn-primary .spinner {
+  border-color: rgba(11, 16, 32, 0.25);
+  border-top-color: currentColor;
+}
 
 .dot {
   display: inline-flex;

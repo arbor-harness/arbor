@@ -7,7 +7,7 @@ import { useStore } from '../store';
 import type { Schedule } from '../types';
 import { Modal } from './Dialogs';
 import { SpeechArea, useAfterSpeech } from './Dictation';
-import { Button, Field } from './ui';
+import { Button, Field, Spinner } from './ui';
 
 const PRESETS: { label: string; cron: string }[] = [
   { label: 'Every 15 minutes', cron: '*/15 * * * *' },
@@ -125,7 +125,7 @@ function NewSchedule({ onClose }: { onClose(): void }) {
   const ready = question.trim() !== '' && fields === 5 && cards.some((c) => c.id === card);
   const chosen = cards.find((c) => c.id === card);
   // Pressed while still talking, it goes ahead once the last words are in.
-  const create = useAfterSpeech(() => {
+  const [create, waiting] = useAfterSpeech(() => {
     if (!ready) return;
     send({ type: 'create_schedule', draft: { card, question: question.trim(), cron: cron.trim() } });
     onClose();
@@ -141,7 +141,9 @@ function NewSchedule({ onClose }: { onClose(): void }) {
           <Button onClick={onClose}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={!ready}
+            disabled={!ready || waiting !== null}
+            icon={waiting !== null ? <Spinner size={13} /> : undefined}
+            aria-busy={waiting !== null}
             onClick={create}
           >
             Create schedule
