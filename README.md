@@ -149,6 +149,10 @@ Nothing a team has done is lost when Arbor closes, whether it was closed, crashe
   is the conversation boiled down to what matters for going on with it. It shows across the
   top of the feature and on its card, it is kept with the board, and it is what the architect
   is handed after an interruption.
+- **What shipped.** Whenever the architect pushes commits or opens a pull request, it tells
+  Arbor, and the feature keeps a link to each under *Shipped*, with a count on its card. Arbor
+  checks commits against the feature's repository first: a commit is linked only once a remote
+  branch holds it, at the remote's web address. Links stay when the feature is started again.
 - **Nothing runs unseen.** If Arbor dies without stopping its agents, they would carry on with
   nobody watching. The next time it opens it finds them and stops them, so that what is on
   screen is what is true.
@@ -158,7 +162,7 @@ Where things are kept, all in the app's data folder beside each other (or beside
 
 | What | Where |
 | --- | --- |
-| Features, teams, stages, schedules, added accounts, progress notes | `board.json`, rewritten whole on each change |
+| Features, teams, stages, schedules, added accounts, progress notes, shipped links | `board.json`, rewritten whole on each change |
 | What every session's agents did | `arbor.db`, an SQLite database: one row per thing that happened |
 | The architect's conversation itself | the CLI's own files; Arbor keeps its id |
 

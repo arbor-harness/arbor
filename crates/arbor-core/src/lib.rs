@@ -13,6 +13,7 @@
 //! - [`schedule`]: questions put to a session on a timer.
 //! - `signin`: running a CLI's own sign-in for the person.
 //! - [`suggest`]: having the architect propose its own team for a feature.
+//! - [`shipped`]: the commits and pull requests a feature's agents shipped, as links.
 //! - [`history`]: what every session's agents did, kept on disk as it happens.
 //! - [`hub`]: all of the above as one running application that interfaces send commands to
 //!   and receive updates from.
@@ -32,6 +33,7 @@ pub mod plan;
 mod process;
 pub mod run;
 pub mod schedule;
+pub mod shipped;
 mod signin;
 pub mod suggest;
 mod tools;

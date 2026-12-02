@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{AgentSpec, PermissionMode, Role, Stage};
 use crate::schedule::{Schedule, ScheduleDraft};
+use crate::shipped::Shipped;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -112,6 +113,10 @@ pub struct Card {
     /// Where the work stands, in the architect's own words, as it last noted it.
     #[serde(default)]
     pub progress: Option<ProgressNote>,
+    /// The commits and pull requests its agents shipped, oldest first. They stay when the
+    /// feature is started again: the work they point at is still there.
+    #[serde(default)]
+    pub shipped: Vec<Shipped>,
 }
 
 /// The architect's own short account of where a feature's work stands. It is a conversation
@@ -260,6 +265,7 @@ impl Board {
             permission_mode: draft.permission_mode,
             session: None,
             progress: None,
+            shipped: Vec::new(),
         });
         id
     }

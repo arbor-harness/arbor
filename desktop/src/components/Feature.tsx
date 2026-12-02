@@ -1,13 +1,14 @@
 // One feature: its agents as a tree, and under it either the selected agent's terminal or the
 // feature's brief and team design.
 
-import { ArrowDown, ArrowLeft, ArrowUp, CircleCheck, Folder, FolderOpen, Play, Plus, ScrollText, SendHorizontal, Square, Trash2, UserMinus } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, CircleCheck, ExternalLink, Folder, FolderOpen, Play, Plus, ScrollText, SendHorizontal, Square, Trash2, UserMinus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ago, count, duration, shortModel } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
 import { useStore } from '../store';
 import { addStage, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, removeStage, renameInStages, stageOf, teamProblem, times } from '../team';
 import { COLUMNS, type ApprovalView, type Card, type CardDraft, type NodeView, type Role, type RunView } from '../types';
+import { openExternal } from '../api';
 import { ProviderProblem } from './Accounts';
 import { AgentTree, type TreeItem, type TreeLane } from './AgentTree';
 import { SpeechArea, useAfterSpeech } from './Dictation';
@@ -181,6 +182,8 @@ export function Feature({ card }: { card: Card }) {
         </details>
       )}
 
+      {card.shipped.length > 0 && <ShippedLinks shipped={card.shipped} />}
+
       <div className="tabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === 'activity'} className={tab === 'activity' ? 'is-active' : ''} disabled={!run} onClick={() => setTab('activity')}>
           Agents at work
@@ -198,6 +201,32 @@ export function Feature({ card }: { card: Card }) {
       )}
       {toldOpen && run && <SessionToldDialog card={card} run={run} onClose={() => setToldOpen(false)} />}
     </div>
+  );
+}
+
+/** Links to what the feature's agents shipped: the pull requests and pushed commits, newest first. */
+function ShippedLinks({ shipped }: { shipped: Card['shipped'] }) {
+  return (
+    <section className="shipped" aria-label="Shipped">
+      <span className="shipped-title">Shipped</span>
+      <ul>
+        {[...shipped].reverse().map((link) => (
+          <li key={link.url}>
+            <a
+              href={link.url}
+              title={`${link.url}\nnoted ${ago(link.at_ms)}`}
+              onClick={(event) => {
+                event.preventDefault();
+                openExternal(link.url);
+              }}
+            >
+              <span className="shipped-label">{link.label}</span>
+              <ExternalLink size={11} />
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

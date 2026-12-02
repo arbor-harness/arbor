@@ -64,6 +64,16 @@ export interface Card extends CardDraft {
   session: string | null;
   /** Where the work stands, in the architect's own words, as it last noted it. */
   progress: ProgressNote | null;
+  /** The commits and pull requests its agents shipped, oldest first, checked by Arbor. */
+  shipped: Shipped[];
+}
+
+/** One thing a feature's agents shipped: a pull request, or a pushed commit. */
+export interface Shipped {
+  url: string;
+  /** "Pull request #12", or a commit's short id and subject. */
+  label: string;
+  at_ms: number;
 }
 
 /** The architect's short account of where a feature's work stands. It outlives a restart. */

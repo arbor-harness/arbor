@@ -22,6 +22,7 @@ use crate::agent::{
     AgentSpec, PermissionMode, Provider, ProviderInfo, ProviderStatus, SignIn, ToolServer,
 };
 use crate::board::{Account, Board, Card, CardDraft, Column, ProgressNote, TeamDesign};
+use crate::shipped::{self, Shipped};
 use crate::history::History;
 use crate::plan::{Gate, PlanView};
 use crate::event::{
@@ -586,6 +587,25 @@ fn tool_specs() -> Vec<ToolSpec> {
                 "additionalProperties": false,
             }),
         },
+        ToolSpec {
+            name: "note_shipped",
+            description: "Record work you have shipped, so the person sees links to it on the \
+                          feature: each pull request you open, and each commit you push. Arbor \
+                          checks commits against the repository and links them only once they \
+                          have been pushed. Call it right after each push or pull request.",
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "links": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Pull request web addresses, and ids of pushed commits (full or short).",
+                    },
+                },
+                "required": ["links"],
+                "additionalProperties": false,
+            }),
+        },
     ]
 }
 
@@ -647,6 +667,13 @@ enum Message {
         card: u64,
         generation: u64,
         event: AgentEvent,
+    },
+    /// What an agent said it shipped has been checked against the repository.
+    ShippedChecked {
+        card: u64,
+        links: Vec<Shipped>,
+        problems: Vec<String>,
+        reply: oneshot::Sender<ToolReply>,
     },
     AskFinished {
         ask: u64,
@@ -750,6 +777,9 @@ impl State {
                     Some(Message::Command(command)) => self.command(command),
                     Some(Message::Agent { card, generation, event }) => {
                         self.agent_event(card, generation, event);
+                    }
+                    Some(Message::ShippedChecked { card, links, problems, reply }) => {
+                        self.shipped_checked(card, links, problems, reply);
                     }
                     Some(Message::AskFinished { ask, token, outcome }) => {
                         self.ask_finished(ask, token, outcome);
@@ -1495,6 +1525,9 @@ impl State {
         let reply = match call.name.as_str() {
             "list_sessions" => ToolReply::ok(self.list_sessions(call.caller.card)),
             "note_progress" => self.note_progress(call.caller.card, &call.arguments),
+            "note_shipped" => {
+                return self.note_shipped(call.caller.card, &call.arguments, call.reply);
+            }
             "ask_session" => return self.ask_session(call.caller, &call.arguments, call.reply),
             other => ToolReply::error(format!("There is no tool named {other}.")),
         };
@@ -1528,6 +1561,87 @@ impl State {
             history.compact(card);
         }
         ToolReply::ok("Noted. The person can see it, and it will be here if the work has to be picked up again.".to_owned())
+    }
+
+    /// Check what an agent says it shipped against the feature's repository, off the hub's
+    /// own thread since git may take a moment; [`Self::shipped_checked`] keeps the result.
+    fn note_shipped(&mut self, card: u64, arguments: &Value, reply: oneshot::Sender<ToolReply>) {
+        let said: Vec<String> = match &arguments["links"] {
+            Value::Array(items) => items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            Value::String(one) => vec![one.clone()],
+            _ => Vec::new(),
+        };
+        if said.iter().all(|item| item.trim().is_empty()) {
+            let _ = reply.send(ToolReply::error(
+                "Give the pull request addresses or pushed commit ids.".to_owned(),
+            ));
+            return;
+        }
+        let Some(cwd) = self.board.card(card).map(|card| PathBuf::from(&card.cwd)) else {
+            let _ = reply.send(ToolReply::error("That feature no longer exists.".to_owned()));
+            return;
+        };
+        let messages = self.messages.clone();
+        tokio::spawn(async move {
+            let (links, problems) = shipped::resolve(&cwd, &said, now_ms()).await;
+            match messages.upgrade() {
+                Some(messages) => {
+                    let _ = messages.send(Message::ShippedChecked {
+                        card,
+                        links,
+                        problems,
+                        reply,
+                    });
+                }
+                None => {
+                    let _ = reply.send(ToolReply::error("Arbor is shutting down.".to_owned()));
+                }
+            }
+        });
+    }
+
+    /// Keep the links made from what an agent shipped, and tell it what could not be linked.
+    fn shipped_checked(
+        &mut self,
+        card: u64,
+        links: Vec<Shipped>,
+        problems: Vec<String>,
+        reply: oneshot::Sender<ToolReply>,
+    ) {
+        let Some(saved) = self.board.card_mut(card) else {
+            let _ = reply.send(ToolReply::error("That feature no longer exists.".to_owned()));
+            return;
+        };
+        let mut kept = Vec::new();
+        for link in links {
+            if !saved.shipped.iter().any(|known| known.url == link.url) {
+                kept.push(link.url.clone());
+                saved.shipped.push(link);
+            }
+        }
+        if !kept.is_empty() {
+            self.board_dirty = true;
+        }
+        let mut told = if kept.is_empty() {
+            "Nothing new was added to the feature.".to_owned()
+        } else {
+            format!(
+                "Added to the feature, for the person to follow:\n{}",
+                kept.join("\n")
+            )
+        };
+        if !problems.is_empty() {
+            told.push_str(&format!("\n\nNot added:\n{}", problems.join("\n")));
+        }
+        let _ = reply.send(if kept.is_empty() && !problems.is_empty() {
+            ToolReply::error(told)
+        } else {
+            ToolReply::ok(told)
+        });
     }
 
     /// The other sessions an agent could ask, as the JSON it is shown.
@@ -2114,7 +2228,9 @@ const PROGRESS_BRIEF: &str = "Keep a note of where the work stands with the note
     of the arbor tools: what is done, and what is left. Make one whenever a stage or any \
     substantial piece of the work is finished, and before you stop. The note is what the person \
     sees at a glance, and what you are handed to pick the work up from if the application is \
-    closed in the middle of it, so write it for someone who has not read this conversation.";
+    closed in the middle of it, so write it for someone who has not read this conversation. \
+    Whenever you push commits or open a pull request, record them with the note_shipped tool, \
+    so the person has links to the work itself.";
 
 /// What is known of a provider before its CLI has been asked anything.
 fn unchecked(provider: &dyn Provider) -> ProviderInfo {
@@ -3441,6 +3557,29 @@ mod tests {
         };
         assert!(f.root_entries(card.id).await.iter().any(stood));
 
+        // It says what it shipped, and the feature keeps links to it, each once.
+        assert!(told.contains("note_shipped"), "{told}");
+        let pr = "https://github.com/jo/arbor/pull/7";
+        let shipped = call_tool(&server, "note_shipped", json!({ "links": [pr, "deadbeef"] }))
+            .await
+            .unwrap();
+        assert!(shipped.contains(pr) && shipped.contains("no commit deadbeef"), "{shipped}");
+        let again = call_tool(&server, "note_shipped", json!({ "links": [pr] }))
+            .await
+            .unwrap();
+        assert!(again.starts_with("Nothing new"), "{again}");
+        let unknown = call_tool(&server, "note_shipped", json!({ "links": ["deadbeef"] })).await;
+        assert!(unknown.is_err());
+        assert!(call_tool(&server, "note_shipped", json!({ "links": [] })).await.is_err());
+        let card = f
+            .next(|change| match change {
+                Change::Board { cards } if !cards[0].shipped.is_empty() => Some(cards[0].clone()),
+                _ => None,
+            })
+            .await;
+        assert_eq!(card.shipped.len(), 1);
+        assert_eq!(card.shipped[0].label, "Pull request #7");
+
         // The application dies: no goodbyes, nothing stopped in good order.
         let id = card.id;
         let shown_before = f.root_entries(id).await;
@@ -3467,6 +3606,7 @@ mod tests {
         let snapshot = f.hub.snapshot().await.unwrap();
         assert_eq!(snapshot.cards[0].column, Column::InProgress);
         assert_eq!(snapshot.cards[0].progress, Some(note));
+        assert_eq!(snapshot.cards[0].shipped, card.shipped, "the links outlive it too");
         let run = &snapshot.runs[0].run;
         assert!(run.interrupted && !run.live);
         assert_eq!(run.status, RunStatus::Ended);

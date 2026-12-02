@@ -11,7 +11,7 @@ import {
 } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Folder, Play, Plus, Users } from 'lucide-react';
+import { ExternalLink, Folder, Play, Plus, Users } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { count, folderName, shortModel } from '../format';
 import { shortProvider } from '../team';
@@ -189,6 +189,12 @@ function CardFace({ card, run, lifted }: { card: Card; run: RunView | undefined;
           <Users size={12} />
           {workers.length ? `Architect + ${workers.length}` : 'Architect decides'}
         </span>
+        {card.shipped.length > 0 && (
+          <span className="card-meta card-shipped" title={`Shipped:\n${card.shipped.map((link) => link.label).join('\n')}`}>
+            <ExternalLink size={12} />
+            {card.shipped.length} shipped
+          </span>
+        )}
         {agents > 1 && <span className="card-meta">{agents} agents</span>}
         {tokens > 0 && <span className="card-meta">{count(tokens)} tok</span>}
         {providers.length > 1 && <span className="card-meta card-provider">{shortProvider(providers, card.team.provider)}</span>}
