@@ -36,7 +36,7 @@ function NewFeatureForm() {
   // On a project's board, that project's folder.
   const project = useStore((s) => s.project);
   const [cwd, setCwd] = useState(() => project ?? (rememberedFolder() || defaultCwd));
-  const [team, setTeam] = useState<'starter' | 'suggested' | 'none'>('starter');
+  const [team, setTeam] = useState<'starter' | 'suggested' | 'none'>('none');
   // Whatever the last feature was given: someone who lets agents work freely means it every time.
   const [mode, setMode] = useState<PermissionMode>(rememberedMode);
   const [lean, setLean] = useState(rememberedLean);
