@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { defaultLine, effortOn, findModel, usualModel } from '../models';
 import { projectOf } from '../projects';
 import { useStore } from '../store';
-import { agentRunsOn, emptyTeam, firstProvider, inOrder, kindOf, moveTeam, permissionChoices, planLine, rememberCopy, rememberFolder, rememberMode, rememberedCopy, rememberedFolder, rememberedMode, runByArbor, starterTeam } from '../team';
+import { agentRunsOn, emptyTeam, firstProvider, inOrder, kindOf, moveTeam, permissionChoices, planLine, rememberFolder, rememberMode, rememberedFolder, rememberedMode, runByArbor, starterTeam } from '../team';
 import { titleFrom } from '../title';
 import type { PermissionMode, ProviderInfo, TeamDesign } from '../types';
 import { ProviderProblem } from './Accounts';
@@ -36,7 +36,6 @@ function NewFeatureForm() {
   // On a project's board, that project's folder.
   const project = useStore((s) => s.project);
   const [cwd, setCwd] = useState(() => project ?? (rememberedFolder() || defaultCwd));
-  const [ownCopy, setOwnCopy] = useState(rememberedCopy);
   const [team, setTeam] = useState<'starter' | 'suggested' | 'none'>('none');
   // Whatever the last feature was given: someone who lets agents work freely means it every time.
   const [mode, setMode] = useState<PermissionMode>(rememberedMode);
@@ -138,12 +137,10 @@ function NewFeatureForm() {
         team: designed,
         permission_mode: mode,
         ticket: null,
-        own_copy: ownCopy,
       },
       start,
     });
     rememberMode(mode);
-    rememberCopy(ownCopy);
     rememberFolder(cwd);
     // Created from one project's board for another folder: go where it went.
     if (project !== null && projectOf(cwd) !== project) useStore.getState().openProject(projectOf(cwd));
@@ -219,11 +216,6 @@ function NewFeatureForm() {
             </Button>
           )}
         </div>
-        <label className="check" title="Arbor makes a git worktree beside the project, on a branch made for this feature, and removes it once the feature is done and its work is merged.">
-          <input type="checkbox" checked={ownCopy} onChange={(e) => setOwnCopy(e.target.checked)} />
-          <span>Work in a copy of its own</span>
-          <span className="check-note">so features in one project stay out of each other's way. Needs git.</span>
-        </label>
       </Field>
 
       {providers.length > 1 && (

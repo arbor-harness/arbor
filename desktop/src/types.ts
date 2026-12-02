@@ -91,8 +91,6 @@ export interface CardDraft {
   permission_mode: PermissionMode;
   /** The ticket it is for in a tracker outside Arbor, such as Linear: its web address, or its id there. */
   ticket?: string | null;
-  /** Whether its agents work in a copy of the project of their own, rather than in the folder itself. */
-  own_copy?: boolean;
 }
 
 /** A feature's own copy of its project: a git worktree on a branch made for it. */

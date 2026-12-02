@@ -1,8 +1,8 @@
 //! A feature's own copy of its project: a git worktree on a branch of its own.
 //!
-//! Two features started in one folder edit the same files at once. A feature that asks for a
-//! copy of its own is given a worktree beside the project instead, on a new branch cut from
-//! where the project stood, and its agents work there. The application made the copy, so it
+//! Two features started in one folder edit the same files at once. So every feature is given
+//! a worktree beside the project instead, on a new branch cut from where the project stood,
+//! and all its agents work there. The application made the copy, so it
 //! is the application's to take away again: when the feature is done or deleted, and only when
 //! nothing in it would be lost by that.
 

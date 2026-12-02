@@ -2220,25 +2220,21 @@ impl State {
                 card.title, card.cwd
             ));
         }
-        // Its own copy of the project, made now if it is to have one and has none, or if the
-        // one it had is gone.
+        // Its own copy of the project, made now if it has none or the one it had is gone.
+        // Every feature works in one, its whole team with it. The exception is a feature from
+        // before that was so, with a conversation already had in the folder itself: it stays.
         let mut card = card;
         let mut said = Vec::new();
         let gone = card
             .copy
             .as_ref()
             .is_some_and(|copy| !Path::new(&copy.place).is_dir());
-        if gone || (card.copy.is_none() && card.own_copy) {
+        if gone || (card.copy.is_none() && (card.own_copy || card.session.is_none())) {
             let folder = Path::new(&card.cwd);
             card.copy = None;
-            if !own_copy::possible(folder) {
-                said.push((
-                    NoticeLevel::Warn,
-                    "This feature was to have its own copy of the project, but its folder is \
-                     not in a git repository, so its agents work in the folder itself."
-                        .to_owned(),
-                ));
-            } else {
+            // A folder that is not in a git repository has nothing to make a copy with: its
+            // agents work in the folder itself.
+            if own_copy::possible(folder) {
                 let unsaved = own_copy::uncommitted(folder);
                 match own_copy::make(folder, id, &card.title) {
                     Ok(copy) => {
@@ -3548,8 +3544,6 @@ impl State {
             },
             permission_mode: from.map(|from| from.permission_mode).unwrap_or_default(),
             ticket: ticket.map(str::to_owned),
-            // A feature added by one that has a copy of its own gets one too.
-            own_copy: from.is_some_and(|from| from.own_copy),
         };
         let id = self.board.add(draft);
         self.board_dirty = true;
@@ -3593,7 +3587,6 @@ impl State {
             permission_mode: card.permission_mode,
             // An empty one takes the ticket off.
             ticket: ticket.map(str::to_owned).or(card.ticket),
-            own_copy: card.own_copy,
         };
         self.board.edit(card.id, draft);
         self.board_dirty = true;
@@ -5331,7 +5324,6 @@ mod tests {
             team: TeamDesign::default(),
             permission_mode: PermissionMode::Default,
             ticket: None,
-            own_copy: false,
         }
     }
 
@@ -5467,7 +5459,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_feature_with_its_own_copy_works_there_and_the_copy_goes_when_it_is_done() {
+    async fn a_feature_works_in_its_own_copy_and_the_copy_goes_when_it_is_done() {
         let mut f = fixture();
         let project = f.dir.path().join("shop");
         std::fs::create_dir_all(&project).unwrap();
@@ -5490,7 +5482,6 @@ mod tests {
         f.hub.command(Command::CreateCard {
             draft: CardDraft {
                 cwd: project.display().to_string(),
-                own_copy: true,
                 ..draft("Add search")
             },
             start: true,

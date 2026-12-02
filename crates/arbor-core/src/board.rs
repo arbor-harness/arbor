@@ -161,7 +161,9 @@ pub struct Card {
     #[serde(default)]
     pub ticket: Option<String>,
     /// Whether its agents are to work in a copy of the project of their own, rather than in
-    /// its folder beside whatever else is at work there.
+    /// its folder beside whatever else is at work there. So for every feature made since
+    /// features were all given one; not for one made before that, which goes on working where
+    /// its conversation was had.
     #[serde(default)]
     pub own_copy: bool,
     /// That copy, once it has been made: from the feature's first start until it is taken away.
@@ -307,9 +309,6 @@ pub struct CardDraft {
     /// The ticket it is for in a tracker outside Arbor, if any: see [`Card::ticket`].
     #[serde(default)]
     pub ticket: Option<String>,
-    /// Whether its agents work in a copy of the project of their own: see [`Card::own_copy`].
-    #[serde(default)]
-    pub own_copy: bool,
 }
 
 /// A ticket as it is kept: without the space around it, and not at all when nothing is left.
@@ -436,7 +435,7 @@ impl Board {
             }],
             started_from: None,
             ticket: tidy_ticket(draft.ticket),
-            own_copy: draft.own_copy,
+            own_copy: true,
             copy: None,
         });
         id
@@ -457,7 +456,6 @@ impl Board {
         card.team = draft.team;
         card.permission_mode = draft.permission_mode;
         card.ticket = tidy_ticket(draft.ticket);
-        card.own_copy = draft.own_copy;
         true
     }
 
@@ -646,7 +644,6 @@ mod tests {
             team: TeamDesign::default(),
             permission_mode: PermissionMode::Default,
             ticket: None,
-            own_copy: false,
         }
     }
 

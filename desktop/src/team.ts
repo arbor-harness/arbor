@@ -280,25 +280,6 @@ export function rememberMode(mode: PermissionMode): void {
   }
 }
 
-const REMEMBERED_COPY = 'arbor-own-copy';
-
-/** Whether the last feature was given its own copy of the project, to start the next one the same way. */
-export function rememberedCopy(): boolean {
-  try {
-    return localStorage.getItem(REMEMBERED_COPY) === 'yes';
-  } catch {
-    return false;
-  }
-}
-
-export function rememberCopy(own: boolean): void {
-  try {
-    localStorage.setItem(REMEMBERED_COPY, own ? 'yes' : 'no');
-  } catch {
-    // Nowhere to keep it: the next feature starts in the folder itself.
-  }
-}
-
 const REMEMBERED_FOLDER = 'arbor-folder';
 
 /** The folder the last feature was created in, to start the next one on; blank if none. */

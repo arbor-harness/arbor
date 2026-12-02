@@ -291,7 +291,6 @@ function useDraft(card: Card) {
     team: card.team,
     permission_mode: card.permission_mode,
     ticket: card.ticket ?? null,
-    own_copy: card.own_copy ?? false,
   }));
   const latest = useRef(draft);
   const timer = useRef<number | undefined>(undefined);
@@ -723,16 +722,10 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                 </Button>
               )}
             </div>
-            {card.copy ? (
+            {card.copy && (
               <span className="check-note">
                 Its agents work in a copy of their own at <span className="mono">{card.copy.root}</span>, on the branch <span className="mono">{card.copy.branch}</span>.
               </span>
-            ) : (
-              <label className="check" title="Arbor makes a git worktree beside the project, on a branch made for this feature, and removes it once the feature is done and its work is merged.">
-                <input type="checkbox" checked={draft.own_copy ?? false} onChange={(e) => change({ own_copy: e.target.checked })} />
-                <span>Work in a copy of its own</span>
-                <span className="check-note">made when the feature starts. Needs git.</span>
-              </label>
             )}
           </Field>
           <Field label="Ticket" hint="The ticket this is for in a tracker such as Linear, by its web address. Agents with that tracker’s tools use it to keep the two in step.">
