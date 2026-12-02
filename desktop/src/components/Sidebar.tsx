@@ -1,7 +1,7 @@
 import { CalendarClock, Mic, ScrollText, SquareKanban } from 'lucide-react';
 import { chosenModel, dictationProblem, useDictation } from '../dictation';
 import { useStore } from '../store';
-import type { RateLimit } from '../types';
+import type { Column, RateLimit } from '../types';
 import { inOrder } from '../team';
 import { ToneDot, runTone, workingLine } from './ui';
 
@@ -11,6 +11,10 @@ const WINDOWS: Record<string, string> = {
   seven_day: '7-day limit',
   seven_day_overage_included: 'Fable limit',
 };
+
+// Where a session sits in the list, by the column its card is in. A card moves to Review by
+// itself once its agents hand the work back.
+const SESSION_ORDER: Record<Column, number> = { review: 0, in_progress: 1, backlog: 2, done: 3 };
 
 export function Sidebar() {
   const cards = useStore((s) => s.cards);
@@ -24,10 +28,11 @@ export function Sidebar() {
   // A session that turned out to be billed per token, by provider. Worth knowing at a glance.
   const billed = new Set(cards.filter((card) => runs[card.id]?.info?.auth.kind === 'api_key').map((card) => card.team.provider));
 
-  // What has agents attached, in the order it was created. Each keeps its place whatever its
-  // agents do: a session that finishes changes its mark, and must not move the others out from
-  // under the eye or the pointer of someone busy with another one.
-  const sessions = cards.filter((card) => runs[card.id]).sort((a, b) => a.id - b.id);
+  // What has agents attached: what is ready for the person to review first, then what is being
+  // worked on, and what is done last. Within each, in the order it was created.
+  const sessions = cards
+    .filter((card) => runs[card.id])
+    .sort((a, b) => SESSION_ORDER[a.column] - SESSION_ORDER[b.column] || a.id - b.id);
 
   return (
     <aside className="sidebar">
