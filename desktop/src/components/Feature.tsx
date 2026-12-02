@@ -4,7 +4,6 @@
 import { ArrowDown, ArrowLeft, ArrowUp, CircleCheck, ExternalLink, Folder, FolderOpen, Play, Plus, ScrollText, SendHorizontal, Square, Trash2, UserMinus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ago, count, duration, when } from '../format';
-import { moveVerb, useNow } from '../moves';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
 import { projectOf } from '../projects';
 import { useStore } from '../store';
@@ -16,12 +15,12 @@ import { AgentTree, type TreeItem, type TreeLane } from './AgentTree';
 import { SpeechArea, useAfterSpeech } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
 import { ModelSwitch, modelOf } from './ModelSwitch';
+import { NotesPane, NotesTab } from './Notes';
 import { SessionToldDialog } from './SystemPrompt';
-import { Prose } from './Prose';
 import { Terminal } from './Terminal';
 import { Button, Chip, Field, NodeMark, ToneDot, busyAgents, runTone, toneLabel } from './ui';
 
-type Tab = 'activity' | 'design';
+type Tab = 'activity' | 'notes' | 'design';
 
 /** The part of a team being edited: the architect, a worker by position, or a stage by position. */
 type Part = 'architect' | number | { stage: number };
@@ -42,9 +41,14 @@ export function Feature({ card }: { card: Card }) {
   /** Reading what this session's architect was told from its start. */
   const [toldOpen, setToldOpen] = useState(false);
 
-  // The moment agents start, show what they are doing.
+  const lastMove = (card.moves ?? []).at(-1);
+  /** When the feature was completed, if it sits in Done because of its latest move. */
+  const doneAt = card.column === 'done' && lastMove?.column === 'done' ? lastMove.at_ms : null;
+  const noteCount = (card.progress ? 1 : 0) + (card.earlier_notes ?? []).length;
+
+  // The moment agents start, show what they are doing; someone reading the notes stays on them.
   const hasRun = run !== undefined;
-  useEffect(() => setTab(hasRun ? 'activity' : 'design'), [hasRun]);
+  useEffect(() => setTab((t) => (t === 'notes' ? t : hasRun ? 'activity' : 'design')), [hasRun]);
 
   // Pressed while the brief is still being talked into, it starts once the last words are in.
   const start = useAfterSpeech(() => {
@@ -98,7 +102,10 @@ export function Feature({ card }: { card: Card }) {
         <div className="feature-title">
           <h1>{draft.title || 'Untitled feature'}</h1>
           <div className="feature-chips">
-            <Chip tone={card.column}>{column.label}</Chip>
+            <Chip tone={card.column} title={doneAt !== null ? new Date(doneAt).toLocaleString() : undefined}>
+              {column.label}
+              {doneAt !== null && ` · ${when(doneAt)}`}
+            </Chip>
             {run && (
               <Chip tone={tone}>
                 <ToneDot tone={tone} />
@@ -172,32 +179,15 @@ export function Feature({ card }: { card: Card }) {
           </Button>
         </div>
       )}
-      {card.progress && (
-        <details className="progress-note" open={!run?.live}>
-          <summary>
-            <span className="progress-note-title">Where it stands</span>
-            <span className="progress-note-left">{card.progress.left ? `Left: ${card.progress.left}` : 'Nothing left'}</span>
-            <span className="progress-note-when">noted {ago(card.progress.at_ms)}</span>
-          </summary>
-          <dl>
-            <dt>Done</dt>
-            <dd>
-              <Prose text={card.progress.done || 'Nothing yet.'} folder={card.cwd} />
-            </dd>
-            <dt>Left</dt>
-            <dd>
-              <Prose text={card.progress.left || 'Nothing.'} folder={card.cwd} />
-            </dd>
-          </dl>
-        </details>
-      )}
-
       {card.shipped.length > 0 && <ShippedLinks shipped={card.shipped} />}
-      {(card.moves ?? []).length > 0 && <MoveTrail moves={card.moves} />}
 
       <div className="tabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === 'activity'} className={tab === 'activity' ? 'is-active' : ''} disabled={!run} onClick={() => setTab('activity')}>
           Agents at work
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'notes'} className={tab === 'notes' ? 'is-active' : ''} onClick={() => setTab('notes')}>
+          Notes
+          {noteCount > 0 && <span className="tabs-count">{noteCount}</span>}
         </button>
         <button type="button" role="tab" aria-selected={tab === 'design'} className={tab === 'design' ? 'is-active' : ''} onClick={() => setTab('design')}>
           Brief and team
@@ -209,6 +199,7 @@ export function Feature({ card }: { card: Card }) {
         <Activity
           card={card}
           run={run}
+          onOpenNotes={() => setTab('notes')}
           onSwitch={(change) => {
             // What was being changed in the brief and team is saved first, then joined by
             // this, so that neither undoes the other.
@@ -216,32 +207,13 @@ export function Feature({ card }: { card: Card }) {
             adopt((draft) => ({ team: change(draft.team) }));
           }}
         />
+      ) : tab === 'notes' ? (
+        <NotesTab card={card} />
       ) : (
         <Design card={card} draft={draft} change={change} selected={designing} select={setDesigning} />
       )}
       {toldOpen && run && <SessionToldDialog card={card} run={run} onClose={() => setToldOpen(false)} />}
     </div>
-  );
-}
-
-/** When the feature was made and each time it changed column, oldest first. */
-function MoveTrail({ moves }: { moves: Card['moves'] }) {
-  useNow();
-  return (
-    <section className="move-trail" aria-label="History">
-      <span className="move-trail-title">History</span>
-      <ol>
-        {moves.map((move, i) => (
-          <li key={`${move.at_ms}-${i}`} className={`move-${move.column}`} title={new Date(move.at_ms).toLocaleString()}>
-            <span className={`column-pip pip-${move.column}`} />
-            <span className="move-verb">{moveVerb(move, i === 0)}</span>
-            <span className="move-when">
-              {ago(move.at_ms)} · {when(move.at_ms)}
-            </span>
-          </li>
-        ))}
-      </ol>
-    </section>
   );
 }
 
@@ -311,7 +283,7 @@ function useDraft(card: Card) {
 // ---------------------------------------------------------------------------------------------
 // Agents at work
 
-function Activity({ card, run, onSwitch }: { card: Card; run: RunView; onSwitch(change: (team: TeamDesign) => TeamDesign): void }) {
+function Activity({ card, run, onSwitch, onOpenNotes }: { card: Card; run: RunView; onSwitch(change: (team: TeamDesign) => TeamDesign): void; onOpenNotes(): void }) {
   const selected = useStore((s) => s.selectedNode[card.id] ?? 0);
   const selectNode = useStore((s) => s.selectNode);
   const entries = useStore((s) => s.transcripts[card.id]?.[selected]);
@@ -352,16 +324,19 @@ function Activity({ card, run, onSwitch }: { card: Card; run: RunView; onSwitch(
 
   return (
     <div className="feature-body">
-      <section className="tree-pane" aria-label="Agents">
-        <AgentTree
-          items={items}
-          root="0"
-          lanes={lanes}
-          selected={String(node.id)}
-          // A stage is not an agent: only agents have a terminal to show.
-          onSelect={(id) => /^\d+$/.test(id) && selectNode(card.id, Number(id))}
-        />
-      </section>
+      <div className="tree-row">
+        <section className="tree-pane" aria-label="Agents">
+          <AgentTree
+            items={items}
+            root="0"
+            lanes={lanes}
+            selected={String(node.id)}
+            // A stage is not an agent: only agents have a terminal to show.
+            onSelect={(id) => /^\d+$/.test(id) && selectNode(card.id, Number(id))}
+          />
+        </section>
+        <NotesPane card={card} onOpenAll={onOpenNotes} />
+      </div>
 
       <section className="terminal-pane" aria-label={`Terminal of ${node.title}`}>
         <header className="terminal-head">

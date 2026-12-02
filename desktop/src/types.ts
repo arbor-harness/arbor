@@ -66,6 +66,8 @@ export interface Card extends CardDraft {
   session: string | null;
   /** Where the work stands, in the architect's own words, as it last noted it. */
   progress: ProgressNote | null;
+  /** The notes before the current one, oldest first. */
+  earlier_notes: ProgressNote[];
   /** The commits and pull requests its agents shipped, oldest first, checked by Arbor. */
   shipped: Shipped[];
   /** When it was made and each time it changed column since, oldest first. Empty for cards

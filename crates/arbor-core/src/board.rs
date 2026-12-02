@@ -117,6 +117,10 @@ pub struct Card {
     /// Where the work stands, in the architect's own words, as it last noted it.
     #[serde(default)]
     pub progress: Option<ProgressNote>,
+    /// The notes before the current one, oldest first: how the work stood at each earlier point.
+    /// Cards saved before these were kept start with none.
+    #[serde(default)]
+    pub earlier_notes: Vec<ProgressNote>,
     /// The commits and pull requests its agents shipped, oldest first. They stay when the
     /// feature is started again: the work they point at is still there.
     #[serde(default)]
@@ -159,7 +163,43 @@ impl ProgressNote {
     }
 }
 
+/// How many earlier notes a card keeps; past that the oldest are dropped.
+const EARLIER_NOTES_KEPT: usize = 200;
+
 impl Card {
+    /// Note where the work stands now. The note before it joins the earlier ones.
+    pub fn note(&mut self, done: &str, left: &str) {
+        let new = ProgressNote {
+            done: done.to_owned(),
+            left: left.to_owned(),
+            at_ms: now_ms(),
+        };
+        if let Some(previous) = self.progress.take() {
+            // An agent repeating itself must not fill the history with copies.
+            if previous.done != new.done || previous.left != new.left {
+                self.keep_earlier(previous);
+            }
+        }
+        self.progress = Some(new);
+    }
+
+    /// Begin again with no current note. The one there was joins the earlier ones: it is of
+    /// no use to the new attempt, but the person can still read it. Says whether there was one.
+    pub fn shelve_note(&mut self) -> bool {
+        let Some(previous) = self.progress.take() else {
+            return false;
+        };
+        self.keep_earlier(previous);
+        true
+    }
+
+    /// Add to the earlier notes, dropping the oldest past the most kept.
+    fn keep_earlier(&mut self, note: ProgressNote) {
+        self.earlier_notes.push(note);
+        let extra = self.earlier_notes.len().saturating_sub(EARLIER_NOTES_KEPT);
+        self.earlier_notes.drain(..extra);
+    }
+
     /// How to start this card's architect.
     pub fn spec(&self) -> AgentSpec {
         let mut spec = AgentSpec {
@@ -296,6 +336,7 @@ impl Board {
             lean: draft.lean,
             session: None,
             progress: None,
+            earlier_notes: Vec::new(),
             shipped: Vec::new(),
             moves: vec![Move {
                 column: Column::Backlog,
@@ -467,6 +508,92 @@ mod tests {
         let json = r#"{"id":1,"title":"t","description":"","column":"done","cwd":"/w"}"#;
         let card: Card = serde_json::from_str(json).unwrap();
         assert!(card.moves.is_empty());
+    }
+
+    #[test]
+    fn a_card_keeps_the_notes_before_the_current_one() {
+        let mut board = Board::default();
+        let id = board.add(draft("a"));
+        let card = board.card_mut(id).unwrap();
+        card.note("one", "two");
+        card.note("three", "four");
+        card.note("five", "six");
+        let text = |n: &ProgressNote| (n.done.clone(), n.left.clone());
+        assert_eq!(
+            text(card.progress.as_ref().unwrap()),
+            ("five".into(), "six".into())
+        );
+        let earlier: Vec<_> = card.earlier_notes.iter().map(text).collect();
+        assert_eq!(
+            earlier,
+            [
+                ("one".into(), "two".into()),
+                ("three".into(), "four".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn repeating_a_note_does_not_add_to_the_earlier_ones() {
+        let mut board = Board::default();
+        let id = board.add(draft("a"));
+        let card = board.card_mut(id).unwrap();
+        card.note("one", "two");
+        card.note("one", "two");
+        assert!(card.earlier_notes.is_empty());
+        let current = card.progress.as_ref().unwrap();
+        assert_eq!(
+            (current.done.as_str(), current.left.as_str()),
+            ("one", "two")
+        );
+    }
+
+    #[test]
+    fn shelving_the_note_keeps_it_among_the_earlier_ones() {
+        let mut board = Board::default();
+        let id = board.add(draft("a"));
+        let card = board.card_mut(id).unwrap();
+        assert!(!card.shelve_note());
+        assert!(card.progress.is_none() && card.earlier_notes.is_empty());
+        card.note("one", "two");
+        assert!(card.shelve_note());
+        assert!(card.progress.is_none());
+        assert_eq!(card.earlier_notes.len(), 1);
+        assert_eq!(card.earlier_notes[0].done, "one");
+        assert!(!card.shelve_note());
+        assert_eq!(card.earlier_notes.len(), 1);
+        card.note("three", "four");
+        assert_eq!(card.progress.as_ref().unwrap().done, "three");
+        assert_eq!(card.earlier_notes.len(), 1);
+        assert_eq!(card.earlier_notes[0].done, "one");
+    }
+
+    #[test]
+    fn a_card_saved_before_earlier_notes_were_kept_loads_with_none() {
+        let json = r#"{"id":1,"title":"t","description":"","column":"done","cwd":"/w"}"#;
+        let card: Card = serde_json::from_str(json).unwrap();
+        assert!(card.earlier_notes.is_empty());
+    }
+
+    #[test]
+    fn only_the_most_recent_earlier_notes_are_kept() {
+        let mut board = Board::default();
+        let id = board.add(draft("a"));
+        let card = board.card_mut(id).unwrap();
+        let total = EARLIER_NOTES_KEPT + 5;
+        for n in 0..=total {
+            card.note(&format!("done {n}"), "left");
+        }
+        assert_eq!(card.earlier_notes.len(), EARLIER_NOTES_KEPT);
+        assert_eq!(card.earlier_notes[0].done, "done 5");
+        assert_eq!(
+            card.earlier_notes.last().unwrap().done,
+            format!("done {}", total - 1)
+        );
+        assert_eq!(
+            card.progress.as_ref().unwrap().done,
+            format!("done {total}")
+        );
     }
 
     #[test]

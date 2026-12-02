@@ -687,8 +687,9 @@ fn tool_specs() -> Vec<ToolSpec> {
                           keeps the note with the feature, shows it to the person, and hands it \
                           back to you if the application is closed and the work has to be picked \
                           up again, so write it for someone who has not read the conversation. \
-                          Each note replaces the one before. Make one whenever a stage or any \
-                          substantial piece of the work is finished, and before you stop.",
+                          Each note takes the place of the one before as where the work stands; \
+                          the person can still read the earlier ones. Make one whenever a stage \
+                          or any substantial piece of the work is finished, and before you stop.",
             input: json!({
                 "type": "object",
                 "properties": {
@@ -1572,9 +1573,10 @@ impl State {
                         "Continuing the earlier conversation. What was said before this point is not shown here.",
                     );
                 } else {
-                    // Beginning again: the note of where the last attempt stood is of no use.
+                    // Beginning again: the note of where the last attempt stood is of no use
+                    // to the new one, so it stops being current, but stays among the earlier ones.
                     if let Some(saved) = self.board.card_mut(id)
-                        && saved.progress.take().is_some()
+                        && saved.shelve_note()
                     {
                         self.board_dirty = true;
                     }
@@ -2201,11 +2203,7 @@ impl State {
         let Some(saved) = self.board.card_mut(card) else {
             return ToolReply::error("That feature no longer exists.".to_owned());
         };
-        saved.progress = Some(ProgressNote {
-            done: done.to_owned(),
-            left: left.to_owned(),
-            at_ms: now_ms(),
-        });
+        saved.note(done, left);
         self.board_dirty = true;
         // A note closes a chapter of the work: it joins the record as that chapter's summary,
         // and the detail of the chapters before the last is folded away behind it.
@@ -4534,6 +4532,27 @@ mod tests {
             matches!(entry, Entry::Notice { text, .. } if text == "Where the work stood.\nDone: Parsed the input.\nLeft: Write the output.")
         };
         assert!(f.root_entries(card.id).await.iter().any(stood));
+        assert!(card.earlier_notes.is_empty());
+
+        // A second, different note moves the first into the earlier ones.
+        let second = call_tool(
+            &server,
+            "note_progress",
+            json!({ "done": "Wrote the output.", "left": "Nothing." }),
+        )
+        .await;
+        assert!(second.unwrap().starts_with("Noted."));
+        let card = f
+            .next(|change| match change {
+                Change::Board { cards } if cards[0].earlier_notes.len() == 1 => {
+                    Some(cards[0].clone())
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(card.earlier_notes[0].done, "Parsed the input.");
+        assert_eq!(card.progress.as_ref().unwrap().done, "Wrote the output.");
+        let note = card.progress.clone().unwrap();
 
         // It says what it shipped, and the feature keeps links to it, each once.
         assert!(told.contains("note_shipped"), "{told}");
@@ -4584,6 +4603,9 @@ mod tests {
         let snapshot = f.hub.snapshot().await.unwrap();
         assert_eq!(snapshot.cards[0].column, Column::InProgress);
         assert_eq!(snapshot.cards[0].progress, Some(note));
+        assert_eq!(snapshot.cards[0].earlier_notes, card.earlier_notes);
+        assert_eq!(snapshot.cards[0].earlier_notes.len(), 1);
+        assert_eq!(snapshot.cards[0].earlier_notes[0].done, "Parsed the input.");
         assert_eq!(snapshot.cards[0].shipped, card.shipped, "the links outlive it too");
         let run = &snapshot.runs[0].run;
         assert!(run.interrupted && !run.live);
@@ -4665,6 +4687,16 @@ mod tests {
         f.run_where(|run| run.live && run.nodes.len() == 2).await;
         let snapshot = f.hub.snapshot().await.unwrap();
         assert_eq!(snapshot.cards[0].progress, None);
+        let earlier: Vec<_> = snapshot.cards[0]
+            .earlier_notes
+            .iter()
+            .map(|n| n.done.as_str())
+            .collect();
+        assert_eq!(
+            earlier,
+            ["Parsed the input.", "Wrote the output."],
+            "the old note is kept"
+        );
         assert!(matches!(
             &snapshot.runs[0].transcripts[0][0],
             Entry::User { text, .. } if text.starts_with("Long work")
