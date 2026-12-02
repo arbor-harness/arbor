@@ -1509,6 +1509,9 @@ select:focus {
 .modal-text {
   color: var(--text-2);
 }
+.modal-text + .check {
+  margin-top: 14px;
+}
 .modal-foot {
   display: flex;
   justify-content: flex-end;

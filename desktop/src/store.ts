@@ -18,7 +18,28 @@ export interface Confirm {
   body: string;
   action: string;
   danger?: boolean;
+  /** Offers "Don't ask again", remembered under this name. Once ticked, `ask` runs it at once. */
+  skippable?: string;
   run: () => void;
+}
+
+const SKIPPED = 'arbor-skip-confirm:';
+
+/** Whether the person ticked "Don't ask again" on the confirmation kept under `name`. */
+export function isSkipped(name: string): boolean {
+  try {
+    return localStorage.getItem(SKIPPED + name) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function skipFromNowOn(name: string): void {
+  try {
+    localStorage.setItem(SKIPPED + name, '1');
+  } catch {
+    // Nowhere to keep it: the question is asked again next time.
+  }
 }
 
 interface State {
@@ -141,7 +162,10 @@ export const useStore = create<State>()((set, get) => ({
     const known = get().providers.find((p) => p.id === provider);
     if (known?.needs_sign_in && !known.sign_in && known.status !== 'checking') get().send({ type: 'sign_in', provider });
   },
-  ask: (confirm) => set({ confirm }),
+  ask(confirm) {
+    if (confirm?.skippable && isSkipped(confirm.skippable)) return confirm.run();
+    set({ confirm });
+  },
 
   toast(level, text) {
     const id = nextToast++;

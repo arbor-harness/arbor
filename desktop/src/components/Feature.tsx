@@ -70,6 +70,7 @@ export function Feature({ card }: { card: Card }) {
       title: 'Mark as done?',
       body: `"${card.title}" has agents running. Marking it done stops them.`,
       action: 'Mark done',
+      skippable: 'mark-done',
       run: done,
     });
   };

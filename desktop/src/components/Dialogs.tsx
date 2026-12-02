@@ -1,6 +1,6 @@
 import { X } from 'lucide-react';
-import { type ReactNode, useEffect, useRef } from 'react';
-import { useStore } from '../store';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { skipFromNowOn, useStore } from '../store';
 import { Button } from './ui';
 
 /** The dialogs on screen, the newest last. Esc closes only that one. */
@@ -44,6 +44,9 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
 export function ConfirmDialog() {
   const confirm = useStore((s) => s.confirm);
   const ask = useStore((s) => s.ask);
+  const [dontAsk, setDontAsk] = useState(false);
+  // Each question starts unticked.
+  useEffect(() => setDontAsk(false), [confirm]);
   if (!confirm) return null;
   const close = () => ask(null);
   return (
@@ -57,6 +60,7 @@ export function ConfirmDialog() {
             variant={confirm.danger ? 'danger' : 'primary'}
             autoFocus
             onClick={() => {
+              if (confirm.skippable && dontAsk) skipFromNowOn(confirm.skippable);
               confirm.run();
               close();
             }}
@@ -67,6 +71,12 @@ export function ConfirmDialog() {
       }
     >
       <p className="modal-text">{confirm.body}</p>
+      {confirm.skippable && (
+        <label className="check">
+          <input type="checkbox" checked={dontAsk} onChange={(e) => setDontAsk(e.target.checked)} />
+          <span>Don't ask again</span>
+        </label>
+      )}
     </Modal>
   );
 }
