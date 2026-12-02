@@ -1,7 +1,9 @@
 # Builds Arbor for Linux and macOS and attaches the installers to a GitHub release.
 #
 # Runs when a tag such as v0.2.0 is pushed, or by hand from the Actions tab. The release is
-# made as a draft, so nothing is public until someone looks it over and publishes it.
+# made as a draft, so nothing is public until someone looks it over and publishes it. The
+# installers are also kept with the run itself, so they can be had even if making the release
+# goes wrong.
 name: Release
 
 on:
@@ -20,6 +22,9 @@ concurrency:
   group: release-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
 jobs:
   build:
     name: ${{ matrix.name }}
@@ -31,15 +36,21 @@ jobs:
         include:
           - name: Linux (x86_64)
             os: ubuntu-22.04
+            id: linux
             args: ""
+            bundles: target/release/bundle
           - name: macOS (Apple silicon)
             os: macos-latest
+            id: mac-apple-silicon
             target: aarch64-apple-darwin
             args: "--target aarch64-apple-darwin"
+            bundles: target/aarch64-apple-darwin/release/bundle
           - name: macOS (Intel)
             os: macos-latest
+            id: mac-intel
             target: x86_64-apple-darwin
             args: "--target x86_64-apple-darwin"
+            bundles: target/x86_64-apple-darwin/release/bundle
     steps:
       - uses: actions/checkout@v4
 
@@ -63,12 +74,13 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target || 'linux' }}
+          key: ${{ matrix.id }}
 
       - name: Interface packages
         working-directory: desktop
         run: npm ci
 
+      # No tag is given to this step, so it builds and bundles and leaves the release alone.
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -85,9 +97,47 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           projectPath: desktop
-          tagName: ${{ github.event.inputs.tag || github.ref_name }}
-          releaseName: "Arbor ${{ github.event.inputs.tag || github.ref_name }}"
-          releaseBody: "Installers are below. See the README's \"Install it\" for which file is for you."
-          releaseDraft: true
-          prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Keep the installers with this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: arbor-${{ matrix.id }}
+          if-no-files-found: error
+          path: |
+            ${{ matrix.bundles }}/deb/*.deb
+            ${{ matrix.bundles }}/rpm/*.rpm
+            ${{ matrix.bundles }}/appimage/*.AppImage
+            ${{ matrix.bundles }}/dmg/*.dmg
+
+  release:
+    name: Draft release
+    needs: build
+    # With whatever was built: a platform that failed is missing, not a reason for none.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+          merge-multiple: true
+
+      - name: What was built
+        run: find installers -type f | sort
+
+      - name: Attach them to a draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          files=$(find installers -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' \))
+          if [ -z "$files" ]; then
+            echo "Nothing was built, so there is nothing to release." >&2
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $files --clobber
+          else
+            gh release create "$TAG" $files --draft --verify-tag --title "Arbor $TAG" \
+              --notes "Installers are below. See the README's \"Install it\" for which file is for you."
+          fi
