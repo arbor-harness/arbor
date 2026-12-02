@@ -55,8 +55,6 @@ export interface CardDraft {
   cwd: string;
   team: TeamDesign;
   permission_mode: PermissionMode;
-  /** Have the team spend as few tokens as the work allows. */
-  lean: boolean;
   /** The ticket it is for in a tracker outside Arbor, such as Linear: its web address, or its id there. */
   ticket?: string | null;
 }

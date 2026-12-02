@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { defaultLine, effortOn, findModel, usualModel } from '../models';
 import { projectOf } from '../projects';
 import { useStore } from '../store';
-import { emptyTeam, firstProvider, inOrder, kindOf, leanLine, moveTeam, permissionChoices, planLine, rememberFolder, rememberLean, rememberMode, rememberedFolder, rememberedLean, rememberedMode, starterTeam } from '../team';
+import { emptyTeam, firstProvider, inOrder, kindOf, moveTeam, permissionChoices, planLine, rememberFolder, rememberMode, rememberedFolder, rememberedMode, starterTeam } from '../team';
 import { titleFrom } from '../title';
 import type { PermissionMode, ProviderInfo, TeamDesign } from '../types';
 import { ProviderProblem } from './Accounts';
@@ -39,7 +39,6 @@ function NewFeatureForm() {
   const [team, setTeam] = useState<'starter' | 'suggested' | 'none'>('none');
   // Whatever the last feature was given: someone who lets agents work freely means it every time.
   const [mode, setMode] = useState<PermissionMode>(rememberedMode);
-  const [lean, setLean] = useState(rememberedLean);
   // Until one is picked, whichever provider is ready, which may only become known in a moment.
   const [picked, setPicked] = useState<string | null>(null);
   const provider = picked ?? firstProvider(providers);
@@ -129,13 +128,11 @@ function NewFeatureForm() {
         cwd: cwd.trim(),
         team: designed,
         permission_mode: mode,
-        lean,
         ticket: null,
       },
       start,
     });
     rememberMode(mode);
-    rememberLean(lean);
     rememberFolder(cwd);
     // Created from one project's board for another folder: go where it went.
     if (project !== null && projectOf(cwd) !== project) useStore.getState().openProject(projectOf(cwd));
@@ -369,15 +366,6 @@ function NewFeatureForm() {
               <Choice key={choice.mode} selected={mode === choice.mode} onSelect={() => setMode(choice.mode)} title={choice.title} body={choice.body} />
             ))}
         </div>
-      </div>
-
-      <div className="field">
-        <span className="field-label">Tokens</span>
-        <label className="check">
-          <input type="checkbox" checked={lean} onChange={(e) => setLean(e.target.checked)} />
-          <span>Lean team</span>
-        </label>
-        <span className="field-hint">{leanLine(kind)}</span>
       </div>
     </Modal>
   );

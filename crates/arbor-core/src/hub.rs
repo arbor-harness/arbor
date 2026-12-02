@@ -3020,7 +3020,6 @@ impl State {
                 ..TeamDesign::default()
             },
             permission_mode: from.map(|from| from.permission_mode).unwrap_or_default(),
-            lean: from.is_some_and(|from| from.lean),
             ticket: ticket.map(str::to_owned),
         };
         let id = self.board.add(draft);
@@ -3063,7 +3062,6 @@ impl State {
             cwd: card.cwd,
             team: card.team,
             permission_mode: card.permission_mode,
-            lean: card.lean,
             // An empty one takes the ticket off.
             ticket: ticket.map(str::to_owned).or(card.ticket),
         };
@@ -4533,7 +4531,6 @@ mod tests {
             cwd: String::new(),
             team: TeamDesign::default(),
             permission_mode: PermissionMode::Default,
-            lean: false,
             ticket: None,
         }
     }

@@ -11,7 +11,6 @@
 //! - [`board`]: the Kanban board of features and the team designed for each.
 //! - [`changes`]: what changed in a feature's folder, read from git, to be reviewed.
 //! - [`plan`]: the order a team works in, and following a team through it.
-//! - [`lean`]: what a team is told so that it spends fewer tokens.
 //! - [`raise`]: giving a worker more to think with when its task is beyond it.
 //! - [`document`]: reading a Markdown file an agent wrote, to be shown formatted.
 //! - [`schedule`]: questions put to a session on a timer.
@@ -38,7 +37,6 @@ pub mod event;
 pub mod gemini;
 pub mod history;
 pub mod hub;
-pub mod lean;
 mod oauth;
 pub mod plan;
 mod process;

@@ -7,7 +7,7 @@ import { ago, count, duration, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
 import { projectOf } from '../projects';
 import { useStore } from '../store';
-import { addStage, editStage, inOrder, kindOf, leanLine, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, removeStage, renameInStages, stageOf, teamProblem, times } from '../team';
+import { addStage, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, removeStage, renameInStages, stageOf, teamProblem, times } from '../team';
 import { COLUMNS, type ApprovalView, type Card, type CardDraft, type NodeView, type Role, type RunView, type TeamDesign } from '../types';
 import { openExternal } from '../api';
 import { ProviderProblem } from './Accounts';
@@ -281,7 +281,6 @@ function useDraft(card: Card) {
     cwd: card.cwd,
     team: card.team,
     permission_mode: card.permission_mode,
-    lean: card.lean,
     ticket: card.ticket ?? null,
   }));
   const latest = useRef(draft);
@@ -684,12 +683,6 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                 </option>
               ))}
             </select>
-          </Field>
-          <Field label="Tokens" hint={leanLine(kindOf(providers, team.provider))}>
-            <span className="check">
-              <input type="checkbox" checked={draft.lean} onChange={(e) => change({ lean: e.target.checked })} />
-              <span>Lean team</span>
-            </span>
           </Field>
         </div>
 

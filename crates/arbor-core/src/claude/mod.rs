@@ -148,9 +148,6 @@ impl ClaudeCode {
                     if let Some(effort) = &role.effort {
                         agent["effort"] = effort.clone().into();
                     }
-                    if spec.lean {
-                        agent["disallowedTools"] = LEAN_WORKERS_GO_WITHOUT.as_slice().into();
-                    }
                     (role.name.clone(), agent)
                 })
                 .collect();
@@ -311,13 +308,6 @@ impl<'a> Referred<'a> {
         format!("${{{}}}", Self::variable(self.0.len() - 1))
     }
 }
-
-/// What the workers of a lean team start without: the tools of every tool server the person
-/// has connected, and the list of their skills. A worker pays to read all of them before it
-/// does anything, and a worker given one narrow task rarely calls any. Measured on a worker
-/// that only had to answer "ok", with three connectors and a plugin installed, leaving them
-/// out took its start from about 16,000 tokens to under 8,000.
-const LEAN_WORKERS_GO_WITHOUT: [&str; 2] = ["mcp__*", "Skill"];
 
 /// What the agent that leads `workers` is told about doing so and about the `stages` to do it
 /// in, followed by any `extra` instructions of the person's own. `None` when there is nothing
@@ -1269,41 +1259,6 @@ mod tests {
                 },
             })
         );
-    }
-
-    #[test]
-    fn the_workers_of_a_lean_team_start_without_tool_servers_and_skills() {
-        let mut spec = AgentSpec {
-            team: vec![Role {
-                name: "builder".into(),
-                description: "Changes code.".into(),
-                instructions: "You implement the brief.".into(),
-                model: None,
-                effort: None,
-            }],
-            ..AgentSpec::new("/work")
-        };
-        crate::lean::apply(&mut spec);
-        let args = args(&spec);
-        let at = args.iter().position(|arg| arg == "--agents").unwrap();
-        let agents: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
-        assert_eq!(
-            agents["builder"]["disallowedTools"],
-            serde_json::json!(["mcp__*", "Skill"])
-        );
-        // The worker is told how to report, and the architect how to lead.
-        let prompt = agents["builder"]["prompt"].as_str().unwrap();
-        assert!(prompt.starts_with("You implement the brief.\n\n"), "{prompt}");
-        // Followed only by what every worker is told about a task that is beyond it.
-        assert!(
-            prompt.ends_with(&crate::raise::standing(crate::lean::WORKER)),
-            "{prompt}"
-        );
-        let at = args
-            .iter()
-            .position(|arg| arg == "--append-system-prompt")
-            .unwrap();
-        assert!(args[at + 1].ends_with(crate::lean::ARCHITECT), "{}", args[at + 1]);
     }
 
     #[test]

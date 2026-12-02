@@ -340,8 +340,7 @@ not given them yet, and their terminal says so.
   header's value it changes either way, so a key with `${` in it is not accepted at all.
   A sign-in is kept in the same file and handed to no CLI at all: see above.
 - **Who is not given them.** A copy of a session made to answer another session's question is
-  to change nothing anywhere, so it gets Arbor's own tools and no others. On Claude Code the
-  workers of a *lean* team start without any tool server's tools.
+  to change nothing anywhere, so it gets Arbor's own tools and no others.
 - **Not yet.** Signing in to a server from a browser on another computer than the one Arbor
   runs on: the browser has to come back to Arbor on the same machine.
 

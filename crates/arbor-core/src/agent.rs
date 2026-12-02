@@ -39,11 +39,6 @@ pub struct AgentSpec {
     /// The order the team works in. Empty leaves the order to the agent.
     #[serde(default)]
     pub stages: Vec<Stage>,
-    /// Spend as few tokens as the work allows. The adapter starts the team's workers without
-    /// what they are unlikely to need, as far as its CLI lets it. What a lean team is told is
-    /// already in the instructions: see [`crate::lean`].
-    #[serde(default)]
-    pub lean: bool,
     /// The models there are to move a worker to when its task needs more, when known. Only
     /// for a CLI whose agent would not otherwise know what it can ask for.
     #[serde(default)]
@@ -305,7 +300,6 @@ impl AgentSpec {
             tool_servers: Vec::new(),
             team: Vec::new(),
             stages: Vec::new(),
-            lean: false,
             models: Vec::new(),
         }
     }
