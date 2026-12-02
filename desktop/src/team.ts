@@ -224,6 +224,36 @@ export function rememberMode(mode: PermissionMode): void {
   }
 }
 
+const REMEMBERED_LEAN = 'arbor-lean';
+
+/** Whether the last feature was created lean, to offer the same for the next. */
+export function rememberedLean(): boolean {
+  try {
+    return localStorage.getItem(REMEMBERED_LEAN) === 'yes';
+  } catch {
+    return false;
+  }
+}
+
+export function rememberLean(lean: boolean): void {
+  try {
+    localStorage.setItem(REMEMBERED_LEAN, lean ? 'yes' : 'no');
+  } catch {
+    // Nowhere to keep it: the next feature starts with the switch off.
+  }
+}
+
+/**
+ * What a lean team does differently, which is the same for every provider in what the agents
+ * are told, and goes further where the provider lets its workers be started with less.
+ */
+export function leanLine(kind: string): string {
+  const told = 'The architect hands out short, exact tasks and does small jobs itself; workers report back in 15 lines or fewer.';
+  return kind === 'claude'
+    ? `${told} Workers also start without your connectors and skills, which about halves what each one costs to start.`
+    : told;
+}
+
 const REMEMBERED_FOLDER = 'arbor-folder';
 
 /** The folder the last feature was created in, to start the next one on; blank if none. */

@@ -2745,6 +2745,7 @@ mod tests {
             cwd: String::new(),
             team: TeamDesign::default(),
             permission_mode: PermissionMode::Default,
+            lean: false,
         }
     }
 

@@ -106,6 +106,9 @@ pub struct Card {
     /// What the agents may do without asking.
     #[serde(default)]
     pub permission_mode: PermissionMode,
+    /// Have the team spend as few tokens as the work allows: see [`crate::lean`].
+    #[serde(default)]
+    pub lean: bool,
     /// The provider's id for this card's conversation, once it has one. It lets the
     /// conversation be continued after the app restarts, and be asked questions.
     #[serde(default)]
@@ -140,7 +143,7 @@ impl ProgressNote {
 impl Card {
     /// How to start this card's architect.
     pub fn spec(&self) -> AgentSpec {
-        AgentSpec {
+        let mut spec = AgentSpec {
             model: self
                 .team
                 .architect_model
@@ -160,7 +163,11 @@ impl Card {
             team: self.team.workers.clone(),
             stages: self.team.stages.clone(),
             ..AgentSpec::new(&self.cwd)
+        };
+        if self.lean {
+            crate::lean::apply(&mut spec);
         }
+        spec
     }
 
     /// The first message to the architect.
@@ -182,6 +189,8 @@ pub struct CardDraft {
     pub team: TeamDesign,
     #[serde(default)]
     pub permission_mode: PermissionMode,
+    #[serde(default)]
+    pub lean: bool,
 }
 
 /// A second (or third) account of a CLI: the same CLI, signed in as someone else, keeping its
@@ -263,6 +272,7 @@ impl Board {
             cwd: draft.cwd,
             team: draft.team,
             permission_mode: draft.permission_mode,
+            lean: draft.lean,
             session: None,
             progress: None,
             shipped: Vec::new(),
@@ -284,6 +294,7 @@ impl Board {
         card.cwd = draft.cwd;
         card.team = draft.team;
         card.permission_mode = draft.permission_mode;
+        card.lean = draft.lean;
         true
     }
 
@@ -357,6 +368,7 @@ mod tests {
             cwd: "/work".into(),
             team: TeamDesign::default(),
             permission_mode: PermissionMode::Default,
+            lean: false,
         }
     }
 
@@ -441,6 +453,45 @@ mod tests {
         // Ids keep counting up after a reload.
         let mut reloaded = Board::load(&path).unwrap();
         assert!(reloaded.add(draft("next")) > id);
+    }
+
+    #[test]
+    fn a_lean_card_starts_a_lean_team() {
+        let mut board = Board::default();
+        let worker = Role {
+            name: "explorer".into(),
+            description: "Finds things.".into(),
+            instructions: "Read only.".into(),
+            model: None,
+            effort: None,
+        };
+        let team = TeamDesign {
+            workers: vec![worker.clone()],
+            ..TeamDesign::default()
+        };
+        let id = board.add(CardDraft {
+            team: team.clone(),
+            ..draft("Feature")
+        });
+        let plain = board.card(id).unwrap().spec();
+        assert!(!plain.lean);
+        assert_eq!(plain.team, vec![worker.clone()]);
+        assert_eq!(plain.instructions, None);
+
+        assert!(board.edit(
+            id,
+            CardDraft {
+                lean: true,
+                team,
+                ..draft("Feature")
+            }
+        ));
+        let lean = board.card(id).unwrap().spec();
+        assert!(lean.lean);
+        assert_eq!(lean.instructions.as_deref(), Some(crate::lean::ARCHITECT));
+        assert!(lean.team[0].instructions.ends_with(crate::lean::WORKER));
+        // What the person wrote for the worker is kept as they wrote it.
+        assert_eq!(board.card(id).unwrap().team.workers, vec![worker]);
     }
 
     #[test]

@@ -10,6 +10,7 @@
 //! - [`run`]: one session: its tree, whether it is working, what it is blocked on.
 //! - [`board`]: the Kanban board of features and the team designed for each.
 //! - [`plan`]: the order a team works in, and following a team through it.
+//! - [`lean`]: what a team is told so that it spends fewer tokens.
 //! - [`schedule`]: questions put to a session on a timer.
 //! - `signin`: running a CLI's own sign-in for the person.
 //! - [`suggest`]: having the architect propose its own team for a feature.
@@ -29,6 +30,7 @@ pub mod event;
 pub mod gemini;
 pub mod history;
 pub mod hub;
+pub mod lean;
 pub mod plan;
 mod process;
 pub mod run;
