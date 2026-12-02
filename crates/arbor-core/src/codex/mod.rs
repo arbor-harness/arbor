@@ -715,55 +715,30 @@ async fn ask_about(mut child: Child) -> Option<Found> {
     )
     .await?;
 
-    let mut models = Vec::new();
+    let mut listed_models = Vec::new();
     let mut cursor = Value::Null;
     // A handful of pages is plenty; the loop only guards against a server that never ends.
     for page in 0..10 {
+        // Codex keeps some of an account's models out of its own picker. They run all the
+        // same, so they are asked for too: the person chooses from everything they have.
         let listed = answer(
             &mut stdin,
             3 + page,
             "model/list",
-            json!({ "cursor": cursor }),
+            json!({ "cursor": cursor, "includeHidden": true }),
         )
         .await;
         // A CLI too old to list its models can still run agents on its default.
         let Some(listed) = listed.filter(|listed| listed.is_object()) else {
             break;
         };
-        for model in listed["data"].as_array().into_iter().flatten() {
-            if model["hidden"].as_bool().unwrap_or(false) {
-                continue;
-            }
-            let Some(id) = model["id"].as_str().or(model["model"].as_str()) else {
-                continue;
-            };
-            models.push(ModelChoice {
-                id: id.to_owned(),
-                label: match str_field(&model["displayName"]) {
-                    "" => id.to_owned(),
-                    name => name.to_owned(),
-                },
-                note: model["description"].as_str().map(str::to_owned),
-                default: model["isDefault"].as_bool().unwrap_or(false),
-                // Codex's older models are offered no tools for starting sub-agents.
-                delegates: model["multiAgentVersion"]
-                    .as_str()
-                    .is_some_and(|version| version != "v1"),
-                resolved: None,
-                efforts: model["supportedReasoningEfforts"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|effort| effort["reasoningEffort"].as_str().map(str::to_owned))
-                    .collect(),
-                default_effort: model["defaultReasoningEffort"].as_str().map(str::to_owned),
-            });
-        }
+        listed_models.extend(listed["data"].as_array().into_iter().flatten().cloned());
         cursor = listed["nextCursor"].clone();
         if cursor.is_null() {
             break;
         }
     }
+    let models = models_from(&listed_models);
     drop(stdin);
     terminate(&mut child).await;
     Some(Found {
@@ -771,6 +746,54 @@ async fn ask_about(mut child: Child) -> Option<Found> {
         account,
         models,
     })
+}
+
+/// The model Codex asks whether a command may run. It is no model to build with.
+const APPROVAL_REVIEWER: &str = "codex-auto-review";
+
+/// The models to choose between, from the entries of `model/list`: the ones Codex shows in
+/// its own picker first, in its order, then the ones it keeps out of it.
+fn models_from(listed: &[Value]) -> Vec<ModelChoice> {
+    let mut shown = Vec::new();
+    let mut kept_back = Vec::new();
+    for model in listed {
+        let Some(id) = model["id"].as_str().or(model["model"].as_str()) else {
+            continue;
+        };
+        if id == APPROVAL_REVIEWER {
+            continue;
+        }
+        let hidden = model["hidden"].as_bool().unwrap_or(false);
+        let choice = ModelChoice {
+            id: id.to_owned(),
+            label: match str_field(&model["displayName"]) {
+                "" => id.to_owned(),
+                name => name.to_owned(),
+            },
+            note: model["description"].as_str().map(str::to_owned),
+            // Only a model Codex shows can be the one it starts on.
+            default: !hidden && model["isDefault"].as_bool().unwrap_or(false),
+            // Codex's older models are offered no tools for starting sub-agents.
+            delegates: model["multiAgentVersion"]
+                .as_str()
+                .is_some_and(|version| version != "v1"),
+            resolved: None,
+            efforts: model["supportedReasoningEfforts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|effort| effort["reasoningEffort"].as_str().map(str::to_owned))
+                .collect(),
+            default_effort: model["defaultReasoningEffort"].as_str().map(str::to_owned),
+        };
+        if hidden {
+            kept_back.push(choice);
+        } else {
+            shown.push(choice);
+        }
+    }
+    shown.extend(kept_back);
+    shown
 }
 
 async fn run(
@@ -1169,5 +1192,35 @@ mod tests {
         }
         assert_eq!(kept.len(), STDERR_KEPT);
         assert_eq!(kept.back().unwrap(), "line 19");
+    }
+
+    #[test]
+    fn models_codex_keeps_out_of_its_picker_are_offered_after_the_ones_it_shows() {
+        let effort = |level: &str| json!({ "reasoningEffort": level });
+        let models = models_from(&[
+            json!({ "id": "gpt-reserve", "displayName": "GPT-Reserve", "hidden": true, "multiAgentVersion": "v1" }),
+            json!({
+                "id": "gpt-6-luna", "displayName": "GPT-6-Luna", "hidden": false, "isDefault": true,
+                "description": "Fast and affordable model for easier tasks.",
+                "multiAgentVersion": "v2", "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [effort("low"), effort("medium")],
+            }),
+            json!({ "id": "gpt-5.6-terra", "hidden": true, "multiAgentVersion": "v2" }),
+            json!({ "id": "codex-auto-review", "displayName": "Codex Auto Review", "hidden": true }),
+        ]);
+        let seen: Vec<(&str, &str, bool, bool)> = models
+            .iter()
+            .map(|model| (model.id.as_str(), model.label.as_str(), model.default, model.delegates))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("gpt-6-luna", "GPT-6-Luna", true, true),
+                ("gpt-reserve", "GPT-Reserve", false, false),
+                ("gpt-5.6-terra", "gpt-5.6-terra", false, true),
+            ]
+        );
+        assert_eq!(models[0].efforts, ["low", "medium"]);
+        assert_eq!(models[0].default_effort.as_deref(), Some("medium"));
     }
 }
