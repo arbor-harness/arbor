@@ -49,6 +49,12 @@ npm run tauri build    # builds Arbor.app (macOS) or a .deb / AppImage (Linux)
 
 The app has been built and run on Linux. It has not been run on macOS yet.
 
+Arbor shows its own icon however it is started. On Linux a desktop takes a window's icon from a
+desktop entry, which the `.deb` installs; a copy run from the build folder or from an AppImage
+writes one for itself as it starts, to `~/.local/share/applications/arbor.desktop`, and removes
+it again once a packaged Arbor is installed. The first start after that may still show the
+generic icon, until the desktop has noticed the new entry.
+
 ### Without a window
 
 The same interface can be served to a browser on the same machine, which is how it is developed

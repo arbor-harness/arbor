@@ -4,6 +4,8 @@
 // No console window alongside the app on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 mod shell_env;
 
 use std::path::PathBuf;
@@ -108,6 +110,11 @@ fn main() {
     };
     let providers: Vec<Arc<dyn Provider>> =
         vec![Arc::new(claude), Arc::new(codex), Arc::new(gemini)];
+
+    // Before the window opens, so the desktop knows whose window it is and shows Arbor's icon.
+    // A development build is not offered as something to launch: it needs its dev server.
+    #[cfg(target_os = "linux")]
+    desktop_entry::register(!tauri::is_dev());
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
