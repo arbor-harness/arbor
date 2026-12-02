@@ -1,0 +1,665 @@
+//! Adapter for Gemini, through Google's Antigravity CLI.
+//!
+//! Runs `agy acp`, the interface editors use to put their own window on Antigravity: the Agent
+//! Client Protocol, JSON-RPC on stdin and stdout. It uses whatever sign-in that CLI already
+//! has, which is how a Google AI Pro or Ultra plan, and with it Gemini 4 Neon, is used here:
+//! this crate never touches credentials itself. Google's terms allow exactly this, running the
+//! unmodified CLI behind another interface, and nothing more: its sign-in is not to be taken
+//! out and used anywhere else.
+
+mod decode;
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+use crate::agent::{
+    AgentCommand, AgentHandle, AgentSpec, ModelChoice, PermissionMode, Provider, ProviderInfo,
+    ProviderStatus, Role, SignInCommand, SpawnError, Stage,
+};
+use crate::event::{AgentEvent, NoticeLevel};
+use crate::process::{Io, pump, remember, terminate, write_line};
+use decode::{Decoder, EFFORTS, Opening, Output};
+
+/// How long the CLI gets to say whether anyone is signed in, and then which models it has.
+const DESCRIBE_DEADLINE: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone)]
+pub struct Gemini {
+    /// The Antigravity CLI's executable, `agy`: a name looked up on `PATH`, or a path.
+    pub binary: PathBuf,
+    /// Keep the CLI to its Google sign-in. Shown a Gemini API key or told to use Google Cloud
+    /// credentials, it can be set up to bill those per token instead.
+    pub subscription_only: bool,
+    /// Directory to copy each agent's raw output into, for debugging the protocol.
+    pub wire_log_dir: Option<PathBuf>,
+    /// Environment variables for the CLI, on top of this process's own. A desktop app started
+    /// from the Dock needs this to hand over the `PATH` a terminal would have had.
+    pub env: Vec<(String, String)>,
+}
+
+impl Default for Gemini {
+    fn default() -> Self {
+        Self {
+            binary: PathBuf::from("agy"),
+            subscription_only: true,
+            wire_log_dir: None,
+            env: Vec::new(),
+        }
+    }
+}
+
+impl Gemini {
+    /// The CLI run with `args`, in the environment every run of it gets.
+    fn cli(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(&self.binary);
+        command.args(args);
+        command.envs(self.env.iter().map(|(name, value)| (name, value)));
+        // After `env`, so that nothing set there can bring them back.
+        if self.subscription_only {
+            command
+                .env_remove("GEMINI_API_KEY")
+                .env_remove("AGY_ADC_AUTH");
+        }
+        command
+    }
+
+    /// `agy acp`, set up the way every use of it here needs.
+    fn server(&self) -> Command {
+        let mut command = self.cli(&["acp"]);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        // Its own process group, so stopping the agent also stops the commands it started,
+        // and a Ctrl-C aimed at the UI does not reach it.
+        #[cfg(unix)]
+        command.process_group(0);
+        command
+    }
+
+    fn command(&self, spec: &AgentSpec) -> Command {
+        let mut command = self.server();
+        if !spec.tool_servers.is_empty() {
+            // Only then does it take tool servers from whoever runs it. Which servers, and the
+            // tokens for them, are said over its input when the session is opened: command
+            // lines are visible to every user of the machine.
+            command.arg("--process-per-session");
+        }
+        if spec.permission_mode == PermissionMode::Bypass {
+            command.arg("--dangerously-skip-permissions");
+        }
+        command.current_dir(&spec.cwd);
+        command
+    }
+
+    fn opening(&self, spec: &AgentSpec) -> Opening {
+        Opening::new(
+            spec,
+            architect_brief(&spec.team, &spec.stages, spec.instructions.as_deref()),
+            self.subscription_only,
+        )
+    }
+}
+
+/// What the agent that leads `workers` is told about doing so, followed by any `extra`
+/// instructions of the person's own. `None` when there is nothing to add to the CLI's defaults.
+///
+/// Antigravity's kinds of sub-agent are files in the project, which are the person's and not
+/// for an application to write. So the architect is told each worker's standing instructions
+/// and asked to pass them on itself, to a sub-agent of its own kind. A sub-agent runs on the
+/// architect's model: Antigravity has no way to give one a model of its own.
+pub fn architect_brief(workers: &[Role], stages: &[Stage], extra: Option<&str>) -> Option<String> {
+    let mut brief = String::new();
+    if !workers.is_empty() {
+        brief.push_str(
+            "The person you are working for has set up a team for this work and asks you to \
+             lead it as its architect. Do the thinking yourself: understand the request, plan \
+             the work, and split it into self-contained tasks. Hand each task that fits a worker \
+             to that worker rather than doing it yourself, and run independent tasks in \
+             parallel. Check what comes back before relying on it: you are responsible for the \
+             result.\n\n\
+             To hand a task to a worker, start a sub-agent of your own kind (`self`) and give \
+             it a brief made of: the worker's name as written below, then that worker's standing \
+             instructions as written below, word for word, then the task. A worker sees nothing \
+             but this brief, so make it complete.\n\n\
+             Your workers:\n",
+        );
+        for role in workers {
+            brief.push_str(&format!(
+                "\n- `{}`: {}\n",
+                role.name,
+                role.description.trim()
+            ));
+            if !role.instructions.trim().is_empty() {
+                brief.push_str(&format!(
+                    "  standing instructions: {}\n",
+                    role.instructions.trim()
+                ));
+            }
+        }
+    }
+    if let Some(plan) = crate::plan::brief(stages, workers, |name| format!("`{name}`")) {
+        if !brief.is_empty() {
+            brief.push('\n');
+        }
+        brief.push_str(&plan);
+        brief.push('\n');
+    }
+    if let Some(extra) = extra.map(str::trim).filter(|extra| !extra.is_empty()) {
+        if !brief.is_empty() {
+            brief.push('\n');
+        }
+        brief.push_str(extra);
+    }
+    (!brief.is_empty()).then_some(brief)
+}
+
+impl Provider for Gemini {
+    fn name(&self) -> &str {
+        "gemini"
+    }
+
+    fn label(&self) -> &str {
+        "Gemini"
+    }
+
+    fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError> {
+        if !spec.cwd.is_dir() {
+            return Err(SpawnError::BadCwd(spec.cwd.clone()));
+        }
+        let binary = self.binary.display().to_string();
+        let mut child = self.command(spec).spawn().map_err(|source| {
+            if source.kind() == std::io::ErrorKind::NotFound {
+                SpawnError::NotFound {
+                    provider: "Antigravity",
+                    binary: binary.clone(),
+                }
+            } else {
+                SpawnError::Io {
+                    binary: binary.clone(),
+                    source,
+                }
+            }
+        })?;
+
+        let pid = child.id();
+        let stdin = child.stdin.take().expect("stdin was piped");
+        let (io_tx, io_rx) = mpsc::unbounded_channel();
+        pump(
+            child.stdout.take().expect("stdout was piped"),
+            io_tx.clone(),
+            true,
+        );
+        pump(child.stderr.take().expect("stderr was piped"), io_tx, false);
+
+        let wire_log = self
+            .wire_log_dir
+            .as_ref()
+            .zip(child.id())
+            .map(|(dir, pid)| dir.join(format!("gemini-{pid}.wire.ndjson")));
+        let (command_tx, command_rx) = mpsc::unbounded_channel();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let decoder = Decoder::new(self.opening(spec));
+        tokio::spawn(run(
+            child, stdin, io_rx, command_rx, event_tx, wire_log, decoder,
+        ));
+        Ok(AgentHandle {
+            commands: command_tx,
+            events: event_rx,
+            pid,
+        })
+    }
+
+    fn executable(&self) -> String {
+        self.binary
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    fn describe(&self) -> Pin<Box<dyn Future<Output = ProviderInfo> + Send>> {
+        let mut server = self.server();
+        let mut models = self.cli(&["models"]);
+        let binary = self.binary.display().to_string();
+        let mut info = ProviderInfo::checking(self);
+        Box::pin(async move {
+            let unavailable = |info: &mut ProviderInfo, why: String| {
+                info.status = ProviderStatus::Unavailable;
+                info.problem = Some(why);
+            };
+            let child = match server.spawn() {
+                Ok(child) => child,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    unavailable(
+                        &mut info,
+                        format!(
+                            "Gemini runs through Google's Antigravity CLI (`{binary}`), which \
+                             was not found. Install it from antigravity.google, then sign in \
+                             here."
+                        ),
+                    );
+                    return info;
+                }
+                Err(error) => {
+                    unavailable(
+                        &mut info,
+                        format!("`{binary}` could not be started: {error}."),
+                    );
+                    return info;
+                }
+            };
+            let Ok(Some(found)) = timeout(DESCRIBE_DEADLINE, ask_about(child)).await else {
+                unavailable(
+                    &mut info,
+                    format!(
+                        "`{binary} acp` did not answer. Arbor needs a recent Antigravity CLI; \
+                         this was written against 1.5.21."
+                    ),
+                );
+                return info;
+            };
+            info.version = found.version;
+            if !found.signed_in {
+                unavailable(&mut info, "Gemini is not signed in.".to_owned());
+                info.needs_sign_in = true;
+                return info;
+            }
+            info.status = ProviderStatus::Ready;
+            info.account = Some("Google account".to_owned());
+
+            // Which models it has depends on the plan of whoever is signed in, so the CLI is
+            // asked rather than a list kept here. One too old to say can still run agents on
+            // its default.
+            models
+                .current_dir(std::env::temp_dir())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            if let Ok(child) = models.spawn()
+                && let Ok(Ok(output)) = timeout(DESCRIBE_DEADLINE, child.wait_with_output()).await
+            {
+                info.models = models_from(&String::from_utf8_lossy(&output.stdout));
+            }
+            info
+        })
+    }
+
+    fn sign_in(&self) -> Option<SignInCommand> {
+        // Its sign-in for a terminal: it says which page to open, and reads back the code that
+        // page gives the person.
+        Some(SignInCommand {
+            command: self.cli(&["acp", "--login"]),
+            accepts_code: true,
+        })
+    }
+}
+
+/// The models in what `agy models` prints: on each line the name to ask for a model by, and
+/// what it is called. Antigravity names a model once for each effort it can be asked for
+/// ("gemini-4-neon-high", "Gemini 4 Neon (High)"); those are brought together as one model
+/// with its efforts.
+fn models_from(listing: &str) -> Vec<ModelChoice> {
+    let mut models: Vec<ModelChoice> = Vec::new();
+    for line in listing.lines() {
+        // A line that begins with anything else is the CLI talking, not a model.
+        let Some(id) = line
+            .split_whitespace()
+            .next()
+            .map(|word| word.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
+            .filter(|word| is_model_id(word))
+        else {
+            continue;
+        };
+        let name = line
+            .replacen(id, "", 1)
+            .replace("(default)", "")
+            .trim_matches(|c: char| c.is_whitespace() || "-–—:|•*`".contains(c))
+            .to_owned();
+        let level = id
+            .rsplit_once('-')
+            .filter(|(_, level)| EFFORTS.contains(level));
+        let (base, name) = match level {
+            // "Gemini 4 Neon (High)" is the model "Gemini 4 Neon".
+            Some((base, _)) => (
+                base,
+                match name.rsplit_once('(') {
+                    Some((before, _)) if name.ends_with(')') => before.trim().to_owned(),
+                    _ => name,
+                },
+            ),
+            None => (id, name),
+        };
+        let at = match models.iter().position(|model| model.id == base) {
+            Some(at) => at,
+            None => {
+                models.push(ModelChoice {
+                    id: base.to_owned(),
+                    label: if name.is_empty() {
+                        base.to_owned()
+                    } else {
+                        name
+                    },
+                    note: None,
+                    default: false,
+                    delegates: true,
+                    resolved: None,
+                    efforts: Vec::new(),
+                    default_effort: None,
+                });
+                models.len() - 1
+            }
+        };
+        let model = &mut models[at];
+        model.default |= line.contains("(default)");
+        if let Some((_, level)) = level
+            && !model.efforts.iter().any(|known| known == level)
+        {
+            model.efforts.push(level.to_owned());
+        }
+    }
+    for model in &mut models {
+        model
+            .efforts
+            .sort_by_key(|level| EFFORTS.iter().position(|known| known == level));
+    }
+    models
+}
+
+/// Whether `word` reads as the name a model is asked for by: "gemini-4-neon-high", and not
+/// "Fetching" or "Gemini".
+fn is_model_id(word: &str) -> bool {
+    word.len() >= 5
+        && word.contains('-')
+        && word.starts_with(|c: char| c.is_ascii_lowercase())
+        && word
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.')
+}
+
+struct Found {
+    version: Option<String>,
+    signed_in: bool,
+}
+
+/// Ask a freshly started CLI what it is and whether anyone is signed in, then let it go.
+/// `None` if it stopped talking before answering.
+async fn ask_about(mut child: Child) -> Option<Found> {
+    let mut stdin = child.stdin.take()?;
+    let mut lines = BufReader::new(child.stdout.take()?).lines();
+    let mut answer = async |stdin: &mut ChildStdin, id: u64, method: &str, params: Value| {
+        write_line(
+            stdin,
+            &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+        )
+        .await
+        .ok()?;
+        while let Some(line) = lines.next_line().await.ok()? {
+            let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if message["id"].as_u64() == Some(id) && message.get("method").is_none() {
+                return Some(message);
+            }
+        }
+        None
+    };
+
+    let hello = answer(
+        &mut stdin,
+        1,
+        "initialize",
+        json!({
+            "protocolVersion": 1,
+            "clientCapabilities": {},
+            "clientInfo": { "name": "arbor", "title": "Arbor", "version": env!("CARGO_PKG_VERSION") },
+        }),
+    )
+    .await?;
+    let version = hello["result"]["agentInfo"]["version"]
+        .as_str()
+        .map(str::to_owned);
+    // There is no asking who is signed in. Listing the conversations it keeps starts nothing,
+    // and is refused when nobody is.
+    let listed = answer(&mut stdin, 2, "session/list", json!({})).await?;
+    let refused = &listed["error"];
+    let signed_in = !(refused["code"].as_i64() == Some(-32000)
+        || refused["message"]
+            .as_str()
+            .is_some_and(|why| why.to_lowercase().contains("authentication required")));
+    drop(stdin);
+    terminate(&mut child).await;
+    Some(Found { version, signed_in })
+}
+
+async fn run(
+    mut child: Child,
+    mut stdin: ChildStdin,
+    mut io: mpsc::UnboundedReceiver<Io>,
+    mut commands: mpsc::UnboundedReceiver<AgentCommand>,
+    events: mpsc::UnboundedSender<AgentEvent>,
+    wire_log: Option<PathBuf>,
+    mut decoder: Decoder,
+) {
+    let mut wire_log = match wire_log {
+        Some(path) => tokio::fs::File::create(path).await.ok(),
+        None => None,
+    };
+    let mut out = Output::default();
+    // What the CLI says on stderr is only shown if the process dies and this is all there is
+    // to go on.
+    let mut last_errors: VecDeque<String> = VecDeque::new();
+    // Whether stopping was this side's idea, as opposed to the CLI going away by itself.
+    let mut stopping = false;
+
+    decoder.start(&mut out);
+    'session: loop {
+        for reply in out.replies.drain(..) {
+            if write_line(&mut stdin, &reply).await.is_err() {
+                break 'session;
+            }
+        }
+        for event in out.events.drain(..) {
+            if events.send(event).is_err() {
+                stopping = true;
+                break 'session;
+            }
+        }
+        if out.close {
+            stopping = true;
+            break 'session;
+        }
+        tokio::select! {
+            message = io.recv() => match message {
+                Some(Io::Stdout(line)) => {
+                    if let Some(log) = &mut wire_log {
+                        let _ = log.write_all(format!("{line}\n").as_bytes()).await;
+                    }
+                    decoder.line(&line, &mut out);
+                }
+                Some(Io::Stderr(line)) => remember(&mut last_errors, &line),
+                Some(Io::StdoutClosed) | None => break 'session,
+            },
+            command = commands.recv() => match command {
+                // A dropped handle means nobody is listening: stop the agent too.
+                Some(AgentCommand::Shutdown) | None => {
+                    stopping = true;
+                    break 'session;
+                }
+                Some(command) => decoder.command(command, &mut out),
+            },
+        }
+    }
+
+    // End of input is how the CLI is asked to finish.
+    drop(stdin);
+    let code = terminate(&mut child).await;
+
+    while let Ok(Some(message)) = timeout(Duration::from_millis(200), io.recv()).await {
+        if let Io::Stderr(line) = message {
+            remember(&mut last_errors, &line);
+        }
+    }
+    for event in out.events.drain(..) {
+        let _ = events.send(event);
+    }
+    if !stopping {
+        let mut text = "Gemini stopped by itself.".to_owned();
+        for line in &last_errors {
+            text.push('\n');
+            text.push_str(line);
+        }
+        let _ = events.send(AgentEvent::Notice {
+            level: NoticeLevel::Error,
+            text,
+        });
+    }
+    let _ = events.send(AgentEvent::Exited { code });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::ToolServer;
+
+    fn args(command: &Command) -> Vec<String> {
+        command
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_plain_spec_asks_for_the_protocol_and_nothing_else() {
+        let command = Gemini::default().command(&AgentSpec::new("/work"));
+        assert_eq!(args(&command), ["acp"]);
+        assert_eq!(command.as_std().get_current_dir(), Some("/work".as_ref()));
+    }
+
+    #[test]
+    fn tool_servers_and_never_asking_are_settings_of_the_process() {
+        let spec = AgentSpec {
+            tool_servers: vec![ToolServer {
+                name: "arbor".into(),
+                url: "http://127.0.0.1:4000/mcp".into(),
+                token: "s3cret-token".into(),
+                call_timeout_secs: 150,
+            }],
+            permission_mode: PermissionMode::Bypass,
+            ..AgentSpec::new("/work")
+        };
+        // The token is said over the CLI's input, never on its command line.
+        assert_eq!(
+            args(&Gemini::default().command(&spec)),
+            [
+                "acp",
+                "--process-per-session",
+                "--dangerously-skip-permissions"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_the_google_sign_in_is_left_to_the_cli() {
+        let removed = |gemini: &Gemini| {
+            gemini
+                .command(&AgentSpec::new("/work"))
+                .as_std()
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(name, _)| name.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            removed(&Gemini::default()),
+            ["AGY_ADC_AUTH", "GEMINI_API_KEY"]
+        );
+        let any = Gemini {
+            subscription_only: false,
+            ..Gemini::default()
+        };
+        assert!(removed(&any).is_empty());
+
+        let sign_in = Gemini::default().sign_in().expect("it has one");
+        assert_eq!(args(&sign_in.command), ["acp", "--login"]);
+        assert!(sign_in.accepts_code);
+    }
+
+    #[test]
+    fn the_architect_is_told_how_to_start_each_worker() {
+        let workers = [Role {
+            name: "reviewer".into(),
+            description: "Reviews a change.".into(),
+            instructions: "You never edit files.".into(),
+            model: Some("gemini-4-hydrogen".into()),
+            effort: None,
+        }];
+        let brief = architect_brief(&workers, &[], Some("  Prefer small changes.  ")).unwrap();
+        assert!(brief.contains(
+            "\n- `reviewer`: Reviews a change.\n  standing instructions: You never edit files.\n"
+        ));
+        // A worker's model cannot be chosen, so nothing is said of it.
+        assert!(!brief.contains("hydrogen"));
+        assert!(brief.ends_with("\nPrefer small changes."));
+        assert_eq!(architect_brief(&[], &[], Some("  ")), None);
+    }
+
+    #[test]
+    fn models_named_once_per_effort_are_one_model_with_its_efforts() {
+        let models = models_from(
+            "Fetching available models...\n\
+             \n\
+             gemini-4-neon-xhigh       Gemini 4 Neon (XHigh)\n\
+             gemini-4-neon-low         Gemini 4 Neon (Low)\n\
+             gemini-4-neon-high        Gemini 4 Neon (High)\n\
+             gemini-4-neon-medium      Gemini 4 Neon (Medium) (default)\n\
+             gemini-4-carbon-high      Gemini 4 Carbon (High)\n\
+             gemini-pro-orchestrator   Orchestrator (Carbon)\n\
+             gemini-3.1-pro-high       Gemini 3.1 Pro (High)\n\
+             ...\n",
+        );
+        let seen: Vec<(&str, &str, Vec<&str>, bool)> = models
+            .iter()
+            .map(|model| {
+                (
+                    model.id.as_str(),
+                    model.label.as_str(),
+                    model.efforts.iter().map(String::as_str).collect(),
+                    model.default,
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (
+                    "gemini-4-neon",
+                    "Gemini 4 Neon",
+                    vec!["low", "medium", "high", "xhigh"],
+                    true
+                ),
+                ("gemini-4-carbon", "Gemini 4 Carbon", vec!["high"], false),
+                (
+                    "gemini-pro-orchestrator",
+                    "Orchestrator (Carbon)",
+                    vec![],
+                    false
+                ),
+                ("gemini-3.1-pro", "Gemini 3.1 Pro", vec!["high"], false),
+            ]
+        );
+        assert!(models_from("Error: Please sign in to view available models.\n").is_empty());
+    }
+}

@@ -9,11 +9,15 @@
 use arbor_core::Provider;
 use arbor_core::claude::ClaudeCode;
 use arbor_core::codex::Codex;
+use arbor_core::gemini::Gemini;
 
 #[tokio::main]
 async fn main() {
-    let providers: [Box<dyn Provider>; 2] =
-        [Box::new(ClaudeCode::default()), Box::new(Codex::default())];
+    let providers: [Box<dyn Provider>; 3] = [
+        Box::new(ClaudeCode::default()),
+        Box::new(Codex::default()),
+        Box::new(Gemini::default()),
+    ];
     for provider in providers {
         let info = provider.describe().await;
         println!(

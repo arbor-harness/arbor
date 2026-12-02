@@ -1,6 +1,7 @@
 //! Running a vendor CLI as a child process: reading what it prints, writing what it reads, and
 //! making sure it is gone when asked. Shared by every adapter.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
@@ -10,6 +11,9 @@ use tokio::time::timeout;
 
 /// How long the CLI gets to exit on its own at each step of shutting down.
 const EXIT_GRACE: Duration = Duration::from_millis(1500);
+
+/// How many of a CLI's last error lines are kept, to show if it dies.
+pub(crate) const STDERR_KEPT: usize = 6;
 
 pub(crate) enum Io {
     Stdout(String),
@@ -140,4 +144,30 @@ pub(crate) fn stop_leftover(pid: u32, binary: &str) -> bool {
 #[cfg(not(unix))]
 pub(crate) fn stop_leftover(_pid: u32, _binary: &str) -> bool {
     false
+}
+
+/// Keep `line` among the last few things the CLI said on stderr, without its colour codes.
+pub(crate) fn remember(kept: &mut VecDeque<String>, line: &str) {
+    let mut plain = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // An escape sequence runs to its first letter.
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(c);
+        }
+    }
+    let plain = plain.trim();
+    if plain.is_empty() {
+        return;
+    }
+    if kept.len() == STDERR_KEPT {
+        kept.pop_front();
+    }
+    kept.push_back(plain.to_owned());
 }

@@ -7,9 +7,10 @@ model, with workers on cheaper ones), and start it. Each feature shows its agent
 any agent to see its terminal: what it is running, what it said, and what it is asking permission
 to do.
 
-Agents run through the Claude Code and Codex CLIs you are already logged into, so they use your
-Claude and ChatGPT subscriptions. Each feature picks which of the two runs its team. Gemini is
-not connected yet.
+Agents run through the Claude Code, Codex and Antigravity CLIs you are already logged into, so
+they use your Claude, ChatGPT and Google AI subscriptions. Each feature picks which of the three
+runs its team. Gemini, Gemini 4 Neon on a Google AI Pro or Ultra plan included, runs through
+Antigravity.
 
 You can talk instead of typing. Every box that takes a prompt has a microphone: press it, say
 what you want, press it again, and it is there as text. While you talk, the words made out so
@@ -21,12 +22,16 @@ nowhere else.
 You need:
 
 - Rust 1.88 or newer, and Node 20 or newer.
-- At least one of the two CLIs installed. Signing in is done from inside Arbor (see
+- At least one of the three CLIs installed. Signing in is done from inside Arbor (see
   [Accounts](#using-it)); there is no command to run.
   - [Claude Code](https://claude.com/claude-code). Developed against Claude Code 2.1.333; older
     releases may reject the flags Arbor passes.
   - Codex. `npm install -g @openai/codex`. Developed against Codex CLI 0.172, whose app server
     Arbor talks to; much older releases will not answer.
+  - Antigravity, for Gemini. `curl -fsSL https://antigravity.google/cli/install.sh | bash`
+    installs it as `agy`. Developed against Antigravity CLI 1.5.21. Google's older Gemini CLI
+    (`gemini`) is not what Arbor uses: Gemini 4 Neon and the Pro and Ultra plans are not offered
+    through it.
 - On Linux, WebKitGTK for the window:
   `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev libssl-dev`.
   macOS needs only the Xcode command line tools.
@@ -58,7 +63,8 @@ It prints a link containing an access token. Anyone with that link can run agent
 machine, so the server listens on 127.0.0.1 only and refuses connections from other web pages.
 
 There is also a terminal interface, `cargo run -p arbor-tui`, from before the desktop app. It
-runs sessions and shows the agent tree, but has no board. `--provider codex` runs it on Codex.
+runs sessions and shows the agent tree, but has no board. `--provider codex` runs it on Codex,
+and `--provider gemini` on Gemini.
 
 ## Using it
 
@@ -77,7 +83,8 @@ runs sessions and shows the agent tree, but has no board. `--provider codex` run
   beside the board. Your Claude Code settings, skills, agents, commands and plugins are shared
   with it, so it behaves the same. Removing an account signs it out and deletes that folder.
   Arbor does not move work between accounts by itself: which subscription a feature uses is
-  always your choice.
+  always your choice. Gemini has one account: Antigravity keeps its sign-in in the system
+  keyring, where a second one cannot be kept apart from the first.
 - **Board.** *New feature* takes a description of what to build (the title is written from it
   unless you type your own), the folder to work in, which CLI it runs on, a team, and what the
   agents may do without asking. Under the team is a line for each agent with the model it runs
@@ -190,7 +197,8 @@ built copy of the app, or from a second copy of the repository.
 Every architect can see the other features that have a conversation and put a question to any of
 them, for something only that session knows: an interface it designed, why it chose something,
 what it has finished. It does this by itself when its work calls for it. The two need not run on
-the same CLI: a Claude session can ask a Codex one, and the other way round.
+the same CLI: a Claude session can ask a Codex one, and the other way round. A Gemini session
+can ask the others, but cannot be asked yet: Antigravity has no way to copy a conversation.
 
 The question is answered by a read-only copy of the other session's conversation. The copy knows
 everything that session knows so far, including a turn still in progress, and can read files but
@@ -279,7 +287,15 @@ any work is asked for, Arbor asks it how it is logged in. Not logged in, it says
 to sign in. Logged in with an API key rather than a ChatGPT account, it refuses to start,
 since that would be billed per token. `arbor-server --allow-api-key` lifts both safeguards.
 
-### What differs between the two
+**Gemini** is run as `agy acp`, the Agent Client Protocol that editors use to put their own
+window on Antigravity. Google's terms for Antigravity allow exactly this, running the unmodified
+CLI behind another interface on your own plan, and forbid taking its sign-in out to use
+anywhere else, which Arbor never does. Antigravity can also be set up to bill a Gemini API key
+or Google Cloud per token; Arbor hides `GEMINI_API_KEY` and `AGY_ADC_AUTH` from it so that only
+the Google sign-in is left. `--allow-api-key` lifts that too. Which models you are offered is
+what `agy models` lists for your plan: Gemini 4 Neon needs Google AI Pro or Ultra.
+
+### What differs between them
 
 They are different programs, and some of that shows:
 
@@ -293,15 +309,25 @@ They are different programs, and some of that shows:
   on Codex the architect is told each worker's model and instructions and asked to pass them on,
   and to name each task after its worker, which is how a sub-agent is matched to its role in the
   tree. What a Codex worker was asked is not reported, so its terminal starts with its own work.
-- **Messages mid-turn.** Codex takes a message into the turn under way. Claude Code holds it
-  until the turn ends.
+  Antigravity's kinds of sub-agent are files in your project, which Arbor does not write. So on
+  Gemini the architect is likewise told each worker's instructions and asked to pass them on to
+  a sub-agent of its own kind. Such a worker runs on the architect's model, whatever model its
+  role names, and for now its work shows in the architect's terminal rather than as an agent of
+  its own in the tree.
+- **Messages mid-turn.** Codex and Gemini take a message into the turn under way. Claude Code
+  holds it until the turn ends.
 - **Stopping a turn.** Codex leaves a stopped turn's command running and its sub-agents working.
   Arbor stops the sub-agents too and ends the commands they were in the middle of. Something an
   agent had deliberately left running from an earlier turn is not touched; *Stop agents* ends
   everything.
-- **Cost.** Claude Code reports what a session would have cost at API prices; Codex does not.
+- **Cost.** Claude Code reports what a session would have cost at API prices; Codex does not,
+  and Gemini only when Antigravity says.
+- **Usage.** Antigravity does not report how much of a plan's allowance is left to a program
+  driving it, so the sidebar shows none for Gemini.
+- **Arbor's tools on Gemini.** Antigravity asks before calling a tool server's tools. Arbor
+  answers for its own when the request names the server; otherwise you are asked.
 
-Workers are always sub-agents of the architect's own CLI. A team cannot yet mix the two.
+Workers are always sub-agents of the architect's own CLI. A team cannot yet mix them.
 
 ### Arbor's own tools
 
@@ -321,6 +347,15 @@ edits, approvals, sub-agents on other models, interrupts, Arbor's tools, and bot
 sessions asking each other. It does not cover two things, which are the first to check with a
 real login: that a logged-in account is reported the way the protocol's own description says,
 and how well a real model follows the instructions about leading its team.
+
+The Gemini side has been run against the real Antigravity CLI (1.5.21) only as far as it goes
+with nobody signed in, since no Google sign-in was available where this was written: starting
+it, the handshake, being told nobody is signed in, and the start of its sign-in. Everything
+after a sign-in (opening a session, choosing a model and effort, a turn's output, approvals,
+stopping) is written from the protocol's specification and from what the CLI itself says it
+supports, and tested against a stand-in. The first things to check with a real sign-in: that
+`agy models` is read correctly, that Gemini 4 Neon is chosen when asked for, and what a turn
+looks like (`drive -- gemini --wire-log DIR "…"` below keeps the CLI's raw output).
 
 Dictation has been run end to end on Linux, in the browser interface and in the desktop window,
 with a virtual microphone and synthesised speech: the download, recording through PulseAudio,
@@ -349,6 +384,7 @@ crates/arbor-core      Everything the app does, with no interface.
   src/agent.rs           AgentSpec, Role, and the Provider trait an adapter implements.
   src/claude/            Spawns `claude` and translates its JSON protocol to and from events.
   src/codex/             The same for `codex app-server` and its JSON-RPC protocol.
+  src/gemini/            The same for Antigravity's `agy acp` and the Agent Client Protocol.
   src/process.rs         Running a CLI as a child process and making sure it is gone when asked.
   src/transcript.rs      One agent's terminal, built from events.
   src/tree.rs            A session's agents as a tree, each with its own transcript.
@@ -387,7 +423,8 @@ crates in `Cargo.lock`. Tauri refuses to build when they differ, so upgrade both
 
 ### Settings for unusual setups
 
-- `ARBOR_CLAUDE_BIN` and `ARBOR_CODEX_BIN` say where the CLIs are, if not on your `PATH`.
+- `ARBOR_CLAUDE_BIN`, `ARBOR_CODEX_BIN` and `ARBOR_GEMINI_BIN` (for `agy`) say where the CLIs
+  are, if not on your `PATH`.
 - `arbor-server --codex-config key=value` (repeatable), or `ARBOR_CODEX_CONFIG` for the desktop
   app with one setting per line, passes extra settings to Codex the way its own `-c` option
   takes them. This is how a Codex set up for another model provider is used.
@@ -412,8 +449,8 @@ cd desktop && npm run typecheck
 ```
 
 The protocol tests replay sessions captured from the real CLIs
-(`crates/arbor-core/tests/fixtures`). The process tests run stand-in `claude` and `codex`
-scripts, the hub tests use scripted agents, and the dictation tests use a pretend microphone and
+(`crates/arbor-core/tests/fixtures`). The process tests run stand-in `claude`, `codex` and
+`agy` scripts, the hub tests use scripted agents, and the dictation tests use a pretend microphone and
 a pretend speech model, so no test needs a login, a network or a sound card.
 
 To find out whether dictation works on a machine, `cargo run --release -p arbor-voice --example

@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use arbor_core::claude::ClaudeCode;
 use arbor_core::codex::Codex;
+use arbor_core::gemini::Gemini;
 use arbor_core::event::AgentEvent;
 use arbor_core::{AgentSpec, PermissionMode, Provider, Role};
 
@@ -109,6 +110,12 @@ async fn main() {
             config: codex_config,
             ..Codex::default()
         }),
+        "gemini" => Arc::new(Gemini {
+            binary: binary.unwrap_or_else(|| "agy".into()),
+            subscription_only,
+            wire_log_dir: wire_log,
+            ..Gemini::default()
+        }),
         other => usage(&format!("unknown provider {other}")),
     };
 
@@ -162,7 +169,7 @@ async fn main() {
 
 fn usage(problem: &str) -> ! {
     eprintln!(
-        "{problem}\nusage: drive <claude|codex> [options] \"message\"   (see the top of examples/drive.rs)"
+        "{problem}\nusage: drive <claude|codex|gemini> [options] \"message\"   (see the top of examples/drive.rs)"
     );
     std::process::exit(2);
 }

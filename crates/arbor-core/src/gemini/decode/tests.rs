@@ -1,0 +1,600 @@
+//! The decoder against the protocol as its specification and the Antigravity CLI's own answers
+//! give it. The handshake is what `agy acp` 1.5.21 really sends; what follows a sign-in is
+//! written from the specification, since no signed-in session was to hand when this was.
+
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::agent::ToolServer;
+
+const SESSION: &str = "conv-1";
+
+fn spec() -> AgentSpec {
+    AgentSpec::new(PathBuf::from("/work/pager"))
+}
+
+fn decoder(spec: &AgentSpec) -> Decoder {
+    Decoder::new(Opening::new(spec, spec.instructions.clone(), true))
+}
+
+fn feed(decoder: &mut Decoder, out: &mut Output, message: Value) {
+    decoder.line(&message.to_string(), out);
+}
+
+/// What `agy acp --process-per-session` answers `initialize` with.
+fn hello() -> Value {
+    json!({ "jsonrpc": "2.0", "id": 1, "result": {
+        "protocolVersion": 1,
+        "agentCapabilities": {
+            "loadSession": true,
+            "promptCapabilities": { "image": true, "audio": false, "embeddedContext": true },
+            "sessionCapabilities": { "resume": {}, "close": {}, "load": {}, "list": {} },
+            "mcpCapabilities": { "http": true },
+            "auth": { "logout": {} },
+            "_meta": { "antigravity": { "tier": true, "systemPrompt": { "append": true } } },
+        },
+        "agentInfo": { "name": "Antigravity ACP Server", "version": "1.5.21" },
+        "authMethods": [{ "id": "oauth-personal", "name": "Log in with Google" }],
+    } })
+}
+
+/// What a new session is answered with.
+fn session() -> Value {
+    json!({ "jsonrpc": "2.0", "id": 2, "result": {
+        "sessionId": SESSION,
+        "modes": {
+            "currentModeId": "default",
+            "availableModes": [
+                { "id": "default", "name": "Default" },
+                { "id": "accept-edits", "name": "Accept edits" },
+                { "id": "plan", "name": "Plan" },
+            ],
+        },
+        "models": {
+            "currentModelId": "gemini-4-hydrogen",
+            "availableModels": [
+                { "modelId": "gemini-4-neon", "name": "Gemini 4 Neon" },
+                { "modelId": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen" },
+                { "modelId": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)" },
+                { "modelId": "gemini-4-carbon-high", "name": "Gemini 4 Carbon (High)" },
+            ],
+        },
+        "configOptions": [{
+            "id": "thinking", "name": "Thinking level", "category": "thought_level",
+            "type": "select", "currentValue": "medium",
+            "options": [
+                { "value": "low", "name": "Low" }, { "value": "medium", "name": "Medium" },
+                { "value": "high", "name": "High" }, { "value": "extra", "name": "Extra" },
+            ],
+        }],
+    } })
+}
+
+/// Take a decoder for `spec` through the handshake. What it sent and reported on the way is
+/// returned.
+fn open(spec: &AgentSpec) -> (Decoder, Output) {
+    let mut decoder = decoder(spec);
+    let mut out = Output::default();
+    decoder.start(&mut out);
+    feed(&mut decoder, &mut out, hello());
+    feed(&mut decoder, &mut out, session());
+    (decoder, out)
+}
+
+/// A decoder with its session open and a turn under way, and the id of that turn's request.
+fn working() -> (Decoder, u64) {
+    let (mut decoder, _) = open(&spec());
+    let mut out = Output::default();
+    decoder.command(AgentCommand::Prompt("Go.".into()), &mut out);
+    let id = out.replies[0]["id"].as_u64().unwrap();
+    (decoder, id)
+}
+
+fn update(update: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": SESSION, "update": update } })
+}
+
+fn after(decoder: &mut Decoder, message: Value) -> Output {
+    let mut out = Output::default();
+    feed(decoder, &mut out, message);
+    out
+}
+
+fn sent<'a>(out: &'a Output, method: &str) -> Vec<&'a Value> {
+    out.replies
+        .iter()
+        .filter(|reply| reply["method"] == method)
+        .collect()
+}
+
+fn notices(out: &Output) -> Vec<&str> {
+    out.events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Notice { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn finished(out: &Output) -> Option<&TurnSummary> {
+    out.events.iter().find_map(|event| match event {
+        AgentEvent::TurnFinished(summary) => Some(summary),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_session_opens_with_the_instructions_and_tool_servers_it_was_given() {
+    let spec = AgentSpec {
+        instructions: Some("Prefer small changes.".into()),
+        tool_servers: vec![ToolServer {
+            name: "arbor".into(),
+            url: "http://127.0.0.1:4000/mcp".into(),
+            token: "s3cret".into(),
+            call_timeout_secs: 150,
+        }],
+        ..spec()
+    };
+    let (_, out) = open(&spec);
+    assert_eq!(out.replies[0]["method"], "initialize");
+    assert_eq!(out.replies[0]["params"]["protocolVersion"], 1);
+    assert_eq!(
+        out.replies[1],
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {
+            "cwd": "/work/pager",
+            "mcpServers": [{
+                "type": "http", "name": "arbor", "url": "http://127.0.0.1:4000/mcp",
+                "headers": [{ "name": "Authorization", "value": "Bearer s3cret" }],
+            }],
+            "_meta": { "antigravity": { "systemPrompt": { "append": "Prefer small changes." } } },
+        } })
+    );
+    assert_eq!(
+        out.events,
+        [AgentEvent::SessionStarted(SessionInfo {
+            session_id: SESSION.into(),
+            model: Some("gemini-4-hydrogen".into()),
+            cwd: Some("/work/pager".into()),
+            permission_mode: Some("default".into()),
+            auth: Auth::Login,
+            provider_version: Some("1.5.21".into()),
+        })]
+    );
+}
+
+#[test]
+fn a_cli_that_takes_no_instructions_gets_them_with_the_first_message() {
+    let spec = AgentSpec {
+        instructions: Some("Prefer small changes.".into()),
+        ..spec()
+    };
+    let mut decoder = decoder(&spec);
+    let mut out = Output::default();
+    decoder.start(&mut out);
+    let mut plain = hello();
+    plain["result"]["agentCapabilities"]["_meta"] = Value::Null;
+    feed(&mut decoder, &mut out, plain);
+    feed(&mut decoder, &mut out, session());
+    assert!(out.replies[1]["params"].get("_meta").is_none());
+
+    let mut out = Output::default();
+    decoder.command(AgentCommand::Prompt("Fix it.".into()), &mut out);
+    decoder.command(AgentCommand::Prompt("And test it.".into()), &mut out);
+    let texts: Vec<&str> = sent(&out, "session/prompt")
+        .iter()
+        .map(|prompt| prompt["params"]["prompt"][0]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["Prefer small changes.\n\nFix it.", "And test it."]);
+}
+
+#[test]
+fn nobody_signed_in_is_said_in_words_the_application_knows() {
+    let mut decoder = decoder(&spec());
+    let mut out = Output::default();
+    decoder.start(&mut out);
+    decoder.command(AgentCommand::Prompt("Go.".into()), &mut out);
+    feed(&mut decoder, &mut out, hello());
+    // As `agy acp` 1.5.21 answers when nobody is.
+    feed(
+        &mut decoder,
+        &mut out,
+        json!({ "jsonrpc": "2.0", "error": { "code": -32000, "message": "Authentication required" }, "id": 2 }),
+    );
+    assert!(out.close);
+    assert_eq!(notices(&out), [NOT_SIGNED_IN]);
+    assert_eq!(
+        finished(&out).map(|turn| &turn.outcome),
+        Some(&TurnOutcome::Failed(NOT_SIGNED_IN.into()))
+    );
+}
+
+#[test]
+fn the_model_effort_and_mode_chosen_are_asked_for_once_the_session_is_open() {
+    // A model listed plainly: the effort is a setting beside it, under the session's own name
+    // for the level.
+    let spec = AgentSpec {
+        model: Some("gemini-4-neon".into()),
+        effort: Some("xhigh".into()),
+        permission_mode: PermissionMode::AcceptEdits,
+        ..spec()
+    };
+    let (_, out) = open(&spec);
+    assert_eq!(
+        sent(&out, "session/set_model")[0]["params"],
+        json!({ "sessionId": SESSION, "modelId": "gemini-4-neon" })
+    );
+    assert_eq!(
+        sent(&out, "session/set_config_option")[0]["params"],
+        json!({ "sessionId": SESSION, "configId": "thinking", "value": "extra" })
+    );
+    assert_eq!(
+        sent(&out, "session/set_mode")[0]["params"],
+        json!({ "sessionId": SESSION, "modeId": "accept-edits" })
+    );
+    assert!(notices(&out).is_empty());
+
+    // A model named once per effort: the effort goes with the name, and is not asked for twice.
+    let spec = AgentSpec {
+        model: Some("gemini-4-carbon".into()),
+        effort: Some("high".into()),
+        ..self::spec()
+    };
+    let (_, out) = open(&spec);
+    assert_eq!(
+        sent(&out, "session/set_model")[0]["params"]["modelId"],
+        "gemini-4-carbon-high"
+    );
+    assert!(sent(&out, "session/set_config_option").is_empty());
+
+    // The same with no effort chosen: the middle one.
+    let spec = AgentSpec {
+        model: Some("gemini-4-carbon".into()),
+        ..self::spec()
+    };
+    let (_, out) = open(&spec);
+    assert_eq!(
+        sent(&out, "session/set_model")[0]["params"]["modelId"],
+        "gemini-4-carbon-medium"
+    );
+}
+
+#[test]
+fn a_model_the_account_does_not_have_is_said_rather_than_swapped_in_silence() {
+    let spec = AgentSpec {
+        model: Some("gemini-4-argon".into()),
+        ..spec()
+    };
+    let (mut decoder, out) = open(&spec);
+    assert!(sent(&out, "session/set_model").is_empty());
+    assert!(notices(&out)[0].starts_with(
+        "Gemini does not offer the model gemini-4-argon to this account, so this agent runs on \
+         gemini-4-hydrogen."
+    ));
+    assert!(!out.close);
+
+    // One it lists but then refuses is said too.
+    let spec = AgentSpec {
+        model: Some("gemini-4-neon".into()),
+        ..self::spec()
+    };
+    let (mut refused, out) = open(&spec);
+    let id = sent(&out, "session/set_model")[0]["id"].clone();
+    let out = after(
+        &mut refused,
+        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": "quota exhausted" } }),
+    );
+    assert_eq!(
+        notices(&out),
+        ["Gemini did not take the model chosen for this agent: quota exhausted."]
+    );
+    let _ = &mut decoder;
+}
+
+#[test]
+fn a_turn_streams_text_runs_a_tool_and_ends_with_the_answer_to_its_prompt() {
+    let (mut decoder, prompt) = working();
+    let mut out = Output::default();
+    for message in [
+        update(
+            json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Look " } }),
+        ),
+        update(
+            json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "first." } }),
+        ),
+        update(
+            json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Listing." } }),
+        ),
+        update(
+            json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "ls -la", "kind": "execute",
+                       "status": "pending", "rawInput": { "command": "ls -la" } }),
+        ),
+        update(
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress" }),
+        ),
+        update(
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
+                       "content": [{ "type": "content", "content": { "type": "text", "text": "a.txt" } }] }),
+        ),
+        update(
+            json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "One file." } }),
+        ),
+        update(
+            json!({ "sessionUpdate": "usage_update", "used": 900, "size": 1000000,
+                       "cost": { "amount": 0.25, "currency": "USD" } }),
+        ),
+        json!({ "jsonrpc": "2.0", "id": prompt, "result": {
+            "stopReason": "end_turn", "usage": { "inputTokens": 40, "outputTokens": 7 } } }),
+    ] {
+        feed(&mut decoder, &mut out, message);
+    }
+    let delta = |item: &str, kind, text: &str| AgentEvent::TextDelta {
+        item: item.into(),
+        kind,
+        text: text.into(),
+        parent: None,
+    };
+    assert_eq!(
+        out.events,
+        [
+            delta("block-1", TextKind::Reasoning, "Look "),
+            delta("block-1", TextKind::Reasoning, "first."),
+            delta("block-2", TextKind::Assistant, "Listing."),
+            AgentEvent::ToolCall {
+                id: "t1".into(),
+                name: "Run".into(),
+                summary: "ls -la".into(),
+                input: json!({ "command": "ls -la" }),
+                parent: None,
+            },
+            AgentEvent::Activity(Some("ls -la".into())),
+            AgentEvent::ToolResult {
+                id: "t1".into(),
+                output: "a.txt".into(),
+                is_error: false,
+            },
+            // After a tool, what is said is a block of its own.
+            delta("block-3", TextKind::Assistant, "One file."),
+            AgentEvent::Activity(None),
+            AgentEvent::TurnFinished(TurnSummary {
+                outcome: TurnOutcome::Completed,
+                duration_ms: None,
+                session_cost_usd: Some(0.25),
+                input_tokens: 40,
+                output_tokens: 7,
+            }),
+        ]
+    );
+    assert!(out.replies.is_empty());
+}
+
+#[test]
+fn a_permission_request_is_answered_with_the_option_that_means_once() {
+    let ask = |id: Value| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+            "sessionId": SESSION,
+            "toolCall": { "toolCallId": "t1", "title": "rm -rf build", "kind": "execute",
+                          "status": "pending", "rawInput": { "command": "rm -rf build" } },
+            "options": [
+                { "optionId": "always", "name": "Always allow", "kind": "allow_always" },
+                { "optionId": "yes", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "no", "name": "Deny", "kind": "reject_once" },
+            ],
+        } })
+    };
+    for (allow, option) in [(true, "yes"), (false, "no")] {
+        let (mut decoder, _) = working();
+        let out = after(&mut decoder, ask(json!(7)));
+        // The first that is heard of the call, so it is announced too.
+        assert!(matches!(&out.events[0], AgentEvent::ToolCall { id, .. } if id == "t1"));
+        let request = out
+            .events
+            .iter()
+            .find_map(|event| match event {
+                AgentEvent::PermissionRequest(request) => Some(request.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            request,
+            PermissionRequest {
+                id: "7".into(),
+                tool: "Run".into(),
+                tool_call_id: Some("t1".into()),
+                summary: "rm -rf build".into(),
+                detail: "rm -rf build".into(),
+            }
+        );
+        let mut out = Output::default();
+        decoder.command(
+            AgentCommand::Permission {
+                id: request.id.clone(),
+                allow,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out.replies,
+            [json!({ "jsonrpc": "2.0", "id": 7,
+                     "result": { "outcome": { "outcome": "selected", "optionId": option } } })]
+        );
+        // Answered once: a second answer is nothing.
+        decoder.command(
+            AgentCommand::Permission {
+                id: request.id,
+                allow,
+            },
+            &mut out,
+        );
+        assert_eq!(out.replies.len(), 1);
+    }
+}
+
+#[test]
+fn the_applications_own_tools_are_allowed_without_asking_and_nothing_else_is() {
+    let spec = AgentSpec {
+        tool_servers: vec![ToolServer {
+            name: "arbor".into(),
+            url: "http://127.0.0.1:4000/mcp".into(),
+            token: "s3cret".into(),
+            call_timeout_secs: 150,
+        }],
+        ..spec()
+    };
+    let ask = |input: Value| {
+        json!({ "jsonrpc": "2.0", "id": "p1", "method": "session/request_permission", "params": {
+            "sessionId": SESSION,
+            "toolCall": { "toolCallId": "t1", "title": "arbor/list_sessions", "kind": "other", "rawInput": input },
+            "options": [{ "optionId": "yes", "kind": "allow_once" }, { "optionId": "no", "kind": "reject_once" }],
+        } })
+    };
+    let (mut decoder, _) = open(&spec);
+    let out = after(
+        &mut decoder,
+        ask(json!({ "mcpServerName": "arbor", "mcpToolName": "list_sessions" })),
+    );
+    assert!(out.events.is_empty());
+    assert_eq!(out.replies[0]["result"]["outcome"]["optionId"], "yes");
+
+    // A command that only mentions the name is asked about like any other.
+    let (mut decoder, _) = open(&spec);
+    let out = after(
+        &mut decoder,
+        ask(json!({ "command": "rm -rf /home/me/arbor" })),
+    );
+    assert!(out.replies.is_empty());
+    assert!(
+        out.events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::PermissionRequest(_)))
+    );
+}
+
+#[test]
+fn stopping_a_turn_withdraws_what_was_asked_and_ends_it_as_interrupted() {
+    let (mut decoder, prompt) = working();
+    let mut out = after(
+        &mut decoder,
+        json!({ "jsonrpc": "2.0", "id": 9, "method": "session/request_permission", "params": {
+            "sessionId": SESSION,
+            "toolCall": { "toolCallId": "t1", "title": "make", "kind": "execute" },
+            "options": [{ "optionId": "yes", "kind": "allow_once" }],
+        } }),
+    );
+    out.events.clear();
+    decoder.command(AgentCommand::Interrupt, &mut out);
+    assert_eq!(
+        out.replies,
+        [
+            json!({ "jsonrpc": "2.0", "id": 9, "result": { "outcome": { "outcome": "cancelled" } } }),
+            json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": SESSION } }),
+        ]
+    );
+    assert_eq!(
+        out.events,
+        [AgentEvent::PermissionCancelled { id: "9".into() }]
+    );
+
+    let out = after(
+        &mut decoder,
+        json!({ "jsonrpc": "2.0", "id": prompt, "result": { "stopReason": "cancelled" } }),
+    );
+    assert_eq!(
+        out.events,
+        [
+            // The command it was waiting to run never ran.
+            AgentEvent::ToolResult {
+                id: "t1".into(),
+                output: String::new(),
+                is_error: true
+            },
+            AgentEvent::Activity(None),
+            AgentEvent::TurnFinished(TurnSummary {
+                outcome: TurnOutcome::Interrupted,
+                duration_ms: None,
+                session_cost_usd: None,
+                input_tokens: 0,
+                output_tokens: 0,
+            }),
+        ]
+    );
+}
+
+#[test]
+fn a_message_sent_mid_turn_joins_it_and_the_turn_ends_with_the_last_answer() {
+    let (mut decoder, first) = working();
+    let mut out = Output::default();
+    decoder.command(AgentCommand::Prompt("Also the tests.".into()), &mut out);
+    // One turn as far as the person is concerned.
+    assert!(out.events.is_empty());
+    let second = out.replies[0]["id"].as_u64().unwrap();
+
+    let out = after(
+        &mut decoder,
+        json!({ "jsonrpc": "2.0", "id": first, "result": { "stopReason": "end_turn" } }),
+    );
+    assert!(out.events.is_empty());
+    let out = after(
+        &mut decoder,
+        json!({ "jsonrpc": "2.0", "id": second, "result": { "stopReason": "end_turn" } }),
+    );
+    assert_eq!(
+        finished(&out).map(|turn| &turn.outcome),
+        Some(&TurnOutcome::Completed)
+    );
+}
+
+#[test]
+fn an_earlier_conversation_is_resumed_and_a_copy_is_refused() {
+    let resumed = AgentSpec {
+        resume: Some("conv-0".into()),
+        instructions: Some("Prefer small changes.".into()),
+        ..spec()
+    };
+    let mut decoder = self::decoder(&resumed);
+    let mut out = Output::default();
+    decoder.start(&mut out);
+    feed(&mut decoder, &mut out, hello());
+    // It already carries its instructions.
+    assert_eq!(
+        out.replies[1],
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "session/resume",
+                "params": { "cwd": "/work/pager", "mcpServers": [], "sessionId": "conv-0" } })
+    );
+    // Resuming is answered without the id, which is the one asked for.
+    feed(
+        &mut decoder,
+        &mut out,
+        json!({ "jsonrpc": "2.0", "id": 2, "result": {} }),
+    );
+    assert!(matches!(
+        out.events.last(),
+        Some(AgentEvent::SessionStarted(info)) if info.session_id == "conv-0"
+    ));
+
+    let copy = AgentSpec {
+        fork: true,
+        ..resumed
+    };
+    let mut decoder = self::decoder(&copy);
+    let mut out = Output::default();
+    decoder.start(&mut out);
+    feed(&mut decoder, &mut out, hello());
+    assert!(out.close);
+    assert!(notices(&out)[0].starts_with("Gemini cannot work on a copy of a conversation"));
+    assert_eq!(out.replies.len(), 1);
+}
+
+#[test]
+fn what_the_cli_asks_for_that_was_never_offered_is_refused() {
+    let (mut decoder, _) = working();
+    let out = after(
+        &mut decoder,
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "fs/read_text_file", "params": { "path": "/etc/passwd" } }),
+    );
+    assert_eq!(out.replies[0]["error"]["code"], -32601);
+    assert!(out.events.is_empty());
+}

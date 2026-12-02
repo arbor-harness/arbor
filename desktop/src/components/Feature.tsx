@@ -337,8 +337,8 @@ function Approval({ card, approval, asker, waiting }: { card: number; approval: 
 
 function Composer({ card, run, viewingWorker }: { card: number; run: RunView; viewingWorker: boolean }) {
   const send = useStore((s) => s.send);
-  // Codex takes a message into the turn under way; Claude Code holds it until the turn ends.
-  const joinsTurn = useStore((s) => kindOf(s.providers, s.cards.find((c) => c.id === card)?.team.provider ?? '') === 'codex');
+  // Codex and Gemini take a message into the turn under way; Claude Code holds it until the turn ends.
+  const joinsTurn = useStore((s) => ['codex', 'gemini'].includes(kindOf(s.providers, s.cards.find((c) => c.id === card)?.team.provider ?? '')));
   const [text, setText] = useState('');
   const box = useRef<HTMLTextAreaElement>(null);
 

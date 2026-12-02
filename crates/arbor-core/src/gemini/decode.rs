@@ -1,0 +1,982 @@
+//! The Agent Client Protocol as the Antigravity CLI speaks it, as a pure state machine.
+//!
+//! `agy acp` speaks JSON-RPC 2.0 over stdin and stdout, one message per line. A conversation
+//! there is a *session*; a message to the agent is a `session/prompt` request, which is answered
+//! only when the turn it began has ended; and everything the turn produces in between arrives
+//! as `session/update` notifications. When the agent wants to do something it needs leave for,
+//! it sends a request of its own, `session/request_permission`, and waits for the answer.
+//!
+//! [`Decoder::line`] turns one line from the CLI into [`AgentEvent`]s and into the lines to
+//! write back, and [`Decoder::command`] does the same for an [`AgentCommand`]. Nothing here does
+//! I/O, so the whole protocol is testable without the CLI.
+//!
+//! Everything is read leniently from `serde_json::Value` and anything unrecognised is skipped:
+//! the protocol is still growing, and so is what Antigravity adds to it.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::{Value, json};
+
+use crate::agent::{AgentCommand, AgentSpec, PermissionMode};
+use crate::event::{
+    AgentEvent, Auth, NoticeLevel, PermissionRequest, SessionInfo, TextKind, TurnOutcome,
+    TurnSummary,
+};
+use crate::wire::{MAX_SUMMARY_CHARS, clip, notice, owned, str_of, truncate_chars};
+
+/// The version of the protocol spoken here.
+const PROTOCOL: u64 = 1;
+/// The error an agent answers with when nobody is signed in.
+const AUTH_REQUIRED: i64 = -32000;
+
+/// The efforts Antigravity puts at the end of a model's name, least first.
+pub(crate) const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+pub(crate) const NOT_SIGNED_IN: &str = "Gemini is not signed in. Click Gemini in the sidebar to \
+     sign in with your Google account, then start this again.";
+
+#[derive(Debug, Default)]
+pub(crate) struct Output {
+    pub events: Vec<AgentEvent>,
+    /// JSON values to write to the CLI's stdin, one per line.
+    pub replies: Vec<Value>,
+    /// The session cannot go on: stop the process.
+    pub close: bool,
+}
+
+/// A tool server as the CLI is told of it.
+#[derive(Debug, Clone)]
+pub(crate) struct OwnServer {
+    pub name: String,
+    pub url: String,
+    pub token: String,
+}
+
+/// What a session is opened with. Everything the decoder needs from an [`AgentSpec`].
+#[derive(Debug, Clone)]
+pub(crate) struct Opening {
+    pub cwd: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: PermissionMode,
+    /// Added to the agent's standing instructions when a new conversation starts.
+    pub instructions: Option<String>,
+    pub resume: Option<String>,
+    pub fork: bool,
+    /// Tool servers the application itself provides. Their tools need no one's approval.
+    pub servers: Vec<OwnServer>,
+    /// Whether the CLI was kept from everything but its Google sign-in.
+    pub subscription_only: bool,
+}
+
+impl Opening {
+    pub fn new(spec: &AgentSpec, instructions: Option<String>, subscription_only: bool) -> Self {
+        let chosen = |text: &Option<String>| {
+            text.as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty() && *text != "default")
+                .map(str::to_owned)
+        };
+        Self {
+            cwd: spec.cwd.display().to_string(),
+            model: chosen(&spec.model),
+            effort: chosen(&spec.effort),
+            permission_mode: spec.permission_mode,
+            instructions,
+            resume: spec.resume.clone(),
+            fork: spec.fork,
+            servers: spec
+                .tool_servers
+                .iter()
+                .map(|server| OwnServer {
+                    name: server.name.clone(),
+                    url: server.url.clone(),
+                    token: server.token.clone(),
+                })
+                .collect(),
+            subscription_only,
+        }
+    }
+}
+
+/// A request of ours the CLI has yet to answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Sent {
+    Initialize,
+    Open,
+    Prompt,
+    /// Something the session was asked to be set to, named for saying so if it is refused.
+    Setting(&'static str),
+}
+
+/// A permission request the person has yet to answer.
+#[derive(Debug)]
+struct Asked {
+    /// The request's own id, to answer it by.
+    id: Value,
+    allow: Option<String>,
+    deny: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Decoder {
+    opening: Opening,
+    next_id: u64,
+    pending: HashMap<u64, Sent>,
+    session: Option<String>,
+    version: Option<String>,
+    /// Whether the CLI takes standing instructions when a session is opened.
+    takes_instructions: bool,
+    /// Instructions the CLI could not be given that way, to go in front of the first message.
+    preface: Option<String>,
+    /// Messages sent before the session was open.
+    queued: Vec<String>,
+    /// A turn is under way, as far as the person is concerned.
+    running: bool,
+    /// How many `session/prompt` requests are unanswered. The turn ends with the last of them.
+    prompts: usize,
+    /// The person asked for the turn to stop.
+    stopped: bool,
+    /// Earlier turns are being replayed, which is not news.
+    replaying: bool,
+    requests: HashMap<String, Asked>,
+    /// Tool calls that were announced, and those that have not finished.
+    tools: HashSet<String>,
+    open_tools: HashSet<String>,
+    /// Which block of text a chunk belongs to: one more each time the kind of output changes.
+    block: u64,
+    streaming: Option<TextKind>,
+    session_cost_usd: Option<f64>,
+    dead: bool,
+}
+
+impl Decoder {
+    pub fn new(opening: Opening) -> Self {
+        Self {
+            opening,
+            next_id: 0,
+            pending: HashMap::new(),
+            session: None,
+            version: None,
+            takes_instructions: false,
+            preface: None,
+            queued: Vec::new(),
+            running: false,
+            prompts: 0,
+            stopped: false,
+            replaying: false,
+            requests: HashMap::new(),
+            tools: HashSet::new(),
+            open_tools: HashSet::new(),
+            block: 0,
+            streaming: None,
+            session_cost_usd: None,
+            dead: false,
+        }
+    }
+
+    pub fn start(&mut self, out: &mut Output) {
+        self.request(
+            Sent::Initialize,
+            "initialize",
+            json!({
+                "protocolVersion": PROTOCOL,
+                // The agent reads and writes files and runs commands itself.
+                "clientCapabilities": {
+                    "fs": { "readTextFile": false, "writeTextFile": false },
+                    "terminal": false,
+                },
+                "clientInfo": {
+                    "name": "arbor",
+                    "title": "Arbor",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+            }),
+            out,
+        );
+    }
+
+    pub fn line(&mut self, line: &str, out: &mut Output) {
+        let line = line.trim();
+        if line.is_empty() || self.dead {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            // Not protocol: the CLI printing a plain message, usually an error.
+            out.events.push(notice(NoticeLevel::Warn, line));
+            return;
+        };
+        match (v["method"].as_str(), v["id"].is_null()) {
+            (Some(method), false) => self.asked(method, &v["id"], &v["params"], out),
+            (Some(method), true) => self.told(method, &v["params"], out),
+            (None, false) => self.answered(&v, out),
+            (None, true) => {}
+        }
+    }
+
+    pub fn command(&mut self, command: AgentCommand, out: &mut Output) {
+        if self.dead {
+            return;
+        }
+        match command {
+            AgentCommand::Prompt(text) => {
+                if !self.running {
+                    self.running = true;
+                    self.stopped = false;
+                    out.events.push(AgentEvent::TurnStarted);
+                }
+                if self.session.is_some() {
+                    self.send_message(&text, out);
+                } else {
+                    self.queued.push(text);
+                }
+            }
+            AgentCommand::Interrupt => {
+                if !self.running {
+                    return;
+                }
+                let Some(session) = self.session.clone() else {
+                    // Asked for but not begun: there is nothing to stop but the asking.
+                    self.queued.clear();
+                    self.finish_turn(TurnOutcome::Interrupted, &Value::Null, out);
+                    return;
+                };
+                self.stopped = true;
+                // The protocol has the client withdraw what it was being asked before it
+                // cancels the turn.
+                self.withdraw_requests(true, out);
+                out.replies.push(json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/cancel",
+                    "params": { "sessionId": session },
+                }));
+            }
+            AgentCommand::Permission { id, allow } => {
+                // Absent means the request was already withdrawn; answering would be noise.
+                let Some(asked) = self.requests.remove(&id) else {
+                    return;
+                };
+                let option = if allow { asked.allow } else { asked.deny };
+                let outcome = match option {
+                    Some(option) => json!({ "outcome": "selected", "optionId": option }),
+                    // Nothing it offered means that: leave it unanswered, which refuses it.
+                    None => json!({ "outcome": "cancelled" }),
+                };
+                out.replies.push(json!({
+                    "jsonrpc": "2.0",
+                    "id": asked.id,
+                    "result": { "outcome": outcome },
+                }));
+            }
+            AgentCommand::Shutdown => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ sending
+
+    fn request(&mut self, sent: Sent, method: &str, params: Value, out: &mut Output) {
+        self.next_id += 1;
+        self.pending.insert(self.next_id, sent);
+        out.replies.push(
+            json!({ "jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params }),
+        );
+    }
+
+    /// A message for the agent. Sent while a turn is under way, Antigravity takes it into that
+    /// turn; otherwise it begins one.
+    fn send_message(&mut self, text: &str, out: &mut Output) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let text = match self.preface.take() {
+            Some(preface) => format!("{preface}\n\n{text}"),
+            None => text.to_owned(),
+        };
+        self.prompts += 1;
+        self.request(
+            Sent::Prompt,
+            "session/prompt",
+            json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] }),
+            out,
+        );
+    }
+
+    /// The session cannot go on. Say why and ask for the process to be stopped.
+    fn fatal(&mut self, text: impl AsRef<str>, out: &mut Output) {
+        let text = text.as_ref();
+        out.events.push(notice(NoticeLevel::Error, text));
+        if self.running {
+            // Whoever is waiting on the turn should hear why it will never end by itself.
+            self.finish_turn(TurnOutcome::Failed(text.to_owned()), &Value::Null, out);
+        }
+        out.close = true;
+        self.dead = true;
+    }
+
+    /// Take back every permission request that is waiting. With `answer`, the CLI is told too.
+    fn withdraw_requests(&mut self, answer: bool, out: &mut Output) {
+        let mut waiting: Vec<(String, Asked)> = self.requests.drain().collect();
+        waiting.sort_by(|a, b| a.0.cmp(&b.0));
+        for (id, asked) in waiting {
+            if answer {
+                out.replies.push(json!({
+                    "jsonrpc": "2.0",
+                    "id": asked.id,
+                    "result": { "outcome": { "outcome": "cancelled" } },
+                }));
+            }
+            out.events.push(AgentEvent::PermissionCancelled { id });
+        }
+    }
+
+    fn finish_turn(&mut self, outcome: TurnOutcome, result: &Value, out: &mut Output) {
+        self.running = false;
+        self.stopped = false;
+        self.streaming = None;
+        self.withdraw_requests(false, out);
+        // A tool whose end was never reported did not outlive the turn.
+        let mut unfinished: Vec<String> = self.open_tools.drain().collect();
+        unfinished.sort();
+        for id in unfinished {
+            out.events.push(AgentEvent::ToolResult {
+                id,
+                output: String::new(),
+                is_error: !matches!(outcome, TurnOutcome::Completed),
+            });
+        }
+        out.events.push(AgentEvent::Activity(None));
+        let usage = &result["usage"];
+        let tokens = |names: [&str; 2]| {
+            names
+                .iter()
+                .find_map(|name| usage[*name].as_u64())
+                .unwrap_or(0)
+        };
+        out.events.push(AgentEvent::TurnFinished(TurnSummary {
+            outcome,
+            duration_ms: None,
+            session_cost_usd: self.session_cost_usd,
+            input_tokens: tokens(["inputTokens", "input_tokens"]),
+            output_tokens: tokens(["outputTokens", "output_tokens"]),
+        }));
+    }
+
+    // ------------------------------------------------------------------ answers to our requests
+
+    fn answered(&mut self, v: &Value, out: &mut Output) {
+        let Some(sent) = v["id"].as_u64().and_then(|id| self.pending.remove(&id)) else {
+            return;
+        };
+        if let Some(error) = v.get("error").filter(|error| !error.is_null()) {
+            let why = match str_of(&error["message"]) {
+                "" => "it gave no reason",
+                message => message,
+            };
+            let signed_out = error["code"].as_i64() == Some(AUTH_REQUIRED)
+                || why.to_lowercase().contains("authentication required");
+            match sent {
+                Sent::Initialize => self.fatal(format!("Gemini could not start: {why}."), out),
+                Sent::Open if signed_out => self.fatal(NOT_SIGNED_IN, out),
+                Sent::Open if self.opening.resume.is_some() => self.fatal(
+                    format!("Gemini could not reopen the earlier conversation: {why}."),
+                    out,
+                ),
+                Sent::Open => {
+                    self.fatal(
+                        format!("Gemini could not start a conversation: {why}."),
+                        out,
+                    );
+                }
+                Sent::Prompt => {
+                    self.prompts = self.prompts.saturating_sub(1);
+                    let why = if signed_out { NOT_SIGNED_IN } else { why };
+                    out.events.push(notice(
+                        NoticeLevel::Error,
+                        &format!("Gemini did not take that message: {why}"),
+                    ));
+                    if self.running && self.prompts == 0 {
+                        self.finish_turn(TurnOutcome::Failed(why.to_owned()), &Value::Null, out);
+                    }
+                }
+                Sent::Setting(what) => out.events.push(notice(
+                    NoticeLevel::Warn,
+                    &format!("Gemini did not take the {what} chosen for this agent: {why}."),
+                )),
+            }
+            return;
+        }
+        let result = &v["result"];
+        match sent {
+            Sent::Initialize => self.initialized(result, out),
+            Sent::Open => self.opened(result, out),
+            Sent::Prompt => {
+                self.prompts = self.prompts.saturating_sub(1);
+                // A message taken into a turn under way is answered with that turn still going.
+                if !self.running || self.prompts > 0 {
+                    return;
+                }
+                let outcome = match str_of(&result["stopReason"]) {
+                    "cancelled" => TurnOutcome::Interrupted,
+                    _ if self.stopped => TurnOutcome::Interrupted,
+                    "refusal" => TurnOutcome::Failed("Gemini declined to go on.".to_owned()),
+                    "max_tokens" => TurnOutcome::Failed(
+                        "Gemini reached the most it can write in one turn.".to_owned(),
+                    ),
+                    "max_turn_requests" => TurnOutcome::Failed(
+                        "Gemini reached the most steps it takes in one turn.".to_owned(),
+                    ),
+                    _ => TurnOutcome::Completed,
+                };
+                self.finish_turn(outcome, result, out);
+            }
+            Sent::Setting(_) => {}
+        }
+    }
+
+    fn initialized(&mut self, result: &Value, out: &mut Output) {
+        if let Some(theirs) = result["protocolVersion"].as_u64()
+            && theirs != PROTOCOL
+        {
+            return self.fatal(
+                format!(
+                    "This Antigravity CLI speaks version {theirs} of its protocol, and Arbor \
+                     speaks version {PROTOCOL}. Update whichever is older."
+                ),
+                out,
+            );
+        }
+        self.version = owned(&result["agentInfo"]["version"]);
+        let can = &result["agentCapabilities"];
+        self.takes_instructions = can["_meta"]["antigravity"]["systemPrompt"]["append"]
+            .as_bool()
+            .unwrap_or(false);
+
+        if self.opening.fork {
+            return self.fatal(
+                "Gemini cannot work on a copy of a conversation: the Antigravity CLI has no way \
+                 to ask for one. Questions to a Gemini session cannot be answered yet.",
+                out,
+            );
+        }
+
+        let takes_servers = [&can["mcpCapabilities"], &can["mcp_capabilities"]]
+            .iter()
+            .any(|mcp| mcp["http"].as_bool().unwrap_or(false));
+        let servers: Vec<Value> = if takes_servers {
+            self.opening
+                .servers
+                .iter()
+                .map(|server| {
+                    json!({
+                        "type": "http",
+                        "name": server.name,
+                        "url": server.url,
+                        "headers": [{
+                            "name": "Authorization",
+                            "value": format!("Bearer {}", server.token),
+                        }],
+                    })
+                })
+                .collect()
+        } else {
+            if !self.opening.servers.is_empty() {
+                out.events.push(notice(
+                    NoticeLevel::Warn,
+                    "This Antigravity CLI does not take tool servers from the application \
+                     running it, so this agent goes without Arbor's own tools.",
+                ));
+            }
+            Vec::new()
+        };
+        let mut params = json!({ "cwd": self.opening.cwd, "mcpServers": servers });
+        let method = match &self.opening.resume {
+            Some(session) => {
+                params["sessionId"] = session.clone().into();
+                // Resuming picks the conversation up where it was. An older CLI can only load
+                // it, which has it say everything again first.
+                if [&can["sessionCapabilities"], &can["session_capabilities"]]
+                    .iter()
+                    .any(|session| session["resume"].is_object())
+                {
+                    "session/resume"
+                } else {
+                    self.replaying = true;
+                    "session/load"
+                }
+            }
+            None => {
+                if let Some(instructions) = self.opening.instructions.clone() {
+                    if self.takes_instructions {
+                        params["_meta"] = json!({
+                            "antigravity": { "systemPrompt": { "append": instructions } },
+                        });
+                    } else {
+                        self.preface = Some(instructions);
+                    }
+                }
+                "session/new"
+            }
+        };
+        self.request(Sent::Open, method, params, out);
+    }
+
+    fn opened(&mut self, result: &Value, out: &mut Output) {
+        self.replaying = false;
+        let Some(session) = owned(&result["sessionId"]).or_else(|| self.opening.resume.clone())
+        else {
+            return self.fatal("Gemini did not say which conversation it opened.", out);
+        };
+        self.session = Some(session.clone());
+
+        let options = result["configOptions"].as_array();
+        let option = |category: &str| {
+            options
+                .into_iter()
+                .flatten()
+                .find(|option| option["category"] == category || option["id"] == category)
+        };
+        let mut model = owned(&result["models"]["currentModelId"]);
+        let mut effort = self.opening.effort.clone();
+
+        if let Some(wanted) = self.opening.model.clone() {
+            // Antigravity names some models with the effort in them ("gemini-4-neon-high") and
+            // lists others plainly, with the effort a setting beside them. Either is taken.
+            let with_effort = effort.as_ref().map(|effort| format!("{wanted}-{effort}"));
+            let candidates: Vec<&str> = with_effort
+                .as_deref()
+                .into_iter()
+                .chain([wanted.as_str()])
+                .collect();
+            let listed: Vec<&str> = result["models"]["availableModels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|model| model["modelId"].as_str())
+                .collect();
+            let as_option = option("model");
+            let offered = as_option.map(choices).unwrap_or_default();
+            let pick = |from: &[&str]| {
+                candidates
+                    .iter()
+                    .find(|candidate| from.contains(candidate))
+                    .map(|found| (*found).to_owned())
+                    // Asked for by its plain name where only the names with an effort in
+                    // them are offered: the middle one, which is the CLI's own usual choice.
+                    .or_else(|| {
+                        let levels = |id: &&&str| {
+                            id.strip_prefix(wanted.as_str())
+                                .and_then(|rest| rest.strip_prefix('-'))
+                                .is_some_and(|level| EFFORTS.contains(&level))
+                        };
+                        from.iter()
+                            .filter(levels)
+                            .find(|id| id.ends_with("-medium"))
+                            .or_else(|| from.iter().find(levels))
+                            .map(|found| (*found).to_owned())
+                    })
+            };
+            let offered_ids: Vec<&str> = offered.iter().map(|(id, _)| id.as_str()).collect();
+            let chosen = if let Some(id) = pick(&listed) {
+                self.request(
+                    Sent::Setting("model"),
+                    "session/set_model",
+                    json!({ "sessionId": session, "modelId": id }),
+                    out,
+                );
+                Some(id)
+            } else if let (Some(id), Some(setting)) = (pick(&offered_ids), as_option) {
+                self.set_option(&session, "model", &setting["id"], &id, out);
+                Some(id)
+            } else if listed.is_empty() && offered.is_empty() {
+                // It did not say what it offers, so it is asked and may refuse.
+                self.request(
+                    Sent::Setting("model"),
+                    "session/set_model",
+                    json!({ "sessionId": session, "modelId": wanted }),
+                    out,
+                );
+                Some(wanted.clone())
+            } else {
+                out.events.push(notice(
+                    NoticeLevel::Warn,
+                    &format!(
+                        "Gemini does not offer the model {wanted} to this account, so this agent \
+                         runs on {}. Gemini 4 Neon needs a Google AI Pro or Ultra plan.",
+                        model.as_deref().unwrap_or("its usual one"),
+                    ),
+                ));
+                None
+            };
+            if let Some(chosen) = chosen {
+                if with_effort.as_deref() == Some(chosen.as_str()) {
+                    // The effort went with the model's name.
+                    effort = None;
+                }
+                model = Some(chosen);
+            }
+        }
+
+        if let Some(wanted) = effort {
+            let setting = option("thought_level");
+            let level = setting.and_then(|setting| {
+                let wanted = level_key(&wanted);
+                choices(setting)
+                    .into_iter()
+                    .find(|(id, name)| level_key(id) == wanted || level_key(name) == wanted)
+            });
+            match (setting, level) {
+                (Some(setting), Some((id, _))) => {
+                    self.set_option(&session, "effort", &setting["id"], &id, out);
+                }
+                _ => out.events.push(notice(
+                    NoticeLevel::Warn,
+                    &format!(
+                        "Gemini does not offer the effort {wanted} for this model, so this agent \
+                         thinks as hard as the model usually does."
+                    ),
+                )),
+            }
+        }
+
+        let mode = match self.opening.permission_mode {
+            // Asking about each change is how the CLI behaves unless told otherwise, and never
+            // asking is a setting of the process rather than of the session.
+            PermissionMode::Default | PermissionMode::Bypass => None,
+            PermissionMode::AcceptEdits => Some("acceptedits"),
+            PermissionMode::Plan => Some("plan"),
+        };
+        if let Some(wanted) = mode {
+            let found = result["modes"]["availableModes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|mode| mode["id"].as_str())
+                .find(|id| plain(id) == wanted);
+            match found {
+                Some(id) => self.request(
+                    Sent::Setting("permission setting"),
+                    "session/set_mode",
+                    json!({ "sessionId": session, "modeId": id }),
+                    out,
+                ),
+                None => out.events.push(notice(
+                    NoticeLevel::Warn,
+                    "This Antigravity CLI could not be put in the mode chosen for this agent, so \
+                     it asks before each change instead.",
+                )),
+            }
+        }
+
+        out.events.push(AgentEvent::SessionStarted(SessionInfo {
+            session_id: session,
+            model,
+            cwd: Some(self.opening.cwd.clone()),
+            permission_mode: Some(
+                match self.opening.permission_mode {
+                    PermissionMode::Default => "default",
+                    PermissionMode::AcceptEdits => "accept-edits",
+                    PermissionMode::Plan => "plan",
+                    PermissionMode::Bypass => "bypass",
+                }
+                .to_owned(),
+            ),
+            // Kept from its other ways of signing in, the CLI has only the Google account's.
+            auth: if self.opening.subscription_only {
+                Auth::Login
+            } else {
+                Auth::Unknown
+            },
+            provider_version: self.version.clone(),
+        }));
+
+        for text in std::mem::take(&mut self.queued) {
+            self.send_message(&text, out);
+        }
+    }
+
+    fn set_option(
+        &mut self,
+        session: &str,
+        what: &'static str,
+        option: &Value,
+        value: &str,
+        out: &mut Output,
+    ) {
+        self.request(
+            Sent::Setting(what),
+            "session/set_config_option",
+            json!({ "sessionId": session, "configId": option, "value": value }),
+            out,
+        );
+    }
+
+    // ------------------------------------------------------------------ what the CLI reports
+
+    fn told(&mut self, method: &str, p: &Value, out: &mut Output) {
+        if method != "session/update" || self.replaying {
+            return;
+        }
+        let update = &p["update"];
+        match str_of(&update["sessionUpdate"]) {
+            "agent_message_chunk" => self.chunk(update, TextKind::Assistant, out),
+            "agent_thought_chunk" => self.chunk(update, TextKind::Reasoning, out),
+            "tool_call" | "tool_call_update" => self.tool(update, out),
+            "usage_update" => {
+                let cost = &update["cost"];
+                if cost["currency"] == "USD" {
+                    self.session_cost_usd = cost["amount"].as_f64().or(self.session_cost_usd);
+                }
+            }
+            // What the person said, the session's title, its commands and its settings: none
+            // of it is the agent's work.
+            _ => {}
+        }
+    }
+
+    fn chunk(&mut self, update: &Value, kind: TextKind, out: &mut Output) {
+        let content = &update["content"];
+        let text = str_of(&content["text"]);
+        if text.is_empty() {
+            return;
+        }
+        if self.streaming != Some(kind) {
+            self.streaming = Some(kind);
+            self.block += 1;
+        }
+        // A message that says which it is keeps to that; otherwise one block runs until
+        // something else is reported.
+        let item = owned(&update["messageId"]).unwrap_or_else(|| format!("block-{}", self.block));
+        out.events.push(AgentEvent::TextDelta {
+            item,
+            kind,
+            text: text.to_owned(),
+            parent: None,
+        });
+    }
+
+    /// A tool call, or news of one. Antigravity may send the news without the call.
+    fn tool(&mut self, update: &Value, out: &mut Output) {
+        let Some(id) = owned(&update["toolCallId"]) else {
+            return;
+        };
+        self.streaming = None;
+        if self.tools.insert(id.clone()) {
+            let summary = truncate_chars(str_of(&update["title"]), MAX_SUMMARY_CHARS);
+            self.open_tools.insert(id.clone());
+            out.events.push(AgentEvent::ToolCall {
+                id: id.clone(),
+                name: tool_name(str_of(&update["kind"])).to_owned(),
+                summary: summary.clone(),
+                input: update["rawInput"].clone(),
+                parent: None,
+            });
+            if !summary.is_empty() {
+                out.events.push(AgentEvent::Activity(Some(summary)));
+            }
+        }
+        let failed = match str_of(&update["status"]) {
+            "completed" => false,
+            "failed" => true,
+            _ => return,
+        };
+        if self.open_tools.remove(&id) {
+            out.events.push(AgentEvent::ToolResult {
+                id,
+                output: clip(tool_output(update)),
+                is_error: failed,
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------ what the CLI asks
+
+    fn asked(&mut self, method: &str, id: &Value, p: &Value, out: &mut Output) {
+        if method != "session/request_permission" {
+            // Reading files, running terminals and the rest were not offered, so not owed.
+            out.replies.push(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": format!("Arbor does not offer {method}.") },
+            }));
+            return;
+        }
+        let option = |kinds: [&str; 2]| {
+            kinds.iter().find_map(|kind| {
+                p["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|option| option["kind"] == *kind)
+                    .and_then(|option| owned(&option["optionId"]))
+            })
+        };
+        // Once rather than always: what is allowed for good is the person's to decide in the
+        // CLI's own settings, not something to slip in here.
+        let allow = option(["allow_once", "allow_always"]);
+        let deny = option(["reject_once", "reject_always"]);
+        let call = &p["toolCall"];
+
+        if self.is_own_tool(call)
+            && let Some(allow) = &allow
+        {
+            out.replies.push(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "outcome": { "outcome": "selected", "optionId": allow } },
+            }));
+            return;
+        }
+
+        // The call it is about, in case this is the first that is heard of it.
+        self.tool(call, out);
+        let key = request_key(id);
+        let title = str_of(&call["title"]);
+        let input = &call["rawInput"];
+        let detail = match input {
+            Value::Null => title.to_owned(),
+            Value::String(text) => text.clone(),
+            _ => match input["command"].as_str() {
+                Some(command) => command.to_owned(),
+                None => clip(format!(
+                    "{title}\n{}",
+                    serde_json::to_string_pretty(input).unwrap_or_default()
+                )),
+            },
+        };
+        self.requests.insert(
+            key.clone(),
+            Asked {
+                id: id.clone(),
+                allow,
+                deny,
+            },
+        );
+        out.events
+            .push(AgentEvent::PermissionRequest(PermissionRequest {
+                id: key,
+                tool: tool_name(str_of(&call["kind"])).to_owned(),
+                tool_call_id: owned(&call["toolCallId"]),
+                summary: truncate_chars(title, MAX_SUMMARY_CHARS),
+                detail,
+            }));
+    }
+
+    /// Whether `call` says, in so many words, that it is to one of the application's own tool
+    /// servers. Only a field that names the server counts: a path or a command that merely
+    /// mentions the name must not get a call through unasked.
+    fn is_own_tool(&self, call: &Value) -> bool {
+        const NAMED_BY: [&str; 4] = [
+            "mcpServerName",
+            "mcp_server_name",
+            "serverName",
+            "server_name",
+        ];
+        [
+            &call["rawInput"],
+            &call["_meta"],
+            &call["_meta"]["antigravity"],
+        ]
+        .iter()
+        .any(|at| {
+            NAMED_BY.iter().any(|field| {
+                at[*field]
+                    .as_str()
+                    .is_some_and(|name| self.opening.servers.iter().any(|own| own.name == name))
+            })
+        })
+    }
+}
+
+/// The values a setting can take, each as (what to send, what it is called). Antigravity may
+/// list them flat or in groups.
+fn choices(option: &Value) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for entry in option["options"].as_array().into_iter().flatten() {
+        if let Some(inner) = entry["options"].as_array() {
+            for entry in inner {
+                found.extend(choice(entry));
+            }
+        } else {
+            found.extend(choice(entry));
+        }
+    }
+    found
+}
+
+fn choice(entry: &Value) -> Option<(String, String)> {
+    let id = owned(&entry["value"])?;
+    let name = owned(&entry["name"]).unwrap_or_else(|| id.clone());
+    Some((id, name))
+}
+
+/// A name with only its letters and digits, in lowercase: "accept-edits" and "acceptEdits" alike.
+fn plain(name: &str) -> String {
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// An effort level as the same word however it is written: the CLI's "xhigh" is "Extra" in the
+/// session's own list.
+fn level_key(level: &str) -> String {
+    match plain(level).as_str() {
+        "xhigh" | "extra" | "extrahigh" => "xhigh".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// What a tool is called on screen, from the kind of thing the protocol says it does.
+fn tool_name(kind: &str) -> &'static str {
+    match kind {
+        "read" => "Read",
+        "edit" => "Edit",
+        "delete" => "Delete",
+        "move" => "Move",
+        "search" => "Search",
+        "execute" => "Run",
+        "think" => "Think",
+        "fetch" => "Fetch",
+        "switch_mode" => "Mode",
+        _ => "Tool",
+    }
+}
+
+/// What a finished tool call produced, as text.
+fn tool_output(update: &Value) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for item in update["content"].as_array().into_iter().flatten() {
+        match str_of(&item["type"]) {
+            "content" => {
+                if let Some(text) = owned(&item["content"]["text"]) {
+                    parts.push(text);
+                }
+            }
+            "diff" => {
+                if let Some(path) = owned(&item["path"]) {
+                    parts.push(format!("Changed {path}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    if parts.is_empty() {
+        match &update["rawOutput"] {
+            Value::Null => {}
+            Value::String(text) => parts.push(text.clone()),
+            other => parts.push(other.to_string()),
+        }
+    }
+    parts.join("\n")
+}
+
+/// A request's id as a key: ids may be numbers or strings.
+fn request_key(id: &Value) -> String {
+    match id {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

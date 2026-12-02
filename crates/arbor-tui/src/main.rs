@@ -15,6 +15,7 @@ use std::time::Duration;
 use anyhow::Context;
 use arbor_core::claude::ClaudeCode;
 use arbor_core::codex::Codex;
+use arbor_core::gemini::Gemini;
 use arbor_core::{AgentSpec, PermissionMode, Provider};
 use clap::{Parser, ValueEnum};
 use crossterm::event::{
@@ -79,12 +80,22 @@ struct Cli {
     )]
     codex_bin: PathBuf,
 
+    /// The Antigravity CLI's executable, which Gemini runs through.
+    #[arg(
+        long,
+        env = "ARBOR_GEMINI_BIN",
+        value_name = "PATH",
+        default_value = "agy"
+    )]
+    gemini_bin: PathBuf,
+
     /// An extra setting for Codex, as its own `-c` option takes it. Repeat for several.
     #[arg(long = "codex-config", value_name = "KEY=VALUE")]
     codex_config: Vec<String>,
 
-    /// Let agents be billed per token: Claude Code may see ANTHROPIC_API_KEY, and Codex may run
-    /// while logged in with an API key. By default only a subscription login is used.
+    /// Let agents be billed per token: Claude Code may see ANTHROPIC_API_KEY, Codex may run
+    /// while logged in with an API key, and Antigravity may see GEMINI_API_KEY. By default only
+    /// a subscription login is used.
     #[arg(long)]
     allow_api_key: bool,
 
@@ -97,6 +108,7 @@ struct Cli {
 enum Runner {
     Claude,
     Codex,
+    Gemini,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -143,6 +155,12 @@ fn start(cli: Cli) -> anyhow::Result<()> {
             wire_log_dir: cli.wire_log,
             config: cli.codex_config,
             ..Codex::default()
+        }),
+        Runner::Gemini => Arc::new(Gemini {
+            binary: cli.gemini_bin,
+            subscription_only: !cli.allow_api_key,
+            wire_log_dir: cli.wire_log,
+            ..Gemini::default()
         }),
     };
     let team = match &cli.team {

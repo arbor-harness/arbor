@@ -25,13 +25,11 @@ use crate::agent::{
     Role, SignInCommand, SpawnError, Stage,
 };
 use crate::event::{AgentEvent, NoticeLevel};
-use crate::process::{Io, pump, terminate, write_line};
+use crate::process::{Io, pump, remember, terminate, write_line};
 use decode::{Decoder, Opening, Output, task_prefix};
 
 /// How long the CLI gets to say who is logged in and which models it has.
 const DESCRIBE_DEADLINE: Duration = Duration::from_secs(20);
-/// How many of the CLI's last error lines are kept, to show if it dies.
-const STDERR_KEPT: usize = 6;
 
 #[derive(Debug, Clone)]
 pub struct Codex {
@@ -601,36 +599,11 @@ async fn run(
     let _ = events.send(AgentEvent::Exited { code });
 }
 
-/// Keep `line` among the last few things the CLI said on stderr, without its colour codes.
-fn remember(kept: &mut VecDeque<String>, line: &str) {
-    let mut plain = String::with_capacity(line.len());
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            // An escape sequence runs to its first letter.
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            plain.push(c);
-        }
-    }
-    let plain = plain.trim();
-    if plain.is_empty() {
-        return;
-    }
-    if kept.len() == STDERR_KEPT {
-        kept.pop_front();
-    }
-    kept.push_back(plain.to_owned());
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::ToolServer;
+    use crate::process::STDERR_KEPT;
     use std::ffi::OsStr;
 
     fn args(command: &Command) -> Vec<String> {

@@ -4,6 +4,7 @@
 //! - [`agent`]: how an agent is started and controlled.
 //! - [`claude`]: the adapter that drives the Claude Code CLI.
 //! - [`codex`]: the adapter that drives the Codex CLI.
+//! - [`gemini`]: the adapter that drives Gemini, through the Antigravity CLI.
 //! - [`transcript`]: the conversation with one agent, built from those events.
 //! - [`tree`]: the agents working on one job, each with its own transcript.
 //! - [`run`]: one session: its tree, whether it is working, what it is blocked on.
@@ -23,6 +24,7 @@ pub mod board;
 pub mod claude;
 pub mod codex;
 pub mod event;
+pub mod gemini;
 pub mod history;
 pub mod hub;
 pub mod plan;

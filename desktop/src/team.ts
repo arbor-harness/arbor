@@ -226,7 +226,8 @@ export function rememberMode(mode: PermissionMode): void {
 
 /**
  * What each permission setting means, which differs by provider: Claude Code asks about each
- * action, while Codex confines its agents to a sandbox and asks before they step outside it.
+ * action, as does Gemini, while Codex confines its agents to a sandbox and asks before they step
+ * outside it.
  */
 export function permissionChoices(kind: string): { mode: PermissionMode; title: string; line: string; body: string }[] {
   if (kind === 'codex') {
@@ -248,6 +249,29 @@ export function permissionChoices(kind: string): { mode: PermissionMode; title: 
         title: 'Never ask',
         line: 'Never ask: change and run anything, with no sandbox',
         body: 'Agents and their workers edit files and run any command without asking, with Codex’s sandbox off. Nothing stands between them and this computer, so keep it to folders you can afford to have changed.',
+      },
+      { mode: 'plan', title: 'Plan only', line: 'Plan only: read, never change anything', body: 'Agents read and plan. Nothing can be changed.' },
+    ];
+  }
+  if (kind === 'gemini') {
+    return [
+      {
+        mode: 'default',
+        title: 'Ask first',
+        line: 'Ask before editing files or running commands',
+        body: 'Agents ask before editing files or running commands, as your Antigravity settings say.',
+      },
+      {
+        mode: 'accept_edits',
+        title: 'Edit freely',
+        line: 'Edit files freely, ask before running commands',
+        body: 'Agents edit files in the folder without asking. They still ask before running commands.',
+      },
+      {
+        mode: 'bypass',
+        title: 'Never ask',
+        line: 'Never ask: edit files and run commands freely',
+        body: 'Agents and their sub-agents edit files and run any command without asking. Nothing stands between them and this computer, so keep it to folders you can afford to have changed.',
       },
       { mode: 'plan', title: 'Plan only', line: 'Plan only: read, never change anything', body: 'Agents read and plan. Nothing can be changed.' },
     ];

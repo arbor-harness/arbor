@@ -12,6 +12,7 @@ use std::sync::Arc;
 use arbor_core::Provider;
 use arbor_core::claude::ClaudeCode;
 use arbor_core::codex::Codex;
+use arbor_core::gemini::Gemini;
 use arbor_core::hub::{Command, Hub, HubConfig, Snapshot};
 use tauri::{Emitter, Manager, RunEvent};
 use tokio::sync::broadcast::error::RecvError;
@@ -63,7 +64,7 @@ fn voice(command: serde_json::Value) {
 
 fn main() {
     // Before the window opens: where the CLIs are, and the PATH their agents should see.
-    let path = shell_env::agent_path(&["claude", "codex"]);
+    let path = shell_env::agent_path(&["claude", "codex", "agy"]);
     let locate = |name: &str, variable: &str| {
         std::env::var_os(variable)
             .map(PathBuf::from)
@@ -91,7 +92,13 @@ fn main() {
             .unwrap_or_default(),
         ..Codex::default()
     };
-    let providers: Vec<Arc<dyn Provider>> = vec![Arc::new(claude), Arc::new(codex)];
+    let gemini = Gemini {
+        binary: locate("agy", "ARBOR_GEMINI_BIN"),
+        env: vec![("PATH".to_owned(), path.clone())],
+        ..Gemini::default()
+    };
+    let providers: Vec<Arc<dyn Provider>> =
+        vec![Arc::new(claude), Arc::new(codex), Arc::new(gemini)];
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

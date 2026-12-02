@@ -1,6 +1,6 @@
 //! Provider-neutral events.
 //!
-//! Every adapter (Claude Code and Codex today; Gemini next) translates its CLI's own wire
+//! Every adapter (Claude Code, Codex and Gemini) translates its CLI's own wire
 //! format into these, so nothing above the adapter layer ever sees provider-specific JSON.
 
 use serde::{Deserialize, Serialize};

@@ -13,6 +13,7 @@ use anyhow::Context;
 use arbor_core::Provider;
 use arbor_core::claude::ClaudeCode;
 use arbor_core::codex::Codex;
+use arbor_core::gemini::Gemini;
 use arbor_core::hub::{Command, Hub, HubConfig, Update};
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -64,12 +65,22 @@ struct Cli {
     )]
     codex_bin: PathBuf,
 
+    /// The Antigravity CLI's executable, which Gemini runs through.
+    #[arg(
+        long,
+        env = "ARBOR_GEMINI_BIN",
+        value_name = "PATH",
+        default_value = "agy"
+    )]
+    gemini_bin: PathBuf,
+
     /// An extra setting for Codex, as its own `-c` option takes it. Repeat for several.
     #[arg(long = "codex-config", value_name = "KEY=VALUE")]
     codex_config: Vec<String>,
 
-    /// Let agents be billed per token: Claude Code may see ANTHROPIC_API_KEY, and Codex may
-    /// run while logged in with an API key instead of a ChatGPT account.
+    /// Let agents be billed per token: Claude Code may see ANTHROPIC_API_KEY, Codex may run
+    /// while logged in with an API key instead of a ChatGPT account, and Antigravity may see
+    /// GEMINI_API_KEY.
     #[arg(long)]
     allow_api_key: bool,
 
@@ -127,6 +138,11 @@ async fn main() -> anyhow::Result<()> {
             subscription_only: !cli.allow_api_key,
             config: cli.codex_config,
             ..Codex::default()
+        }),
+        Arc::new(Gemini {
+            binary: cli.gemini_bin,
+            subscription_only: !cli.allow_api_key,
+            ..Gemini::default()
         }),
     ];
     let hub = Hub::start(HubConfig {
