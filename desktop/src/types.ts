@@ -230,6 +230,8 @@ export interface Schedule {
   next_run_ms: number | null;
   /** Its agent, while that is at work. */
   running: { since_ms: number; doing: string | null } | null;
+  /** Who set it up with Arbor's tools, when that was not the person: "an agent of the feature …". */
+  made_by?: string | null;
 }
 
 export interface ScheduleDraft {

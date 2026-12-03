@@ -319,6 +319,13 @@ impl State {
         })
     }
 
+    /// The schedule whose agent is at work as the run numbered `generation`, if one is.
+    pub(super) fn schedule_run_as(&self, generation: u64) -> Option<u64> {
+        let mut jobs = self.jobs.iter();
+        jobs.find(|(_, job)| job.generation == generation)
+            .map(|(id, _)| *id)
+    }
+
     /// Take back a token the application's tools were reached with.
     fn withdraw(&mut self, token: Option<&str>) {
         if let Some(token) = token {

@@ -192,6 +192,52 @@ async fn a_local_model_is_set_up_tried_and_told_to_every_architect() {
 }
 
 #[tokio::test]
+async fn whoever_plans_a_team_with_the_tools_is_told_of_the_local_models() {
+    let mut f = fixture();
+    let server = stand_in::serve(tried_well());
+    let model = f.with_local("inkling", &server).await;
+    let outside = outside_of(&mut f, true).await;
+
+    let listed = call_tool(&outside, "list_models", json!({})).await.unwrap();
+    assert!(!listed.contains("s3cret"), "its key is nobody's to read: {listed}");
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed["providers"][0]["provider"], "claude");
+    let local = &listed["local_models"];
+    assert_eq!(local.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(local[0]["name"], "inkling");
+    assert_eq!(local[0]["model"], "stand-in");
+    assert_eq!(local[0]["ready"], true, "{listed}");
+    assert_eq!(local[0]["strength"], "small");
+    assert_eq!(local[0]["tasks_at_once"], 1);
+    assert_eq!(local[0]["on_this_computer"], true);
+    assert_eq!(local[0]["the_person_says"], "Git, and running the tests.");
+    let how = listed["how_local_models_are_used"].as_str().unwrap();
+    assert!(how.contains("local_task") && how.contains("architect_instructions"), "{how}");
+
+    // It is handed tasks, and is not something an agent or a worker can be set to run on.
+    let on_it = json!({ "name": "tester", "description": "Runs the tests.", "provider": "Inkling" });
+    let why = call_tool(&outside, "add_agent", on_it).await.unwrap_err();
+    assert!(why.contains("`inkling` is a local model"), "{why}");
+    assert!(why.contains("architect_instructions"), "{why}");
+    let worker = json!({ "name": "Tested", "description": "Tests.", "workers": [{ "name": "tester", "description": "Runs the tests.", "runs_on": "inkling" }] });
+    let why = call_tool(&outside, "add_workflow", worker).await.unwrap_err();
+    assert!(why.contains("is a local model"), "{why}");
+    assert!(f.hub.snapshot().await.unwrap().agents.is_empty());
+
+    // Switched off, it is still listed, and said not to be ready.
+    f.hub.command(Command::SetLocalModelEnabled {
+        id: model.model.id,
+        enabled: false,
+    });
+    f.local(|local| !local.models[0].model.enabled).await;
+    let listed = call_tool(&outside, "list_models", json!({})).await.unwrap();
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed["local_models"][0]["ready"], false);
+    let problem = listed["local_models"][0]["problem"].as_str().unwrap();
+    assert!(problem.contains("switched it off"), "{problem}");
+}
+
+#[tokio::test]
 async fn an_architect_hands_a_task_to_a_local_model_and_gets_its_report() {
     let mut f = fixture();
     let mut turns = tried_well();

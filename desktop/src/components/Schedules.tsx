@@ -62,8 +62,11 @@ function ScheduleRow({ schedule, now }: { schedule: Schedule; now: number }) {
   const send = useStore((s) => s.send);
   const open = useStore((s) => s.open);
   const ask = useStore((s) => s.ask);
+  const providers = useStore((s) => s.providers);
   const [showing, setShowing] = useState(false);
   const job = schedule.job;
+  // What its agent may do with nobody there to ask, in the words the form that makes one uses.
+  const leave = job && permissionChoices(kindOf(providers, agent?.provider ?? firstProvider(providers))).find((choice) => choice.mode === job.permission_mode);
   const last = schedule.last_run;
   const running = schedule.running;
   const runs = (last ? 1 : 0) + schedule.earlier_runs.length;
@@ -88,6 +91,7 @@ function ScheduleRow({ schedule, now }: { schedule: Schedule; now: number }) {
               <span className="mono schedule-folder" title={job.cwd}>
                 {shortFolder(job.cwd)}
               </span>
+              {leave && <span title={leave.line}>{leave.title}</span>}
             </>
           ) : (
             <button type="button" className="schedule-session" onClick={() => card && open({ kind: 'feature', card: card.id })}>
@@ -96,6 +100,7 @@ function ScheduleRow({ schedule, now }: { schedule: Schedule; now: number }) {
           )}
           <span>{schedule.description || schedule.cron}</span>
           <span className="mono">{schedule.cron}</span>
+          {schedule.made_by && <span title="It was set up with Arbor’s tools, not by you here. Whoever it speaks to is told so.">Set up by {schedule.made_by}</span>}
         </div>
       </div>
       <div className="schedule-times">

@@ -54,6 +54,7 @@ use crate::tree::{NodeId, NodeState, ROOT};
 mod agents;
 mod jobs;
 mod local;
+mod setup_tools;
 mod workflows;
 
 pub use local::{LocalModelView, LocalView};
@@ -1043,7 +1044,8 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
                           the ticket: Arbor then keeps the two tied together and refuses a \
                           second feature for the same ticket. The person may keep workflows, \
                           ways of laying work out that they want followed: name one to have \
-                          the feature follow it.",
+                          the feature follow it. Its team can also be given agents from the \
+                          library.",
             input: json!({
                 "type": "object",
                 "properties": {
@@ -1051,7 +1053,8 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
                     "description": { "type": "string", "description": "What to build, complete in itself." },
                     "folder": { "type": "string", "description": "The folder to build it in, as a full path. Left out, it is the folder you are working in." },
                     "ticket": { "type": "string", "description": "The web address of the ticket it is for, or failing that the ticket's id." },
-                    "workflow": { "type": "string", "description": "The name of one of the person's workflows, for the feature to be laid out by, or \"choose\" to have the feature's own architect choose among them when it starts. Left out, its architect decides for itself what help to bring in." },
+                    "workflow": { "type": "string", "description": "The name of one of the person's workflows, from list_workflows, for the feature to be laid out by, or \"choose\" to have the feature's own architect choose among them when it starts. Left out, its architect decides for itself what help to bring in." },
+                    "agents": { "type": "array", "items": { "type": "string" }, "description": "Agents from the library, by name, from list_agents, for its team to use beyond those every feature is given." },
                     "start": { "type": "boolean", "description": "Start a team of agents on it straight away. Only when the person asked for the work to begin: it spends their subscription." },
                 },
                 "required": ["title", "description"],
@@ -1215,6 +1218,7 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
             }),
         },
     ];
+    specs.extend(setup_tools::specs());
     if outside {
         // What belongs to a feature's own agents: its notes, and its local helpers.
         specs.retain(|spec| {
@@ -1819,54 +1823,10 @@ impl State {
                     };
                 }
             }
-            Command::CreateSchedule { mut draft } => {
-                draft.question = draft.question.trim().to_owned();
-                draft.cron = draft.cron.trim().to_owned();
-                match &mut draft.job {
-                    // One that runs an agent asks no session.
-                    Some(job) => {
-                        draft.card = None;
-                        job.cwd = job.cwd.trim().to_owned();
-                        if self.board.agent(job.agent).is_none() {
-                            return self.notify(
-                                NoticeLevel::Error,
-                                "That agent is no longer in the library.",
-                            );
-                        }
-                        if !Path::new(&job.cwd).is_dir() {
-                            let why = match job.cwd.as_str() {
-                                "" => "A schedule that runs an agent needs a folder for it to \
-                                       work in."
-                                    .to_owned(),
-                                cwd => format!("The folder {cwd} does not exist."),
-                            };
-                            return self.notify(NoticeLevel::Error, &why);
-                        }
-                        if draft.question.is_empty() {
-                            return self.notify(
-                                NoticeLevel::Error,
-                                "A schedule needs a task to give its agent.",
-                            );
-                        }
-                    }
-                    None => {
-                        if draft.card.is_none_or(|card| self.board.card(card).is_none()) {
-                            return self
-                                .notify(NoticeLevel::Error, "That feature no longer exists.");
-                        }
-                        if draft.question.is_empty() {
-                            return self
-                                .notify(NoticeLevel::Error, "A schedule needs a question to ask.");
-                        }
-                    }
+            Command::CreateSchedule { draft } => {
+                if let Err(why) = self.create_schedule(draft) {
+                    self.notify(NoticeLevel::Error, &why);
                 }
-                if let Some(problem) = schedule::problem(&draft.cron) {
-                    return self.notify(NoticeLevel::Error, &problem);
-                }
-                let id = self.board.add_schedule(draft);
-                self.refresh_due(id);
-                self.board_dirty = true;
-                self.schedules_dirty = true;
             }
             Command::SetScheduleEnabled { id, enabled } => {
                 if let Some(schedule) = self.board.schedule_mut(id) {
@@ -3861,6 +3821,7 @@ impl State {
                         .to_owned(),
                 )
             }
+            name if setup_tools::is_one(name) => self.setup_tool(caller, name, arguments),
             "add_feature" => self.add_feature(caller.card, arguments),
             "update_feature" => self.update_feature(arguments),
             "move_feature" => self.move_feature(caller.card, arguments),
@@ -4059,6 +4020,24 @@ impl State {
                     ));
                 }
             },
+        }
+        // The library agents asked for by name join the ones it has already.
+        let asked = arguments["agents"]
+            .as_array()
+            .filter(|asked| !asked.is_empty());
+        for name in asked.into_iter().flatten() {
+            let agent = match self.agent_named(name) {
+                Ok(agent) => agent.id,
+                Err(why) => return ToolReply::error(why),
+            };
+            if !team.library.contains(&agent) {
+                team.library.push(agent);
+            }
+        }
+        if asked.is_some()
+            && let Some(problem) = team.problem(&self.board.agents)
+        {
+            return ToolReply::error(format!("Its team cannot use those agents. {problem}"));
         }
         let draft = CardDraft {
             images: Vec::new(),
@@ -4939,6 +4918,52 @@ impl State {
 
     // ---------------------------------------------------------------- schedules
 
+    /// Make a schedule, switched on, and return its id. Says why not if it cannot be made as
+    /// it is.
+    fn create_schedule(&mut self, mut draft: ScheduleDraft) -> Result<u64, String> {
+        draft.question = draft.question.trim().to_owned();
+        draft.cron = draft.cron.trim().to_owned();
+        match &mut draft.job {
+            // One that runs an agent asks no session.
+            Some(job) => {
+                draft.card = None;
+                job.cwd = job.cwd.trim().to_owned();
+                if self.board.agent(job.agent).is_none() {
+                    return Err("That agent is no longer in the library.".to_owned());
+                }
+                if !Path::new(&job.cwd).is_dir() {
+                    return Err(match job.cwd.as_str() {
+                        "" => "A schedule that runs an agent needs a folder for it to work in."
+                            .to_owned(),
+                        cwd => format!("The folder {cwd} does not exist."),
+                    });
+                }
+                if draft.question.is_empty() {
+                    return Err("A schedule needs a task to give its agent.".to_owned());
+                }
+            }
+            None => {
+                if draft
+                    .card
+                    .is_none_or(|card| self.board.card(card).is_none())
+                {
+                    return Err("That feature no longer exists.".to_owned());
+                }
+                if draft.question.is_empty() {
+                    return Err("A schedule needs a question to ask.".to_owned());
+                }
+            }
+        }
+        if let Some(problem) = schedule::problem(&draft.cron) {
+            return Err(problem);
+        }
+        let id = self.board.add_schedule(draft);
+        self.refresh_due(id);
+        self.board_dirty = true;
+        self.schedules_dirty = true;
+        Ok(id)
+    }
+
     /// Work out afresh when a schedule next comes due, or stop waiting for it if it is off.
     fn refresh_due(&mut self, id: u64) {
         let next = self
@@ -4979,7 +5004,7 @@ impl State {
             return self.fire_job(&schedule, by_hand);
         }
         let outcome = match schedule.card {
-            Some(card) => self.deliver(card, &schedule.question),
+            Some(card) => self.deliver(card, &schedule.question, &schedule.set_up_by()),
             None => Err("it has no session to ask.".to_owned()),
         };
         let run = ScheduleRun::noted(
@@ -4995,15 +5020,15 @@ impl State {
     }
 
     /// Deliver a scheduled question to a card's session, reopening the session if it had been
-    /// stopped. Returns what happened in a few words.
-    fn deliver(&mut self, card: u64, question: &str) -> Result<String, String> {
+    /// stopped, and saying who set the timer up. Returns what happened in a few words.
+    fn deliver(&mut self, card: u64, question: &str, set_up_by: &str) -> Result<String, String> {
         let live = self.runs.get(&card).is_some_and(|t| t.run.is_live());
         if !live {
             self.launch(card, true)?;
         }
         let sent = self.runs.get_mut(&card).is_some_and(|tracked| {
             tracked.dirty = true;
-            tracked.run.send_scheduled(question)
+            tracked.run.send_scheduled(question, set_up_by)
         });
         if !sent {
             return Err("its session could not be reopened.".to_owned());
@@ -5468,6 +5493,7 @@ mod tests {
     mod local_models;
     mod moving_providers;
     mod scheduled_agents;
+    mod setup_tools;
     mod workflows;
 
     /// An agent that takes a moment over every message and then answers it, asks permission
@@ -6825,6 +6851,11 @@ mod tests {
         assert!(why.contains("cannot change the board"), "{why}");
         let moved = json!({ "feature": first.id, "column": "done" });
         assert!(call_tool(&copy, "move_feature", moved).await.is_err());
+        // Nor anything else: it may read the library, and put nothing in it.
+        assert!(call_tool(&copy, "list_agents", json!({})).await.is_ok());
+        let design = json!({ "name": "helper", "description": "Helps." });
+        let why = call_tool(&copy, "add_agent", design).await.unwrap_err();
+        assert!(why.contains("cannot change anything"), "{why}");
         assert!(asking.await.unwrap().is_ok());
     }
 

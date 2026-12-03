@@ -21,13 +21,13 @@ pub(super) struct Choosing {
 }
 
 impl State {
-    /// Keep a workflow, or with `id` change the one there is. Says why not if it cannot be
-    /// saved as it is.
+    /// Keep a workflow, or with `id` change the one there is, and return its id. Says why not
+    /// if it cannot be saved as it is.
     pub(super) fn save_workflow(
         &mut self,
         id: Option<u64>,
         draft: WorkflowDraft,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         if let Some(id) = id
             && self.board.workflow(id).is_none()
         {
@@ -47,7 +47,7 @@ impl State {
         self.board.save_workflow(draft.settle(id));
         self.board_dirty = true;
         self.workflows_dirty = true;
-        Ok(())
+        Ok(id)
     }
 
     pub(super) fn delete_workflow(&mut self, id: u64) {

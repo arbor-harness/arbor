@@ -14,9 +14,9 @@ impl State {
         }
     }
 
-    /// Put an agent in the library, or with `id` change the one there is. Says why not if it
-    /// cannot be saved as it is.
-    pub(super) fn save_agent(&mut self, id: Option<u64>, draft: AgentDraft) -> Result<(), String> {
+    /// Put an agent in the library, or with `id` change the one there is, and return its id.
+    /// Says why not if it cannot be saved as it is.
+    pub(super) fn save_agent(&mut self, id: Option<u64>, draft: AgentDraft) -> Result<u64, String> {
         if let Some(id) = id
             && self.board.agent(id).is_none()
         {
@@ -44,7 +44,7 @@ impl State {
         // name, so the cards may have changed with it.
         self.board_dirty = true;
         self.agents_dirty = true;
-        Ok(())
+        Ok(id)
     }
 
     pub(super) fn delete_agent(&mut self, id: u64) {

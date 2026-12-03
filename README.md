@@ -505,15 +505,30 @@ these tools, with nothing to set up, and uses them without asking:
 | Tool | What it does |
 | --- | --- |
 | `list_features`, `get_feature` | Read the board: each feature's column, what its agents are doing, its folder, its ticket, where its work stands, what it shipped. |
-| `add_feature` | Put a feature on the board, in the backlog, or started straight away when asked to. It can name the [workflow](#workflows) the feature follows. |
+| `add_feature` | Put a feature on the board, in the backlog, or started straight away when asked to. It can name the [workflow](#workflows) the feature follows, and agents from the library for its team. |
 | `update_feature` | Change a feature's title, description or ticket. |
 | `move_feature` | Move a feature between columns, as dragging does: out of the backlog starts its agents, to done or back to the backlog stops them. |
 | `message_feature` | Say something to another feature's architect, in its own conversation. |
 | `list_sessions`, `ask_session` | Ask another session a question: see above. |
 | `note_progress`, `note_shipped` | Keep the feature's own note of where its work stands, and links to what it shipped. |
+| `list_models` | What agents can run on here: each provider, whether it is ready, its models and the effort levels each takes. And the [local models](#local-models) you set up: what each is called, how much it can be trusted with, what you said it is for, and whether it is ready. |
+| `list_agents`, `add_agent`, `update_agent`, `remove_agent` | The library of agents: design one (what it is for, its instructions, the provider, model and effort it runs on, whether it wraps the work up or joins every feature), change it, or take it out. |
+| `list_workflows`, `add_workflow`, `update_workflow`, `remove_workflow` | Workflows: lay one out (its own workers, the library agents it uses, its stages and which stage sends the work back to which, how many times), change it, or forget it. |
+| `list_schedules`, `get_schedule` | What is done on a timer, how the last run went, and in full what a scheduled agent reported and did. |
+| `add_schedule`, `update_schedule`, `remove_schedule`, `run_schedule` | Put an agent from the library on a timer with a task, a folder and what it may do without asking, or have a feature's session asked a question on one; change its timing or task, switch it off or on, delete it, or run it now. |
 
 So a feature can be asked, in plain words, to work the board: "split this into three features
-and start the first", or "tell the checkout feature the endpoint moved".
+and start the first", or "tell the checkout feature the endpoint moved". And to set Arbor up as
+you would by hand: "make me an agent that reviews migrations, on the cheapest model that
+thinks hard", "lay out a workflow of build, review and ship with that agent as the reviewer,
+and add this ticket as a feature that follows it", or "have the merger run every weekday at
+nine in this project and tell me tomorrow what it reported".
+
+A model laying a workflow out this way sees your local models too, so it can plan around them:
+leave the test runs and commits to one, and say so in the workflow's instructions to its
+architect, rather than spend a paid worker on them. An agent in the library cannot itself be
+set to run on a local model yet; one that is asked to is told how local models are used
+instead.
 
 - **Tickets.** A feature can carry the ticket it is for in a tracker such as Linear, by the
   ticket's web address. It shows on the card and at the top of the feature, and can be typed
@@ -524,13 +539,23 @@ and start the first", or "tell the checkout feature the endpoint moved".
 - **What an agent may not do.** Move or message its own feature; delete a feature; give a
   feature it adds wider permissions than its own, since a new feature runs on the same
   provider with the same permissions as the one that added it. A copy made to answer a
-  question can read the board and change nothing.
+  question can read the board, the library, the workflows and the schedules, and change
+  nothing.
+- **Schedules an agent makes.** A scheduled agent works with nobody there to ask, so what it
+  may do without asking is part of the schedule. Left unsaid, that is what its maker may do
+  itself. A schedule that asks for more is still made, but switched off: you are told, it
+  shows under *Schedules* with what it would be allowed, and it runs only once you switch it
+  on. Its maker cannot switch it on, run it, change its task, or change the instructions of
+  the agent it runs. A program outside Arbor counts as *Ask first*, the least an agent is
+  started with. A schedule made this way says who set it up, on its row and to whoever it
+  speaks to: its agent, or the session it asks, is told the words are that agent's and not
+  yours.
 - **Other programs.** Under *MCP servers*, *Arbor itself, for other programs* offers the same
-  board to a program that is not one of Arbor's agents, such as Claude Code in a terminal: an
-  address and a key to copy into it, both of which stay the same from then on. It is off until
-  you switch it on, is reached from this computer only, and the key can be replaced at any
-  time. A program with the key can start agents, so give it only to one you would let do that.
-  It works while Arbor is open.
+  board, library, workflows and schedules to a program that is not one of Arbor's agents,
+  such as Claude Code in a terminal: an address and a key to copy into it, both of which stay
+  the same from then on. It is off until you switch it on, is reached from this computer
+  only, and the key can be replaced at any time. A program with the key can start agents, so
+  give it only to one you would let do that. It works while Arbor is open.
 
 ### Local models
 
@@ -928,6 +953,7 @@ crates/arbor-core      Everything the app does, with no interface.
   src/hub/local.rs       The hub's part in local models: setting them up, handing them tasks.
   src/hub/jobs.rs        The hub's part in schedules that run an agent: starting it, keeping its report.
   src/hub/workflows.rs   The hub's part in workflows: keeping them, and the choosing before a start.
+  src/hub/setup_tools.rs The library, the workflows and the schedules as tools, for agents to set up themselves.
   examples/drive.rs      Runs one agent from the command line and prints its events.
   examples/local.rs      Finds model servers, tries a model, or hands one a task.
 crates/arbor-voice     Dictation, with no interface: commands in, updates out.

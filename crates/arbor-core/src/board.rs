@@ -602,6 +602,7 @@ impl Board {
             job: draft.job,
             last_run: None,
             earlier_runs: Vec::new(),
+            made_by: None,
         });
         id
     }

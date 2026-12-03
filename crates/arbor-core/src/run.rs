@@ -648,15 +648,16 @@ impl Run {
         true
     }
 
-    /// Deliver a question the person scheduled. The agent is told it came from a timer, since
-    /// nobody may be there to read the answer straight away.
-    pub fn send_scheduled(&mut self, question: &str) -> bool {
+    /// Deliver a scheduled question. The agent is told it came from a timer, since nobody may
+    /// be there to read the answer straight away, and who set the timer up (`set_up_by`, as
+    /// [`crate::schedule::Schedule::set_up_by`] words it), since that is not always the person.
+    pub fn send_scheduled(&mut self, question: &str, set_up_by: &str) -> bool {
         let Some(control) = &self.control else {
             return false;
         };
         control.prompt(format!(
-            "[Scheduled question, sent automatically by a timer the person set up. They may not \
-             be watching right now.]\n\n{question}"
+            "[Scheduled question, sent automatically by a timer {set_up_by}. The person may \
+             not be watching right now.]\n\n{question}"
         ));
         self.tree
             .root_transcript()

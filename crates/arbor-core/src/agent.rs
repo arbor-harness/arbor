@@ -340,6 +340,19 @@ pub enum PermissionMode {
     Bypass,
 }
 
+impl PermissionMode {
+    /// How far it reaches: a mode lets an agent do without asking whatever one of a lower
+    /// number does, and more.
+    pub fn reach(self) -> u8 {
+        match self {
+            Self::Plan => 0,
+            Self::Default => 1,
+            Self::AcceptEdits => 2,
+            Self::Bypass => 3,
+        }
+    }
+}
+
 /// A message to an agent: what is said, and any images shown along with it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Prompt {
