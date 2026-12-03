@@ -1918,6 +1918,30 @@ fn task_names_are_matched_to_the_longest_role_that_fits() {
 // ---------------------------------------------------------------------- everything else
 
 #[test]
+fn limits_asked_for_are_read_as_those_reported_in_passing() {
+    // As 0.173 answers `account/rateLimits/read` on a free plan: one window of thirty days.
+    let answer = json!({ "rateLimits": {
+        "limitId": "codex",
+        "primary": { "usedPercent": 4, "windowDurationMins": 43_200, "resetsAt": 1_798_828_942 },
+        "secondary": null,
+        "rateLimitReachedType": null,
+    } });
+    assert_eq!(
+        limits_from(&answer["rateLimits"]),
+        Some(RateLimit {
+            status: None,
+            windows: vec![RateWindow {
+                name: "43200_minutes".into(),
+                utilization: Some(0.04),
+                resets_at: Some(1_798_828_942),
+                label: None,
+            }],
+        })
+    );
+    assert_eq!(limits_from(&json!({ "primary": null, "secondary": null })), None);
+}
+
+#[test]
 fn subscription_limits_are_reported_by_the_windows_they_cover() {
     let mut decoder = opened(&spec());
     let out = after(
@@ -1940,11 +1964,13 @@ fn subscription_limits_are_reported_by_the_windows_they_cover() {
                     name: "five_hour".into(),
                     utilization: Some(0.42),
                     resets_at: Some(1_800_000_000),
+                    label: None,
                 },
                 RateWindow {
                     name: "seven_day".into(),
                     utilization: Some(0.07),
                     resets_at: None,
+                    label: None,
                 },
             ],
         })]

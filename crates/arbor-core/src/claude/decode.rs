@@ -904,6 +904,7 @@ fn rate_limit(info: &Value, out: &mut Output) {
         name: name.to_owned(),
         utilization: w["utilization"].as_f64(),
         resets_at: w["resetsAt"].as_i64(),
+        label: None,
     };
     let windows: Vec<RateWindow> = match info["unifiedWindows"].as_object() {
         Some(map) => map.iter().map(|(name, w)| window(name, w)).collect(),
@@ -918,6 +919,44 @@ fn rate_limit(info: &Value, out: &mut Output) {
         status: owned(&info["status"]),
         windows,
     }));
+}
+
+/// The limits in the CLI's answer to being asked how much of the subscription is used, by
+/// the names a turn reports them under. `None` if it named none, as with an API key.
+pub(crate) fn limits_from(answer: &Value) -> Option<RateLimit> {
+    let limits = &answer["rate_limits"];
+    // Percentages here, where a turn reports fractions; and times as text.
+    let window = |name: &str, label: Option<String>, w: &Value| {
+        let used = w["utilization_precise"].as_f64().or_else(|| w["utilization"].as_f64())?;
+        Some(RateWindow {
+            name: name.to_owned(),
+            utilization: Some(used / 100.0),
+            resets_at: w["resets_at"]
+                .as_str()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .map(|at| at.timestamp()),
+            label,
+        })
+    };
+    let mut windows: Vec<RateWindow> = ["five_hour", "seven_day"]
+        .iter()
+        .filter_map(|name| window(name, None, &limits[*name]))
+        .collect();
+    for scoped in limits["model_scoped"].as_array().into_iter().flatten() {
+        let Some(model) = scoped["display_name"].as_str().filter(|model| !model.is_empty()) else {
+            continue;
+        };
+        windows.extend(match model {
+            // What a turn calls the limit on Fable alone.
+            "Fable" => window("seven_day_overage_included", None, scoped),
+            _ => window(
+                &format!("model_{}", model.to_lowercase().replace(' ', "_")),
+                Some(format!("{model} limit")),
+                scoped,
+            ),
+        });
+    }
+    (!windows.is_empty()).then_some(RateLimit { status: None, windows })
 }
 
 fn failure_text(result: &Value) -> String {
@@ -1026,6 +1065,42 @@ mod tests {
         (decoder, out)
     }
 
+    #[test]
+    fn limits_asked_for_are_named_as_a_turn_names_them() {
+        // As 2.1.322 answers `get_usage` on a Max plan with no five-hour limit.
+        let answer = json!({
+            "subscription_type": "max",
+            "rate_limits": {
+                "five_hour": null,
+                "seven_day": { "utilization": 31, "utilization_precise": 30.4, "resets_at": "2026-12-05T20:00:00.344282+00:00" },
+                "seven_day_opus": null,
+                "model_scoped": [
+                    { "display_name": "Fable", "utilization": 59, "resets_at": "2026-12-05T20:00:00.344473+00:00" },
+                    { "display_name": "Opus", "utilization": 12, "resets_at": null },
+                ],
+            },
+        });
+        let window = |name: &str, used: f64, resets_at: Option<i64>, label: Option<&str>| RateWindow {
+            name: name.into(),
+            utilization: Some(used),
+            resets_at,
+            label: label.map(str::to_owned),
+        };
+        assert_eq!(
+            limits_from(&answer),
+            Some(RateLimit {
+                status: None,
+                windows: vec![
+                    window("seven_day", 0.304, Some(1_796_500_800), None),
+                    window("seven_day_overage_included", 0.59, Some(1_796_500_800), None),
+                    window("model_opus", 0.12, None, Some("Opus limit")),
+                ],
+            })
+        );
+        // Billed per token, there are no limits to show.
+        assert_eq!(limits_from(&json!({ "rate_limits_available": false })), None);
+    }
+
     fn permission_request(id: &str) -> Value {
         json!({
             "type": "control_request",
@@ -1088,11 +1163,13 @@ mod tests {
                         name: "five_hour".into(),
                         utilization: Some(0.25),
                         resets_at: Some(1_900_000_000),
+                        label: None,
                     },
                     RateWindow {
                         name: "seven_day".into(),
                         utilization: Some(0.5),
                         resets_at: Some(1_900_400_000),
+                        label: None,
                     },
                 ],
             }),

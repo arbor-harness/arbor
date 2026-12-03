@@ -180,6 +180,10 @@ pub struct RateWindow {
     pub utilization: Option<f64>,
     /// Unix seconds.
     pub resets_at: Option<i64>,
+    /// What to call the window, for one the interface has no words of its own for: a limit
+    /// on one model, or on one group of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -210,6 +214,7 @@ mod tests {
             name: name.into(),
             utilization: Some(0.5),
             resets_at,
+            label: None,
         }
     }
 

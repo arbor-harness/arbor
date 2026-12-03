@@ -1543,6 +1543,12 @@ fn summarize_arguments(tool: &str, arguments: &Value) -> String {
 }
 
 fn rate_limit(limits: &Value, out: &mut Output) {
+    out.events.extend(limits_from(limits).map(AgentEvent::RateLimit));
+}
+
+/// The limits the app server reports, whether in passing or when asked. `None` without a
+/// login: there are no limits to report then, only an empty shell of them.
+pub(crate) fn limits_from(limits: &Value) -> Option<RateLimit> {
     let windows: Vec<RateWindow> = ["primary", "secondary"]
         .iter()
         .filter_map(|key| {
@@ -1559,17 +1565,14 @@ fn rate_limit(limits: &Value, out: &mut Output) {
                 name,
                 utilization: Some(used / 100.0),
                 resets_at: window["resetsAt"].as_i64(),
+                label: None,
             })
         })
         .collect();
-    // Without a login there are no limits to report, only an empty shell of them.
-    if windows.is_empty() {
-        return;
-    }
-    out.events.push(AgentEvent::RateLimit(RateLimit {
+    (!windows.is_empty()).then(|| RateLimit {
         status: owned(&limits["rateLimitReachedType"]),
         windows,
-    }));
+    })
 }
 
 #[cfg(test)]

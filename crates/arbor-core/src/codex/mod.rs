@@ -24,7 +24,7 @@ use crate::agent::{
     AgentCommand, AgentHandle, AgentSpec, ModelChoice, Provider, ProviderInfo, ProviderStatus,
     Role, ServerReport, SignInCommand, SpawnError, Stage, ToolServer, WorkerModels,
 };
-use crate::event::{AgentEvent, NoticeLevel};
+use crate::event::{AgentEvent, NoticeLevel, RateLimit};
 use crate::process::{Io, pump, remember, terminate, write_line};
 use decode::{Decoder, Opening, Output, task_prefix};
 
@@ -251,6 +251,14 @@ impl Provider for Codex {
 
     fn worker_models(&self) -> WorkerModels {
         WorkerModels::Told
+    }
+
+    fn limits(&self) -> Option<Pin<Box<dyn Future<Output = Option<RateLimit>> + Send>>> {
+        let mut command = self.server();
+        Some(Box::pin(async move {
+            let child = command.spawn().ok()?;
+            timeout(DESCRIBE_DEADLINE, ask_limits(child)).await.ok()?
+        }))
     }
 
     fn takes_servers(&self) -> bool {
@@ -658,6 +666,30 @@ fn note_start(message: &Value, names: &[String], tried: &mut Tried) {
     };
     tried.started.retain(|(started, _)| started != name);
     tried.started.push((name.to_owned(), ended));
+}
+
+/// Ask a freshly started app server how much of the subscription is used, and let it go. No
+/// conversation is opened for it.
+async fn ask_limits(mut child: Child) -> Option<RateLimit> {
+    let mut stdin = child.stdin.take()?;
+    let mut lines = BufReader::new(child.stdout.take()?).lines();
+    let mut talk = Talk {
+        stdin: &mut stdin,
+        lines: &mut lines,
+        names: &[],
+        next: 0,
+    };
+    let mut tried = Tried::default();
+    let asked = async {
+        let hello = json!({ "clientInfo": { "name": "arbor", "title": "Arbor", "version": env!("CARGO_PKG_VERSION") } });
+        talk.ask("initialize", hello, &mut tried).await?;
+        talk.say(json!({ "method": "initialized" })).await?;
+        talk.ask("account/rateLimits/read", Value::Null, &mut tried).await
+    }
+    .await;
+    drop(stdin);
+    terminate(&mut child).await;
+    decode::limits_from(&asked.ok()?["rateLimits"])
 }
 
 struct Found {

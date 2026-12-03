@@ -283,7 +283,7 @@ function Usage({ usage }: { usage: RateLimit }) {
   const place = (name: string) => (known.includes(name) ? known.indexOf(name) : known.length);
   const windows = usage.windows
     .flatMap((w) => {
-      const label = windowLabel(w.name);
+      const label = w.label ?? windowLabel(w.name);
       return label && w.utilization !== null ? [{ ...w, label }] : [];
     })
     .sort((a, b) => place(a.name) - place(b.name));

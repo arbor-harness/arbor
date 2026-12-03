@@ -24,7 +24,7 @@ use crate::agent::{
     ProviderStatus, Role, ServerReport, SignInCommand, SpawnError, Stage, ToolServer, Transport,
     UsualEfforts,
 };
-use crate::event::{AgentEvent, NoticeLevel};
+use crate::event::{AgentEvent, NoticeLevel, RateLimit};
 use crate::process::{Io, PrivateFile, pump, terminate, write_line};
 use decode::{Decoder, Output};
 
@@ -469,7 +469,13 @@ fn usual_models() -> Vec<ModelChoice> {
 
 /// Start the CLI as an agent would be, ask it to describe itself, and let it go without
 /// sending it anything to do. `None` if it stopped talking before answering.
-async fn ask_about(mut child: Child) -> Option<Value> {
+async fn ask_about(child: Child) -> Option<Value> {
+    ask_once(child, "initialize").await
+}
+
+/// Put one question to a freshly started CLI, by the name the CLI knows it under, and let it
+/// go. `None` if it stopped before answering, or did not know the question.
+async fn ask_once(mut child: Child, question: &str) -> Option<Value> {
     const ID: &str = "arbor-describe";
     let mut stdin = child.stdin.take()?;
     let mut lines = BufReader::new(child.stdout.take()?).lines();
@@ -478,7 +484,7 @@ async fn ask_about(mut child: Child) -> Option<Value> {
         &serde_json::json!({
             "type": "control_request",
             "request_id": ID,
-            "request": { "subtype": "initialize" },
+            "request": { "subtype": question },
         }),
     )
     .await
@@ -489,7 +495,10 @@ async fn ask_about(mut child: Child) -> Option<Value> {
             continue;
         };
         if message["type"] == "control_response" && message["response"]["request_id"] == ID {
-            answer = Some(message["response"]["response"].clone());
+            // An older CLI answers a question it does not know with an error.
+            if message["response"]["subtype"] == "success" {
+                answer = Some(message["response"]["response"].clone());
+            }
             break;
         }
     }
@@ -775,6 +784,16 @@ impl Provider for ClaudeCode {
 
     fn switches_live(&self) -> bool {
         true
+    }
+
+    fn limits(&self) -> Option<Pin<Box<dyn Future<Output = Option<RateLimit>> + Send>>> {
+        // The CLI is started as it is to be described, asked the one thing, and let go.
+        let mut session = self.session();
+        Some(Box::pin(async move {
+            let child = session.spawn().ok()?;
+            let answer = timeout(DESCRIBE_DEADLINE, ask_once(child, "get_usage")).await.ok()??;
+            decode::limits_from(&answer)
+        }))
     }
 
     fn takes_servers(&self) -> bool {

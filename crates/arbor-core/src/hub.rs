@@ -61,6 +61,9 @@ pub use local::{LocalModelView, LocalView};
 const FLUSH_EVERY: Duration = Duration::from_millis(40);
 /// How often the clock is checked for schedules that have come due.
 const SCHEDULE_CHECK: Duration = Duration::from_secs(1);
+/// How often each provider is asked how much of its limits is used. A turn says so as it
+/// goes; this is for what is used elsewhere, and for when no agent is at work.
+const LIMITS_CHECK: Duration = Duration::from_secs(5 * 60);
 /// How long shutting down waits for agents to exit before leaving them to be killed.
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(6);
 /// How long a session's copy gets to answer a question from another session.
@@ -1333,6 +1336,11 @@ enum Message {
     },
     /// A provider's CLI has said what it offers.
     Described(ProviderInfo),
+    /// A provider's CLI has said how much of the subscription's limits is used.
+    Limits {
+        provider: String,
+        rate_limit: RateLimit,
+    },
     /// A provider's CLI has said what effort some of its models run at when none is asked for.
     UsualEfforts {
         provider: String,
@@ -1592,6 +1600,9 @@ impl State {
         schedule_checks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut disk_checks = tokio::time::interval(DISK_CHECK);
         disk_checks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        // The first is asked when each provider has been described, not here.
+        let mut limit_checks = tokio::time::interval_at(tokio::time::Instant::now() + LIMITS_CHECK, LIMITS_CHECK);
+        limit_checks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 message = inbox.recv() => match message {
@@ -1627,6 +1638,7 @@ impl State {
                         self.workflow_chosen(card, token, outcome);
                     }
                     Some(Message::Described(info)) => self.described(info),
+                    Some(Message::Limits { provider, rate_limit }) => self.limits_read(provider, rate_limit),
                     Some(Message::UsualEfforts { provider, efforts }) => {
                         self.usual_efforts(&provider, efforts);
                     }
@@ -1659,6 +1671,7 @@ impl State {
                 }
                 _ = schedule_checks.tick() => self.run_due_schedules(),
                 _ = disk_checks.tick() => self.check_disk(),
+                _ = limit_checks.tick() => self.check_all_limits(),
             }
         }
     }
@@ -2221,6 +2234,11 @@ impl State {
             return;
         }
         let name = known.id.clone();
+        // Its limits are shown from the start, not from the first turn an agent takes.
+        self.check_limits(&name);
+        let Some(known) = self.providers.iter().find(|p| p.id == name) else {
+            return;
+        };
         let models: Vec<String> = known
             .models
             .iter()
@@ -2253,6 +2271,40 @@ impl State {
                 model.default_effort = effort;
                 self.providers_dirty = true;
             }
+        }
+    }
+
+    /// Ask one provider's CLI how much of its limits is used, if it can say without a turn.
+    fn check_limits(&self, name: &str) {
+        let (Some(provider), Some(messages)) = (self.provider(name), self.messages.upgrade())
+        else {
+            return;
+        };
+        let Some(asking) = provider.limits() else {
+            return;
+        };
+        let provider = name.to_owned();
+        tokio::spawn(async move {
+            if let Some(rate_limit) = asking.await {
+                let _ = messages.send(Message::Limits { provider, rate_limit });
+            }
+        });
+    }
+
+    /// Ask every provider that is ready for use how much of its limits is used.
+    fn check_all_limits(&self) {
+        for provider in &self.providers {
+            if provider.status == ProviderStatus::Ready {
+                self.check_limits(&provider.id);
+            }
+        }
+    }
+
+    /// How much of a provider's limits is used, as its CLI said when asked or in passing.
+    fn limits_read(&mut self, provider: String, limit: RateLimit) {
+        // An account removed while its CLI was being asked has no limits to show.
+        if self.providers.iter().any(|known| known.id == provider) {
+            note_limits(&mut self.usage, &mut self.usage_dirty, provider, limit);
         }
     }
 
@@ -2820,18 +2872,7 @@ impl State {
             }
             AgentEvent::RateLimit(limit) => {
                 let provider = tracked.provider.clone();
-                match self.usage.iter_mut().find(|u| u.provider == provider) {
-                    Some(known) => {
-                        let mut limit = limit.clone();
-                        limit.carry_over(&known.rate_limit, (now_ms() / 1000) as i64);
-                        known.rate_limit = limit;
-                    }
-                    None => self.usage.push(UsageView {
-                        provider: provider.clone(),
-                        rate_limit: limit.clone(),
-                    }),
-                }
-                self.usage_dirty.push(provider);
+                note_limits(&mut self.usage, &mut self.usage_dirty, provider, limit.clone());
             }
             AgentEvent::SessionStarted(info) => {
                 // Remembered on the card, so the conversation can be continued or asked
@@ -4977,6 +5018,25 @@ const PROGRESS_BRIEF: &str = "Keep a note of where the work stands with the note
     so the person has links to the work itself.";
 
 /// What is known of a provider before its CLI has been asked anything.
+/// Keep what a provider said of its limits, in place of what it said before, and mark it to
+/// be sent out if it is news.
+fn note_limits(usage: &mut Vec<UsageView>, dirty: &mut Vec<String>, provider: String, mut limit: RateLimit) {
+    match usage.iter_mut().find(|known| known.provider == provider) {
+        Some(known) => {
+            limit.carry_over(&known.rate_limit, (now_ms() / 1000) as i64);
+            if known.rate_limit == limit {
+                return;
+            }
+            known.rate_limit = limit;
+        }
+        None => usage.push(UsageView {
+            provider: provider.clone(),
+            rate_limit: limit,
+        }),
+    }
+    dirty.push(provider);
+}
+
 fn unchecked(provider: &dyn Provider) -> ProviderInfo {
     let mut info = ProviderInfo::checking(provider);
     // Another account is added to a CLI's usual one, not to one that was itself added.
@@ -7678,6 +7738,23 @@ mod tests {
             unreachable!("no test here starts an agent")
         }
 
+        fn limits(
+            &self,
+        ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = Option<RateLimit>> + Send>>>
+        {
+            Some(Box::pin(async {
+                Some(RateLimit {
+                    status: None,
+                    windows: vec![crate::event::RateWindow {
+                        name: "seven_day".into(),
+                        utilization: Some(0.3),
+                        resets_at: None,
+                        label: None,
+                    }],
+                })
+            }))
+        }
+
         fn sign_in(&self) -> Option<crate::agent::SignInCommand> {
             let mut command = tokio::process::Command::new("sh");
             command.args([
@@ -7695,6 +7772,38 @@ mod tests {
                 accepts_code: true,
             })
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn limits_are_shown_before_any_agent_has_taken_a_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("signed-in"), "").unwrap();
+        let hub = Hub::start(HubConfig {
+            providers: vec![Arc::new(SignedOut {
+                signed_in: dir.path().join("signed-in"),
+            })],
+            store: dir.path().join("board.json"),
+            default_cwd: dir.path().display().to_string(),
+        });
+        let mut f = Fixture {
+            updates: hub.subscribe(),
+            hub,
+            dir,
+            spawned: Arc::default(),
+            on_codex: Arc::default(),
+        };
+        // No feature is started: the provider is asked as soon as it is found ready.
+        let used = f
+            .next(|change| match change {
+                Change::Usage { provider, rate_limit } if provider == "claude" => {
+                    Some(rate_limit.windows[0].utilization)
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(used, Some(0.3));
+        assert_eq!(f.hub.snapshot().await.unwrap().usage.len(), 1);
     }
 
     #[cfg(unix)]

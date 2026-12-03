@@ -351,6 +351,8 @@ export interface RateWindow {
   name: string;
   utilization: number | null;
   resets_at: number | null;
+  /** What to call it, for a window the interface has no words of its own for. */
+  label?: string | null;
 }
 
 export interface RateLimit {

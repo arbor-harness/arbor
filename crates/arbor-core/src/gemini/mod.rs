@@ -27,7 +27,7 @@ use crate::agent::{
     AgentCommand, AgentHandle, AgentSpec, ModelChoice, PermissionMode, Provider, ProviderInfo,
     ProviderStatus, Role, SignInCommand, SpawnError, Stage, WorkerModels,
 };
-use crate::event::{AgentEvent, NoticeLevel};
+use crate::event::{AgentEvent, NoticeLevel, RateLimit, RateWindow};
 use crate::process::{Io, pump, remember, terminate, write_line};
 use decode::{Decoder, EFFORTS, Opening, Output};
 use follow::Follower;
@@ -336,6 +336,21 @@ impl Provider for Gemini {
         })
     }
 
+    fn limits(&self) -> Option<Pin<Box<dyn Future<Output = Option<RateLimit>> + Send>>> {
+        let mut usage = self.cli(&["usage", "--json"]);
+        usage
+            .current_dir(std::env::temp_dir())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        Some(Box::pin(async move {
+            let child = usage.spawn().ok()?;
+            let output = timeout(DESCRIBE_DEADLINE, child.wait_with_output()).await.ok()?.ok()?;
+            limits_from(&String::from_utf8_lossy(&output.stdout))
+        }))
+    }
+
     fn sign_in(&self) -> Option<SignInCommand> {
         // Its sign-in for a terminal: it says which page to open, and reads back the code that
         // page gives the person.
@@ -344,6 +359,45 @@ impl Provider for Gemini {
             accepts_code: true,
         })
     }
+}
+
+/// The limits in what `agy usage --json` prints. Antigravity keeps a limit for each group of
+/// models, and says how much of each is left rather than how much is used. `None` if it
+/// named none, as a CLI too old to be asked does.
+fn limits_from(printed: &str) -> Option<RateLimit> {
+    let said: Value = serde_json::from_str(printed.trim()).ok()?;
+    let groups = said["command"]["data"]["groups"].as_array()?;
+    let mut windows = Vec::new();
+    for group in groups {
+        let of_group = group["name"].as_str().unwrap_or_default();
+        for bucket in group["buckets"].as_array().into_iter().flatten() {
+            let Some(left) = bucket["remaining_fraction"].as_f64() else {
+                continue;
+            };
+            // The interface has words of its own for a week and for a day.
+            let window = match bucket["window"].as_str() {
+                Some("weekly") => "seven_day".to_owned(),
+                Some("daily") => "1440_minutes".to_owned(),
+                other => other.or(bucket["id"].as_str()).unwrap_or("limit").to_owned(),
+            };
+            // With one group the window says it all; with several, each is told apart by
+            // the models it covers.
+            let (name, label) = match groups.len() {
+                1 => (window, None),
+                _ => (format!("{window}_{of_group}"), Some(of_group.to_owned())),
+            };
+            windows.push(RateWindow {
+                name,
+                utilization: Some((1.0 - left).clamp(0.0, 1.0)),
+                resets_at: bucket["reset_time"]
+                    .as_str()
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .map(|at| at.timestamp()),
+                label: label.filter(|label| !label.is_empty()),
+            });
+        }
+    }
+    (!windows.is_empty()).then_some(RateLimit { status: None, windows })
 }
 
 /// The models in what `agy models` prints: on each line the name to ask for a model by, and
@@ -603,6 +657,44 @@ mod tests {
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn what_is_left_of_a_limit_is_reported_as_what_is_used() {
+        // As `agy usage --json` prints it.
+        let one = r#"{"status":"SUCCESS","response":"…","command":{"name":"usage","data":{"groups":[
+            {"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining",
+              "window":"weekly","remaining_fraction":0.25,"reset_time":"2026-12-09T21:51:33Z"}]}]}}}"#;
+        assert_eq!(
+            limits_from(one),
+            Some(RateLimit {
+                status: None,
+                windows: vec![RateWindow {
+                    name: "seven_day".into(),
+                    utilization: Some(0.75),
+                    resets_at: Some(1_796_853_093),
+                    label: None,
+                }],
+            })
+        );
+        // Several groups of models, each with a limit of its own, are told apart by name.
+        let two = r#"{"command":{"data":{"groups":[
+            {"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":1.0}]},
+            {"name":"Other Models","buckets":[{"window":"weekly","remaining_fraction":0.5}]}]}}}"#;
+        let named: Vec<(String, Option<String>)> = limits_from(two)
+            .unwrap()
+            .windows
+            .into_iter()
+            .map(|window| (window.name, window.label))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("seven_day_Gemini Models".to_owned(), Some("Gemini Models".to_owned())),
+                ("seven_day_Other Models".to_owned(), Some("Other Models".to_owned())),
+            ]
+        );
+        assert_eq!(limits_from("agy: unknown command usage"), None);
     }
 
     #[test]

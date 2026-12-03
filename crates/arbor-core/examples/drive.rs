@@ -151,6 +151,10 @@ async fn main() {
         // Nothing to say: report what the provider offers instead.
         let info = provider.describe().await;
         println!("{}", serde_json::to_string_pretty(&info).unwrap());
+        // And how much of the subscription is used, where the CLI says without a turn.
+        if let Some(asking) = provider.limits() {
+            println!("{}", serde_json::to_string_pretty(&asking.await).unwrap());
+        }
         return;
     }
 

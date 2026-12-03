@@ -7,7 +7,7 @@ use std::pin::Pin;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::event::AgentEvent;
+use crate::event::{AgentEvent, RateLimit};
 pub use crate::images::Attached;
 
 /// Everything needed to start an agent.
@@ -553,6 +553,14 @@ pub trait Provider: Send + Sync {
     /// level. Models it did not answer for are left out. `None` if this CLI has no way to
     /// say. Must be called from within a Tokio runtime.
     fn usual_efforts(&self, _models: Vec<String>) -> Option<UsualEfforts> {
+        None
+    }
+
+    /// Find out how much of the subscription's limits is used, without starting any work: no
+    /// model is asked anything. The answer is `None` when the CLI did not say, as when nobody
+    /// is signed in. `None` if this CLI has no way to say short of a turn. Must be called from
+    /// within a Tokio runtime.
+    fn limits(&self) -> Option<Pin<Box<dyn Future<Output = Option<RateLimit>> + Send>>> {
         None
     }
 
