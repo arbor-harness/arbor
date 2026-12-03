@@ -42,10 +42,13 @@ history and accounts in the same place a copy run from source does, so the two s
 
 You still need at least one of the CLIs below, installed and on your `PATH`.
 
-Releases are made by `.github/workflows/release.yml`: push a tag such as `v0.2.0`, or run the
-workflow by hand, and it builds every platform and attaches the installers to a draft release
-for you to publish. To have Mac builds signed, add the `APPLE_…` secrets the workflow names to
-the repository.
+Releases are made by `.github/workflows/release.yml`. Run it by hand, from the Actions tab or
+with `gh workflow run release.yml`, and it does the rest from the newest `main`: raises the
+version (the last number, unless you ask for `minor` or `major`), commits that, tags it, builds
+every platform, and attaches the installers to a draft release for you to publish, or
+publishes it itself if asked. Nothing has to be pushed first. Pushing a tag such as `v0.3.0`
+yourself still works, and builds that tag as it is. To have Mac builds signed, add the
+`APPLE_…` secrets the workflow names to the repository.
 
 ## Run it from source
 

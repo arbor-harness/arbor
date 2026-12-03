@@ -1,9 +1,14 @@
-# Builds Arbor for Linux and macOS and attaches the installers to a GitHub release.
+# Makes a release of Arbor: names the version, builds it for Linux and macOS, and attaches the
+# installers to a GitHub release.
 #
-# Runs when a tag such as v0.2.0 is pushed, or by hand from the Actions tab. The release is
-# made as a draft, so nothing is public until someone looks it over and publishes it. The
-# installers are also kept with the run itself, so they can be had even if making the release
-# goes wrong.
+# Run it by hand, from the Actions tab or with `gh workflow run release.yml`, and it does the
+# whole thing from the newest main: raises the version (the last number, unless asked for
+# more), commits that to main, tags it, and builds the tag. Nothing has to be pushed first.
+# Pushing a tag such as v0.3.0 by hand still works, and builds that tag as it is.
+#
+# The release is made as a draft, so nothing is public until someone looks it over and
+# publishes it, unless the run is asked to publish. The installers are also kept with the
+# run itself, so they can be had even if making the release goes wrong.
 name: Release
 
 on:
@@ -11,23 +16,65 @@ on:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Tag to release, such as v0.2.0"
-        required: true
+      step:
+        description: "How far to raise the version: patch 0.2.1 to 0.2.2, minor to 0.3.0, major to 1.0.0"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      publish:
+        description: "Publish the release when it is built, instead of leaving a draft"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
+# One release at a time: two at once would both try to name the next version.
 concurrency:
-  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  group: release
   cancel-in-progress: false
 
-env:
-  TAG: ${{ github.event.inputs.tag || github.ref_name }}
-
 jobs:
+  # Settles which tag is being released. Run by hand, it makes the tag: the version is raised
+  # on the newest main, committed, tagged, and both are pushed together or not at all. Run by
+  # a pushed tag, it only passes that tag on.
+  version:
+    name: Name the version
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          ref: main
+
+      - name: Raise the version, commit it to main and tag it
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          STEP: ${{ inputs.step }}
+        run: |
+          version=$(scripts/next-version.sh "$STEP")
+          tag="v$version"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "The tag $tag is already there." >&2
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Call this version $version"
+          git tag "$tag"
+          # If main moved while this ran, nothing is pushed: run it again.
+          git push --atomic origin HEAD:main "$tag"
+          echo "NEW_TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: The tag to release
+        id: tag
+        run: echo "tag=${NEW_TAG:-$GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.name }}
+    needs: version
     runs-on: ${{ matrix.os }}
     strategy:
       # One platform failing must not cost the others their installers.
@@ -49,6 +96,8 @@ jobs:
             bundles: target/universal-apple-darwin/release/bundle
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
 
       - name: Libraries for the window and for dictation (Linux)
         if: runner.os == 'Linux'
@@ -126,9 +175,10 @@ jobs:
 
   release:
     name: Draft release
-    needs: build
-    # With whatever was built: a platform that failed is missing, not a reason for none.
-    if: ${{ !cancelled() }}
+    needs: [version, build]
+    # With whatever was built: a platform that failed is missing, not a reason for none. But
+    # not if the version could not be named, since then nothing was built at all.
+    if: ${{ !cancelled() && needs.version.result == 'success' }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@v4
@@ -143,6 +193,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           files=$(find installers -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' \))
           if [ -z "$files" ]; then
@@ -154,4 +206,7 @@ jobs:
           else
             gh release create "$TAG" $files --draft --verify-tag --title "Arbor $TAG" \
               --notes "Installers are below. See the README's \"Install it\" for which file is for you."
+          fi
+          if [ "$PUBLISH" = "true" ]; then
+            gh release edit "$TAG" --draft=false --latest
           fi
