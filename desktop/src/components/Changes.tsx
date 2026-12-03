@@ -4,7 +4,7 @@
 import { ChevronDown, ChevronRight, GitMerge, RefreshCw, Trash2 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../store';
-import type { Card, ChangeScope, Changes as ChangesRead, FileChange, RunView } from '../types';
+import type { Card, ChangeScope, Changes as ChangesRead, FileChange, MadeCommit, RunView } from '../types';
 import { Button, Spinner } from './ui';
 
 /** A file that changed by more lines than this starts folded away. */
@@ -18,21 +18,40 @@ interface Choice {
   nothing: string;
 }
 
-/** What can be looked at: all of the feature's work, what is not committed, and each commit it shipped. */
-function choicesFor(card: Card): Choice[] {
+/**
+ * What can be looked at: all this session has done, what is not committed, each commit it
+ * made, and whatever else it shipped. Work that came into the folder from elsewhere, as when
+ * it is rebased onto the main branch, is none of these.
+ */
+function choicesFor(card: Card, made: MadeCommit[]): Choice[] {
   const choices: Choice[] = [];
   if (card.started_from) {
     choices.push({
       key: 'since',
-      label: 'Everything since this feature started',
+      label: 'Everything this session changed',
       scope: { kind: 'since', commit: card.started_from },
-      nothing: 'Nothing in this folder has changed since the feature was started.',
+      nothing: 'This session has not changed anything in this folder.',
     });
   }
   choices.push({ key: 'uncommitted', label: 'Not committed yet', scope: { kind: 'uncommitted' }, nothing: 'Nothing here is waiting to be committed.' });
-  for (const link of [...card.shipped].reverse()) {
-    const id = /\/commits?\/([0-9a-f]{7,64})$/i.exec(link.url)?.[1];
-    if (id) choices.push({ key: `commit:${id}`, label: `Shipped: ${link.label}`, scope: { kind: 'commit', id }, nothing: 'This commit changed no files.' });
+  const shipped = card.shipped.flatMap((link) => {
+    const id = /\/commits?\/([0-9a-f]{7,64})$/i.exec(link.url)?.[1].toLowerCase();
+    return id ? [{ id, label: link.label }] : [];
+  });
+  // The one commit under the short name it was shipped by and the full one git gives it.
+  const same = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
+  for (const commit of made) {
+    const label = shipped.some((link) => same(link.id, commit.id)) ? 'Shipped' : 'Commit';
+    choices.push({
+      key: `commit:${commit.id}`,
+      label: `${label}: ${commit.subject || commit.id.slice(0, 7)}`,
+      scope: { kind: 'commit', id: commit.id },
+      nothing: 'This commit changed no files.',
+    });
+  }
+  for (const link of shipped.reverse()) {
+    if (made.some((commit) => same(link.id, commit.id))) continue;
+    choices.push({ key: `commit:${link.id}`, label: `Shipped: ${link.label}`, scope: { kind: 'commit', id: link.id }, nothing: 'This commit changed no files.' });
   }
   return choices;
 }
@@ -63,7 +82,10 @@ export function Changes({ card, run, footer }: { card: Card; run: RunView | unde
       danger: true,
       run: () => send({ type: 'discard_copy', id: card.id }),
     });
-  const choices = useMemo(() => choicesFor(card), [card]);
+  /** The commits this session made, as last read with everything it changed. */
+  const [made, setMade] = useState<MadeCommit[]>([]);
+  useEffect(() => setMade([]), [folder, card.started_from]);
+  const choices = useMemo(() => choicesFor(card, made), [card, made]);
   const [picked, setPicked] = useState<string | null>(null);
   const choice = choices.find((c) => c.key === picked) ?? choices[0];
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' });
@@ -91,6 +113,11 @@ export function Changes({ card, run, footer }: { card: Card; run: RunView | unde
       .readChanges(folder, JSON.parse(scope) as ChangeScope)
       .then((changes) => {
         if (!current) return;
+        const asked = JSON.parse(scope) as ChangeScope;
+        if (asked.kind === 'since') {
+          const commits = changes.commits ?? [];
+          setMade((known) => (JSON.stringify(known) === JSON.stringify(commits) ? known : commits));
+        }
         // The same again must not redraw a long page under whoever is reading it.
         const arrived = JSON.stringify(changes);
         if (arrived !== shown.current) {
@@ -190,7 +217,7 @@ export function Changes({ card, run, footer }: { card: Card; run: RunView | unde
                 <Counts file={file} />
               </button>
             ))}
-            {loaded.changes.truncated && <p className="changes-more">There are more changed files than are shown here.</p>}
+            {loaded.changes.truncated && <p className="changes-more">There is more than is shown here.</p>}
           </nav>
           <div className="changes-diffs" ref={diffs}>
             {files.map((file, at) => (

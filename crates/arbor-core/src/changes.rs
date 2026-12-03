@@ -1,11 +1,18 @@
 //! What has changed in a feature's folder, read from git, so an interface can show it the way
 //! a pull request is reviewed: file by file, the lines taken out and the lines put in.
 //!
-//! Three things can be asked for: what is not committed yet, everything since a commit (the
-//! one a feature started from), and what one commit changed. Git works the differences out;
-//! this reads its patch into files and hunks, and adds the files git is not tracking yet,
+//! Three things can be asked for: what is not committed yet, everything a session has done
+//! since the commit it started from, and what one commit changed. Git works the differences
+//! out; this reads its patch into files and hunks, and adds the files git is not tracking yet,
 //! which a patch leaves out. Drawing them is the interface's business.
+//!
+//! What a session has done is not everything that differs from where it started. A folder
+//! gains other people's commits along the way, each time it is rebased onto the main branch,
+//! merged with it or pulled, and none of that is the session's work. So the session's own
+//! commits are told from the rest by git's record of what was done in the folder (see
+//! [`made_here`]), and only they are counted, with what is not committed yet.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Stdio;
 
@@ -21,6 +28,10 @@ const MAX_FILES: usize = 400;
 const MAX_FILE_LINES: usize = 3000;
 /// The largest untracked file read to be shown.
 const MAX_NEW_FILE_BYTES: u64 = 512 * 1024;
+/// The most commits looked through for the ones a session made.
+const MAX_COMMITS: usize = 2000;
+/// The most of git's record of what was done in a folder that is read.
+const MAX_RECORD: usize = 20000;
 /// What git calls a tree with nothing in it: what to compare with before the first commit.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -30,7 +41,8 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 pub enum Scope {
     /// What differs from the last commit, with the files git is not tracking yet.
     Uncommitted,
-    /// Everything since `commit`: what was committed after it, and what is not committed yet.
+    /// Everything done in this folder since it was at `commit`: the commits made here after
+    /// it, and what is not committed yet. What came in from elsewhere since is left out.
     Since { commit: String },
     /// What the one commit `id` changed.
     Commit { id: String },
@@ -45,6 +57,16 @@ pub struct Changes {
     pub files: Vec<FileChange>,
     /// There was more than is handed over: files were left out.
     pub truncated: bool,
+    /// For [`Scope::Since`], the commits made in the folder since then, newest first.
+    pub commits: Vec<Made>,
+}
+
+/// A commit made in the folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Made {
+    pub id: String,
+    /// The first line of what it says it does.
+    pub subject: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -102,6 +124,9 @@ pub async fn read(folder: &str, scope: &Scope) -> Result<Changes, String> {
         })?;
     let root_path = Path::new(&root);
 
+    let mut commits = Vec::new();
+    // Not all of a session's work could be told from the rest.
+    let mut partial = false;
     let (patch, cut, untracked) = match scope {
         Scope::Commit { id } => {
             let commit = commit(root_path, id)
@@ -115,16 +140,21 @@ pub async fn read(folder: &str, scope: &Scope) -> Result<Changes, String> {
             .await?;
             (patch, cut, Vec::new())
         }
-        Scope::Uncommitted | Scope::Since { .. } => {
-            let base = match scope {
-                Scope::Since { commit: id } => commit(root_path, id).await.ok_or_else(|| {
-                    format!("The commit this feature started from, {id}, is no longer in {root}.")
-                })?,
-                // Before the first commit, everything there is has been put in.
-                _ => commit(root_path, "HEAD")
-                    .await
-                    .unwrap_or_else(|| EMPTY_TREE.to_owned()),
-            };
+        Scope::Since { commit: id } => {
+            let start = commit(root_path, id).await.ok_or_else(|| {
+                format!("The commit this feature started from, {id}, is no longer in {root}.")
+            })?;
+            let session = session(root_path, &start).await;
+            commits = session.commits;
+            partial = session.partial;
+            let (patch, cut) = patch(root_path, &["diff"], &session.before).await?;
+            (patch, cut, untracked(root_path).await)
+        }
+        Scope::Uncommitted => {
+            // Before the first commit, everything there is has been put in.
+            let base = commit(root_path, "HEAD")
+                .await
+                .unwrap_or_else(|| EMPTY_TREE.to_owned());
             let (patch, cut) = patch(root_path, &["diff"], &base).await?;
             (patch, cut, untracked(root_path).await)
         }
@@ -135,7 +165,7 @@ pub async fn read(folder: &str, scope: &Scope) -> Result<Changes, String> {
     if cut && let Some(last) = files.last_mut() {
         last.truncated = true;
     }
-    let mut truncated = cut;
+    let mut truncated = cut || partial;
     for path in untracked {
         if files.len() >= MAX_FILES {
             truncated = true;
@@ -152,7 +182,237 @@ pub async fn read(folder: &str, scope: &Scope) -> Result<Changes, String> {
         root,
         files,
         truncated,
+        commits,
     })
+}
+
+/// What a session has done in a folder, as far as its commits go.
+struct Session {
+    /// What to compare the folder with: the folder as it would be had the session done
+    /// nothing, which is where it is now with the session's own commits taken back out.
+    before: String,
+    /// The commits the session made, newest first.
+    commits: Vec<Made>,
+    /// Some of its commits could not be taken back out, so their changes are not counted.
+    partial: bool,
+}
+
+/// One commit on the way back from where the folder is to where the session started.
+struct Step {
+    id: String,
+    tree: String,
+    /// What it was made on top of: its first parent, or nothing for the very first commit.
+    parent: String,
+    subject: String,
+    /// The session made it, rather than its having come in from elsewhere.
+    own: bool,
+}
+
+/// Tell the commits made in the repository at `root` since it was at `start` from the ones
+/// that came in from elsewhere, and work out what the folder would hold without the former.
+///
+/// The commits between `start` and now are walked from the newest back. Where the session's
+/// are the last ones, as they are until other work is brought in and again once the session's
+/// are rebased onto it, taking them out is stepping back to the commit before them. Where
+/// someone else's commit sits on top of one of the session's, the session's is undone
+/// underneath it, the way `git revert` would, without touching the folder.
+async fn session(root: &Path, start: &str) -> Session {
+    let steps = steps(root, start).await;
+    let commits = steps
+        .iter()
+        .filter(|step| step.own)
+        .map(|step| Made {
+            id: step.id.clone(),
+            subject: step.subject.clone(),
+        })
+        .collect();
+    let mut before = "HEAD".to_owned();
+    // The tree `before` is known to hold, while that is some commit's.
+    let mut holds = steps.first().map(|step| step.tree.clone());
+    let mut partial = false;
+    let mut at = 0;
+    while at < steps.len() {
+        let step = &steps[at];
+        if !step.own {
+            // It stays: whatever is taken out from here on is taken out from under it.
+            if holds.take().is_some() {
+                before = step.id.clone();
+            }
+            at += 1;
+            continue;
+        }
+        if holds.as_deref() == Some(step.tree.as_str()) {
+            // Nothing of anyone else's is on top of it: without it, there is its parent.
+            before = step.parent.clone();
+            holds = steps.get(at + 1).map(|next| next.tree.clone());
+            at += 1;
+            continue;
+        }
+        // The session's commits from here back to the next that is not, undone as one.
+        let last = (at..steps.len())
+            .take_while(|&n| steps[n].own)
+            .last()
+            .unwrap_or(at);
+        match undo(root, &before, &step.id, &steps[last].parent).await {
+            Some(tree) => before = tree,
+            None => {
+                partial = true;
+                break;
+            }
+        }
+        at = last + 1;
+    }
+    Session {
+        before,
+        commits,
+        partial,
+    }
+}
+
+/// The commits from where the repository is back to `start`, newest first, following what
+/// each was made on top of. A merge is followed down the side it was merged into.
+async fn steps(root: &Path, start: &str) -> Vec<Step> {
+    let made = made(root).await;
+    let listed = git(
+        root,
+        &[
+            "log",
+            "--first-parent",
+            &format!("--max-count={MAX_COMMITS}"),
+            "--format=%H%x09%T%x09%P%x09%s",
+            &format!("{start}..HEAD"),
+            "--",
+        ],
+    )
+    .await
+    .unwrap_or_default();
+    listed
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(4, '\t');
+            let (id, tree, parents) = (parts.next()?, parts.next()?, parts.next()?);
+            let subject = parts.next().unwrap_or_default();
+            let mut parents = parents.split(' ').filter(|parent| !parent.is_empty());
+            let parent = parents.next().unwrap_or(EMPTY_TREE);
+            // What a merge changed is what it brought in, which is someone else's work.
+            let merge = parents.next().is_some();
+            Some(Step {
+                id: id.to_owned(),
+                tree: tree.to_owned(),
+                parent: parent.to_owned(),
+                subject: subject.to_owned(),
+                own: !merge && made.contains(id),
+            })
+        })
+        .collect()
+}
+
+/// The commits that were made in the folder at `root`, by git's record of what was done
+/// there. Each folder a repository is checked out in has its own record.
+async fn made(root: &Path) -> HashSet<String> {
+    let record = git(
+        root,
+        &[
+            "reflog",
+            "show",
+            &format!("--max-count={MAX_RECORD}"),
+            "--format=%H%x09%gs",
+            "HEAD",
+            "--",
+        ],
+    )
+    .await
+    .unwrap_or_default();
+    record
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(_, did)| made_here(did))
+        .map(|(id, _)| id.to_owned())
+        .collect()
+}
+
+/// Whether what git recorded was done, such as `commit: Fix the door` or `rebase (pick): Fix
+/// the door`, made a commit there and then. Committing does, and so does everything that
+/// writes a commit again: amending one, picking one from elsewhere, and each commit moved by
+/// a rebase. Moving to commits that already exist does not: checking out, resetting, merging,
+/// pulling, and the start and finish of a rebase. Those are how other people's work arrives.
+fn made_here(did: &str) -> bool {
+    let (what, said) = did.split_once(": ").unwrap_or((did, ""));
+    if what.starts_with("commit") || ["cherry-pick", "revert", "am"].contains(&what) {
+        return true;
+    }
+    // A rebase is recorded under whatever began it, `pull --rebase origin main` for one.
+    if let Some((_, step)) = what.rsplit_once(" (") {
+        return matches!(
+            step.trim_end_matches(')'),
+            "pick" | "reword" | "edit" | "squash" | "fixup" | "continue" | "amend"
+        );
+    }
+    // How a rebase that applies patches records each commit, between `checkout` and the rest.
+    what == "rebase" && !said.starts_with("checkout ") && !said.starts_with("fast-forward")
+}
+
+/// `onto` with the changes from `from` to `to` made to it too, which undoes commits when
+/// `to` is the older. Where the lines to undo were changed again since, they are left as
+/// they are. `None` if git could not, as one before 2.40 cannot.
+///
+/// Git merges commits, not trees, so the answer is a commit: one that is on no branch and
+/// says nothing, there only to hold the tree.
+async fn undo(root: &Path, onto: &str, from: &str, to: &str) -> Option<String> {
+    let nothing;
+    let to = if to == EMPTY_TREE {
+        nothing = holding(root, EMPTY_TREE).await?;
+        &nothing
+    } else {
+        to
+    };
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["merge-tree", "--write-tree", "--no-messages", "-X", "ours"])
+        .arg(format!("--merge-base={from}"))
+        .args([onto, to])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
+    // One says the two did not go together cleanly, and the tree is written all the same.
+    if !matches!(output.status.code(), Some(0 | 1)) {
+        return None;
+    }
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let tree = printed.lines().next()?.trim();
+    if tree.len() < 40 || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    holding(root, tree).await
+}
+
+/// A commit holding `tree` and nothing else. The same tree always gets the same commit, so
+/// asking again adds nothing to the repository.
+async fn holding(root: &Path, tree: &str) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["commit-tree", "--no-gpg-sign", "-m", "Held by Arbor to compare with", tree])
+        .envs([
+            ("GIT_AUTHOR_NAME", "Arbor"),
+            ("GIT_AUTHOR_EMAIL", "arbor@localhost"),
+            ("GIT_AUTHOR_DATE", "2000-01-01T00:00:00Z"),
+            ("GIT_COMMITTER_NAME", "Arbor"),
+            ("GIT_COMMITTER_EMAIL", "arbor@localhost"),
+            ("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z"),
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
+    let id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (output.status.success() && !id.is_empty()).then_some(id)
 }
 
 /// The full id of the commit `id` names, if it is one. Only an id or `HEAD` is taken, so that
@@ -779,6 +1039,152 @@ index 1111111..2222222 100644
         assert_eq!(one.files.len(), 1);
         assert_eq!(one.files[0].path, "kept.txt");
         assert_eq!(one.files[0].hunks[0].lines, [" one", "-two", "+2"]);
+    }
+
+    #[test]
+    fn tells_making_a_commit_from_moving_to_one() {
+        for did in [
+            "commit: Fix the door",
+            "commit (amend): Fix the door",
+            "commit (initial): Start",
+            "cherry-pick: Fix the door",
+            "revert: Revert \"Fix the door\"",
+            "rebase (pick): Fix the door",
+            "rebase (continue): Fix the door",
+            "rebase -i (squash): Fix the door",
+            "pull --rebase origin main (pick): Fix the door",
+            "rebase: Fix the door",
+        ] {
+            assert!(made_here(did), "{did}");
+        }
+        for did in [
+            "checkout: moving from main to work",
+            "reset: moving to HEAD",
+            "merge origin/main: Fast-forward",
+            "merge origin/main: Merge made by the 'ort' strategy.",
+            "pull: Fast-forward",
+            "rebase (start): checkout origin/main",
+            "rebase (finish): returning to refs/heads/work",
+            "pull --rebase origin main (start): checkout abc",
+            "rebase: checkout origin/main",
+            "clone: from somewhere",
+        ] {
+            assert!(!made_here(did), "{did}");
+        }
+    }
+
+    /// The paths that changed, with the lines put in and taken out of each.
+    fn counted(changes: &Changes) -> Vec<(&str, u32, u32)> {
+        changes
+            .files
+            .iter()
+            .map(|file| (file.path.as_str(), file.added, file.removed))
+            .collect()
+    }
+
+    fn subjects(changes: &Changes) -> Vec<&str> {
+        changes.commits.iter().map(|made| made.subject.as_str()).collect()
+    }
+
+    /// A project with a few lines in a shared file, and a copy of it for a session to work in.
+    fn project_and_copy() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let folder = tempfile::tempdir().unwrap();
+        let project = folder.path().join("project");
+        let copy = folder.path().join("copy");
+        std::fs::create_dir(&project).unwrap();
+        run(&project, &["init", "--quiet", "-b", "main"]);
+        let shared: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(project.join("shared.txt"), shared).unwrap();
+        run(&project, &["add", "."]);
+        run(&project, &["commit", "--quiet", "-m", "first"]);
+        run(&project, &["worktree", "add", "--quiet", "-b", "work", copy.to_str().unwrap()]);
+        (folder, project, copy)
+    }
+
+    /// Change one numbered line of the shared file.
+    fn change_line(at: &Path, line: u32, to: &str) {
+        let path = at.join("shared.txt");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let from = format!("line {line}\n");
+        assert!(text.contains(&from));
+        std::fs::write(path, text.replace(&from, &format!("{to}\n"))).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_session_is_shown_only_what_it_did_itself() {
+        let (_folder, project, copy) = project_and_copy();
+        let start = head(&copy).await.unwrap();
+        let since = Scope::Since { commit: start };
+        let here = copy.display().to_string();
+
+        // The session commits a change of its own.
+        change_line(&copy, 2, "mine, early");
+        std::fs::write(copy.join("mine.txt"), "mine\n").unwrap();
+        run(&copy, &["add", "."]);
+        run(&copy, &["commit", "--quiet", "-m", "my first"]);
+
+        // Meanwhile the project moves on: someone else's work, in the same file and elsewhere.
+        change_line(&project, 28, "theirs");
+        std::fs::write(project.join("theirs.txt"), "theirs\n").unwrap();
+        run(&project, &["add", "."]);
+        run(&project, &["commit", "--quiet", "-m", "their first"]);
+
+        // The session takes that in under its own work, as it does before it ships.
+        run(&copy, &["rebase", "--quiet", "main"]);
+        let changes = read(&here, &since).await.unwrap();
+        assert_eq!(counted(&changes), [("mine.txt", 1, 0), ("shared.txt", 1, 1)]);
+        assert_eq!(subjects(&changes), ["my first"]);
+        assert!(!changes.truncated);
+
+        // Its work goes into the project, more of someone else's lands on top of it, and the
+        // session carries on from there: its commits now have another's between them.
+        run(&project, &["merge", "--quiet", "--ff-only", "work"]);
+        change_line(&project, 15, "theirs again");
+        run(&project, &["commit", "--quiet", "-am", "their second"]);
+        run(&copy, &["merge", "--quiet", "--ff-only", "main"]);
+        change_line(&copy, 8, "mine, late");
+        run(&copy, &["commit", "--quiet", "-am", "my second"]);
+        // And something it has not committed yet.
+        std::fs::write(copy.join("draft.txt"), "draft\n").unwrap();
+
+        let changes = read(&here, &since).await.unwrap();
+        assert_eq!(
+            counted(&changes),
+            [("draft.txt", 1, 0), ("mine.txt", 1, 0), ("shared.txt", 2, 2)]
+        );
+        let shared = &changes.files[2];
+        let put_in: Vec<_> = shared
+            .hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .filter(|line| line.starts_with('+'))
+            .collect();
+        assert_eq!(put_in, ["+mine, early", "+mine, late"]);
+        assert_eq!(subjects(&changes), ["my second", "my first"]);
+        assert!(!changes.truncated);
+
+        // Merging the project in, rather than rebasing onto it, brings in nothing of its own.
+        change_line(&project, 22, "theirs, merged");
+        run(&project, &["commit", "--quiet", "-am", "their third"]);
+        run(&copy, &["merge", "--quiet", "--no-edit", "main"]);
+        let changes = read(&here, &since).await.unwrap();
+        assert_eq!(
+            counted(&changes),
+            [("draft.txt", 1, 0), ("mine.txt", 1, 0), ("shared.txt", 2, 2)]
+        );
+        assert_eq!(subjects(&changes), ["my second", "my first"]);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_only_took_in_others_work_changed_nothing() {
+        let (_folder, project, copy) = project_and_copy();
+        let start = head(&copy).await.unwrap();
+        change_line(&project, 3, "theirs");
+        run(&project, &["commit", "--quiet", "-am", "their first"]);
+        run(&copy, &["merge", "--quiet", "--ff-only", "main"]);
+        let since = Scope::Since { commit: start };
+        let changes = read(&copy.display().to_string(), &since).await.unwrap();
+        assert!(changes.files.is_empty() && changes.commits.is_empty());
     }
 
     #[tokio::test]

@@ -783,6 +783,15 @@ export interface Changes {
   files: FileChange[];
   /** There was more than is here: files were left out. */
   truncated: boolean;
+  /** Asked for everything since a commit: the commits made in the folder since, newest first. */
+  commits: MadeCommit[];
+}
+
+/** A commit made in a feature's folder. */
+export interface MadeCommit {
+  id: string;
+  /** The first line of what it says it does. */
+  subject: string;
 }
 
 export interface FileChange {
