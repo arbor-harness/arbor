@@ -733,7 +733,9 @@ mod tests {
             {"name":"Claude and GPT Models","buckets":[
               {"window":"weekly","remaining_fraction":1.0},
               {"id":"other-burst","name":"Burst Limit Remaining","remaining_fraction":0.25}]}]}}}"#;
-        let named: Vec<(String, Option<f64>, Option<String>, Option<String>)> = limits_from(several)
+        /// A limit as these tests compare it: its name, how much is used, its label, its group.
+        type Named = (String, Option<f64>, Option<String>, Option<String>);
+        let named: Vec<Named> = limits_from(several)
             .unwrap()
             .windows
             .into_iter()
