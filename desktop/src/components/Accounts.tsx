@@ -4,6 +4,7 @@
 import { ExternalLink, LogIn, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { openExternal } from '../api';
+import { isShown, limitsOf } from '../limits';
 import { useStore } from '../store';
 import type { ProviderInfo } from '../types';
 import { Modal } from './Dialogs';
@@ -108,7 +109,31 @@ function Account({ provider }: { provider: ProviderInfo }) {
           )}
         </div>
       )}
+      {ready && !signingIn && <LimitsShown provider={provider.id} />}
     </section>
+  );
+}
+
+/** Which of an account's usage limits the sidebar shows. */
+function LimitsShown({ provider }: { provider: string }) {
+  const limits = limitsOf(useStore((s) => s.usage[provider]));
+  const choices = useStore((s) => s.limitsShown);
+  const showLimit = useStore((s) => s.showLimit);
+  if (limits.length === 0) return null;
+  return (
+    <div className="account-limits">
+      <span className="account-limits-title">Limits shown in the sidebar</span>
+      {limits.map((limit) => (
+        <label key={limit.name} className="check">
+          <input type="checkbox" checked={isShown(choices, provider, limit)} onChange={(event) => showLimit(provider, limit.name, event.target.checked)} />
+          <span>
+            {limit.group ? `${limit.group}: ` : ''}
+            {limit.label}
+          </span>
+          <span className="check-note">{limit.used}% used</span>
+        </label>
+      ))}
+    </div>
   );
 }
 

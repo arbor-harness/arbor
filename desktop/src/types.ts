@@ -353,6 +353,8 @@ export interface RateWindow {
   resets_at: number | null;
   /** What to call it, for a window the interface has no words of its own for. */
   label?: string | null;
+  /** The models it covers, when they are not the provider's own. Not shown unless asked for. */
+  group?: string | null;
 }
 
 export interface RateLimit {

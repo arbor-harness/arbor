@@ -1,28 +1,12 @@
+import { Fragment } from 'react';
 import { Bot, CalendarClock, Cpu, Folder, Mic, Plug, Plus, ScrollText, SquareKanban, Workflow } from 'lucide-react';
 import { chosenModel, dictationProblem, useDictation } from '../dictation';
+import { isShown, limitsOf } from '../limits';
 import { projectsOf } from '../projects';
 import { useStore } from '../store';
-import type { Column, RateLimit } from '../types';
+import type { Column } from '../types';
 import { inOrder } from '../team';
 import { ToneDot, runTone, workingLine } from './ui';
-
-// In the order they are shown. Claude calls its limit on Fable alone "seven_day_overage_included".
-const WINDOWS: Record<string, string> = {
-  five_hour: '5-hour limit',
-  seven_day: '7-day limit',
-  seven_day_overage_included: 'Fable limit',
-};
-
-// What a window is called. One that is not among those above is named by how long it runs,
-// as Codex reports it: a free plan there has a single window of thirty days.
-function windowLabel(name: string): string | null {
-  if (WINDOWS[name]) return WINDOWS[name];
-  const minutes = Number(/^(\d+)_minutes$/.exec(name)?.[1]);
-  if (!minutes) return null;
-  if (minutes % 1440 === 0) return `${minutes / 1440}-day limit`;
-  if (minutes % 60 === 0) return `${minutes / 60}-hour limit`;
-  return `${minutes}-minute limit`;
-}
 
 // Where a session sits in the list, by the column its card is in. A card moves to Review by
 // itself once its agents hand the work back.
@@ -39,7 +23,6 @@ export function Sidebar() {
   const addProject = useStore((s) => s.addProject);
   const pickFolder = useStore((s) => s.backend?.pickFolder);
   const projects = projectsOf(cards, added, project);
-  const usage = useStore((s) => s.usage);
   const providers = useStore((s) => s.providers);
   const account = useStore((s) => s.account);
   const scheduled = useStore((s) => s.schedules.filter((schedule) => schedule.enabled).length);
@@ -198,7 +181,7 @@ export function Sidebar() {
                 </span>
               )}
             </button>
-            {usage[provider.id] && <Usage usage={usage[provider.id]} />}
+            <Usage provider={provider.id} />
           </div>
         ))}
       </div>
@@ -281,29 +264,28 @@ function DictationRow() {
   );
 }
 
-function Usage({ usage }: { usage: RateLimit }) {
-  const known = Object.keys(WINDOWS);
-  const place = (name: string) => (known.includes(name) ? known.indexOf(name) : known.length);
-  const windows = usage.windows
-    .flatMap((w) => {
-      const label = w.label ?? windowLabel(w.name);
-      return label && w.utilization !== null ? [{ ...w, label }] : [];
-    })
-    .sort((a, b) => place(a.name) - place(b.name));
-  if (windows.length === 0) return null;
+/** How much of a provider's limits is used: those the person has not asked to be left out. */
+function Usage({ provider }: { provider: string }) {
+  const usage = useStore((s) => s.usage[provider]);
+  const choices = useStore((s) => s.limitsShown);
+  const limits = limitsOf(usage).filter((limit) => isShown(choices, provider, limit));
+  if (limits.length === 0) return null;
   return (
     <div className="usage">
-      {windows.map((w) => {
-        const used = Math.round((w.utilization ?? 0) * 100);
-        const tone = used >= 90 ? 'red' : used >= 70 ? 'yellow' : 'accent';
+      {limits.map((limit, at) => {
+        const tone = limit.used >= 90 ? 'red' : limit.used >= 70 ? 'yellow' : 'accent';
         return (
-          <div key={w.name} className="usage-row" title={`${used}% of your ${w.label} is used`}>
-            <span className="usage-label">{w.label}</span>
-            <span className="usage-bar">
-              <span className={`usage-fill fill-${tone}`} style={{ width: `${Math.min(used, 100)}%` }} />
-            </span>
-            <span className="usage-value">{used}%</span>
-          </div>
+          <Fragment key={limit.name}>
+            {/* Limits on other makers' models are under the name of their group. */}
+            {limit.group && limit.group !== limits[at - 1]?.group && <div className="usage-group">{limit.group}</div>}
+            <div className="usage-row" title={`${limit.used}% of your ${limit.group ? `${limit.group} ` : ''}${limit.label} is used`}>
+              <span className="usage-label">{limit.label}</span>
+              <span className="usage-bar">
+                <span className={`usage-fill fill-${tone}`} style={{ width: `${Math.min(limit.used, 100)}%` }} />
+              </span>
+              <span className="usage-value">{limit.used}%</span>
+            </div>
+          </Fragment>
         );
       })}
     </div>

@@ -361,43 +361,82 @@ impl Provider for Gemini {
     }
 }
 
-/// The limits in what `agy usage --json` prints. Antigravity keeps a limit for each group of
-/// models, and says how much of each is left rather than how much is used. `None` if it
-/// named none, as a CLI too old to be asked does.
+/// The limits in what `agy usage --json` prints. Antigravity keeps limits for each group of
+/// models, more than one for a group that is limited over five hours as well as over a week,
+/// and says how much of each is left rather than how much is used. `None` if it named none,
+/// as a CLI too old to be asked does.
 fn limits_from(printed: &str) -> Option<RateLimit> {
     let said: Value = serde_json::from_str(printed.trim()).ok()?;
     let groups = said["command"]["data"]["groups"].as_array()?;
+    let named = |group: &Value| group["name"].as_str().unwrap_or_default().to_owned();
+    // The limits on Gemini's own models are the provider's. Antigravity runs other makers'
+    // models too, each with limits of their own, and those are told apart by their group.
+    let own = match groups.as_slice() {
+        [only] => Some(named(only)),
+        several => several
+            .iter()
+            .map(named)
+            .find(|name| name.to_lowercase().contains("gemini")),
+    };
     let mut windows = Vec::new();
     for group in groups {
-        let of_group = group["name"].as_str().unwrap_or_default();
+        let of_group = named(group);
+        let apart = own.as_deref() != Some(of_group.as_str());
         for bucket in group["buckets"].as_array().into_iter().flatten() {
             let Some(left) = bucket["remaining_fraction"].as_f64() else {
                 continue;
             };
-            // The interface has words of its own for a week and for a day.
-            let window = match bucket["window"].as_str() {
-                Some("weekly") => "seven_day".to_owned(),
-                Some("daily") => "1440_minutes".to_owned(),
-                other => other.or(bucket["id"].as_str()).unwrap_or("limit").to_owned(),
-            };
-            // With one group the window says it all; with several, each is told apart by
-            // the models it covers.
-            let (name, label) = match groups.len() {
-                1 => (window, None),
-                _ => (format!("{window}_{of_group}"), Some(of_group.to_owned())),
+            let said = bucket["window"].as_str().or(bucket["id"].as_str()).unwrap_or("limit");
+            // The interface has words of its own for a window whose length is known. One
+            // that says nothing of its length is called what Antigravity calls it.
+            let (window, label) = match minutes_in(said) {
+                Some(300) => ("five_hour".to_owned(), None),
+                Some(10080) => ("seven_day".to_owned(), None),
+                Some(minutes) => (format!("{minutes}_minutes"), None),
+                None => (
+                    said.to_owned(),
+                    bucket["name"]
+                        .as_str()
+                        .map(|name| name.trim().trim_end_matches("Remaining").trim().to_owned())
+                        .filter(|name| !name.is_empty()),
+                ),
             };
             windows.push(RateWindow {
-                name,
+                name: if apart { format!("{window}_{of_group}") } else { window },
                 utilization: Some((1.0 - left).clamp(0.0, 1.0)),
                 resets_at: bucket["reset_time"]
                     .as_str()
                     .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
                     .map(|at| at.timestamp()),
-                label: label.filter(|label| !label.is_empty()),
+                label,
+                group: apart.then_some(of_group.clone()),
             });
         }
     }
     (!windows.is_empty()).then_some(RateLimit { status: None, windows })
+}
+
+/// How long a window runs, from what Antigravity calls it: "weekly", "daily", "5h",
+/// "five_hour", "7-day". `None` for a name that does not say.
+fn minutes_in(window: &str) -> Option<i64> {
+    const COUNTS: [&str; 7] = ["one", "two", "three", "four", "five", "six", "seven"];
+    let window = window.to_lowercase();
+    let unit = |word: &str| match word.trim_start_matches(['-', '_', ' ']) {
+        "h" | "hr" | "hrs" | "hour" | "hours" | "hourly" => Some(60),
+        "d" | "day" | "days" | "daily" => Some(1440),
+        "w" | "wk" | "week" | "weeks" | "weekly" => Some(10080),
+        "m" | "min" | "mins" | "minute" | "minutes" => Some(1),
+        _ => None,
+    };
+    if let Some(minutes) = unit(&window) {
+        return Some(minutes);
+    }
+    let digits = window.chars().take_while(char::is_ascii_digit).count();
+    if digits > 0 {
+        let count: i64 = window[..digits].parse().ok()?;
+        return Some(count * unit(&window[digits..])?);
+    }
+    COUNTS.iter().zip(1..).find_map(|(word, count)| Some(count * unit(window.strip_prefix(word)?)?))
 }
 
 /// The models in what `agy models` prints: on each line the name to ask for a model by, and
@@ -674,27 +713,58 @@ mod tests {
                     utilization: Some(0.75),
                     resets_at: Some(1_796_853_093),
                     label: None,
+                    group: None,
                 }],
             })
         );
-        // Several groups of models, each with a limit of its own, are told apart by name.
-        let two = r#"{"command":{"data":{"groups":[
-            {"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":1.0}]},
-            {"name":"Other Models","buckets":[{"window":"weekly","remaining_fraction":0.5}]}]}}}"#;
-        let named: Vec<(String, Option<String>)> = limits_from(two)
+        // Several groups of models, each with limits of its own: Gemini's are the provider's,
+        // and the others are told apart by their group.
+        let several = r#"{"command":{"data":{"groups":[
+            {"name":"Gemini Models","buckets":[
+              {"id":"gemini-5h","name":"5-Hour Limit Remaining","window":"5h","remaining_fraction":0.875},
+              {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.5}]},
+            {"name":"Claude and GPT Models","buckets":[
+              {"window":"weekly","remaining_fraction":1.0},
+              {"id":"other-burst","name":"Burst Limit Remaining","remaining_fraction":0.25}]}]}}}"#;
+        let named: Vec<(String, Option<f64>, Option<String>, Option<String>)> = limits_from(several)
             .unwrap()
             .windows
             .into_iter()
-            .map(|window| (window.name, window.label))
+            .map(|window| (window.name, window.utilization, window.label, window.group))
             .collect();
+        let others = Some("Claude and GPT Models".to_owned());
         assert_eq!(
             named,
             [
-                ("seven_day_Gemini Models".to_owned(), Some("Gemini Models".to_owned())),
-                ("seven_day_Other Models".to_owned(), Some("Other Models".to_owned())),
+                ("five_hour".to_owned(), Some(0.125), None, None),
+                ("seven_day".to_owned(), Some(0.5), None, None),
+                ("seven_day_Claude and GPT Models".to_owned(), Some(0.0), None, others.clone()),
+                (
+                    "other-burst_Claude and GPT Models".to_owned(),
+                    Some(0.75),
+                    Some("Burst Limit".to_owned()),
+                    others
+                ),
             ]
         );
         assert_eq!(limits_from("agy: unknown command usage"), None);
+    }
+
+    #[test]
+    fn a_window_is_as_long_as_its_name_says() {
+        for (name, minutes) in [
+            ("weekly", Some(10080)),
+            ("daily", Some(1440)),
+            ("5h", Some(300)),
+            ("five_hour", Some(300)),
+            ("5-hour", Some(300)),
+            ("7_day", Some(10080)),
+            ("90m", Some(90)),
+            ("gemini-weekly", None),
+            ("limit", None),
+        ] {
+            assert_eq!(minutes_in(name), minutes, "{name}");
+        }
     }
 
     #[test]

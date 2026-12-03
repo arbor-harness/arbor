@@ -3,6 +3,7 @@
 import { create } from 'zustand';
 import { type Backend, connect } from './api';
 import { useDictation } from './dictation';
+import { limitKey, rememberLimits, rememberedLimits } from './limits';
 import { projectOf, rememberProject, rememberProjects, rememberedProject, rememberedProjects } from './projects';
 import type { Card, Column, Command, Disk, Entry, FoundServer, Level, LibraryAgent, LocalView, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamDesign, TeamSuggestion, Update, Workflow } from './types';
 
@@ -63,6 +64,8 @@ interface State {
   schedules: Schedule[];
   /** Subscription usage, by provider id. */
   usage: Record<string, RateLimit>;
+  /** Which limits the sidebar shows, where the person chose: by `limitKey`. */
+  limitsShown: Record<string, boolean>;
   defaultCwd: string;
   /** The CLIs that can run agents. The first is offered by default. */
   providers: ProviderInfo[];
@@ -138,6 +141,8 @@ interface State {
    * to it there and then: the browser opens without anything more being asked.
    */
   account(provider: string): void;
+  /** Show one of a provider's limits in the sidebar, or stop showing it. */
+  showLimit(provider: string, name: string, shown: boolean): void;
   ask(confirm: Confirm | null): void;
   /** Show a Markdown file, formatted. A relative `path` is relative to `folder`. */
   openDocument(folder: string, path: string): void;
@@ -161,6 +166,7 @@ export const useStore = create<State>()((set, get) => ({
   transcripts: {},
   schedules: [],
   usage: {},
+  limitsShown: rememberedLimits(),
   defaultCwd: '',
   providers: [],
   disk: { free_bytes: null, low: false },
@@ -265,6 +271,11 @@ export const useStore = create<State>()((set, get) => ({
   // What was suggested for one feature is of no use to the next.
   setNewFeatureOpen: (open) => set({ newFeatureOpen: open, suggested: {} }),
   setAccountsOpen: (open) => set({ accountsOpen: open }),
+  showLimit(provider, name, shown) {
+    const limitsShown = { ...get().limitsShown, [limitKey(provider, name)]: shown };
+    rememberLimits(limitsShown);
+    set({ limitsShown });
+  },
   setSessionPromptOpen: (open) => set({ sessionPromptOpen: open }),
   setServersOpen: (open) => set({ serversOpen: open }),
   setLocalOpen: (open) => set({ localOpen: open }),

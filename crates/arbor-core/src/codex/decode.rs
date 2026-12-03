@@ -1566,6 +1566,7 @@ pub(crate) fn limits_from(limits: &Value) -> Option<RateLimit> {
                 utilization: Some(used / 100.0),
                 resets_at: window["resetsAt"].as_i64(),
                 label: None,
+                group: None,
             })
         })
         .collect();

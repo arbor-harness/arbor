@@ -905,6 +905,7 @@ fn rate_limit(info: &Value, out: &mut Output) {
         utilization: w["utilization"].as_f64(),
         resets_at: w["resetsAt"].as_i64(),
         label: None,
+        group: None,
     };
     let windows: Vec<RateWindow> = match info["unifiedWindows"].as_object() {
         Some(map) => map.iter().map(|(name, w)| window(name, w)).collect(),
@@ -936,6 +937,7 @@ pub(crate) fn limits_from(answer: &Value) -> Option<RateLimit> {
                 .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
                 .map(|at| at.timestamp()),
             label,
+            group: None,
         })
     };
     let mut windows: Vec<RateWindow> = ["five_hour", "seven_day"]
@@ -1085,6 +1087,7 @@ mod tests {
             utilization: Some(used),
             resets_at,
             label: label.map(str::to_owned),
+            group: None,
         };
         assert_eq!(
             limits_from(&answer),
@@ -1164,12 +1167,14 @@ mod tests {
                         utilization: Some(0.25),
                         resets_at: Some(1_900_000_000),
                         label: None,
+                        group: None,
                     },
                     RateWindow {
                         name: "seven_day".into(),
                         utilization: Some(0.5),
                         resets_at: Some(1_900_400_000),
                         label: None,
+                        group: None,
                     },
                 ],
             }),

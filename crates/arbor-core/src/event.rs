@@ -184,6 +184,11 @@ pub struct RateWindow {
     /// on one model, or on one group of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The models the window covers, when they are not the provider's own: Antigravity keeps
+    /// a limit for the Claude models it can run, apart from the one for Gemini's. Such a
+    /// window is not shown unless the person asks for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -215,6 +220,7 @@ mod tests {
             utilization: Some(0.5),
             resets_at,
             label: None,
+            group: None,
         }
     }
 

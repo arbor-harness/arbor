@@ -7790,6 +7790,7 @@ mod tests {
                         utilization: Some(0.3),
                         resets_at: None,
                         label: None,
+                        group: None,
                     }],
                 })
             }))

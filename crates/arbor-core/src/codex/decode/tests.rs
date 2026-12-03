@@ -1935,6 +1935,7 @@ fn limits_asked_for_are_read_as_those_reported_in_passing() {
                 utilization: Some(0.04),
                 resets_at: Some(1_798_828_942),
                 label: None,
+                group: None,
             }],
         })
     );
@@ -1965,12 +1966,14 @@ fn subscription_limits_are_reported_by_the_windows_they_cover() {
                     utilization: Some(0.42),
                     resets_at: Some(1_800_000_000),
                     label: None,
+                    group: None,
                 },
                 RateWindow {
                     name: "seven_day".into(),
                     utilization: Some(0.07),
                     resets_at: None,
                     label: None,
+                    group: None,
                 },
             ],
         })]
