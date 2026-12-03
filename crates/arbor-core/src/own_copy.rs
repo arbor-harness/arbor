@@ -7,7 +7,8 @@
 //! nothing in it would be lost by that.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -25,12 +26,23 @@ pub struct OwnCopy {
     pub branch: String,
 }
 
+/// Where a copy's work is, that made it safe to take the copy away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Safe {
+    /// In the project's own checkout.
+    InProject,
+    /// On the branch the project's checked-out branch follows, named here as git names it
+    /// ("origin/main"): pushed, though the project's own checkout has not caught up with it.
+    Pushed(String),
+}
+
 /// Why a copy was left where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kept {
     /// It holds changes that were never committed.
     Uncommitted,
-    /// Its branch has commits that the project's checked-out branch, named here, does not.
+    /// Its branch has commits that the project's checked-out branch, named here, does not,
+    /// and neither does the branch that one follows.
     Unmerged(String),
     /// Git would not do it, and said this.
     Failed(String),
@@ -149,28 +161,88 @@ fn checked_out(repo: &Path) -> String {
         .unwrap_or_else(|| "the project's checkout".to_owned())
 }
 
-/// What would be lost by taking `copy` away, if anything.
-fn at_stake(copy: &OwnCopy) -> Option<Kept> {
+/// The branch the project's checked-out branch follows, as git names it ("origin/main"), and
+/// the remote and the branch there that it is ("origin", "main").
+fn followed(repo: &Path) -> Option<(String, String, String)> {
+    let branch = git(repo, &["symbolic-ref", "--short", "-q", "HEAD"]).ok()?;
+    let remote = git(
+        repo,
+        &["config", "--get", &format!("branch.{branch}.remote")],
+    )
+    .ok()?;
+    let theirs = git(
+        repo,
+        &["config", "--get", &format!("branch.{branch}.merge")],
+    )
+    .ok()?;
+    let theirs = theirs.strip_prefix("refs/heads/")?.to_owned();
+    let name = git(repo, &["rev-parse", "--abbrev-ref", "HEAD@{upstream}"]).ok()?;
+    (remote != ".").then_some((name, remote, theirs))
+}
+
+/// How long is waited for a remote to say where its branch stands.
+const ASKING: Duration = Duration::from_secs(8);
+
+/// Ask `remote` where its `branch` stands now. Given up on quietly where it does not answer:
+/// what is already known of it is then all there is to go by.
+fn ask(repo: &Path, remote: &str, branch: &str) {
+    let asked = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["fetch", "--quiet", "--no-tags", remote, branch])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut asked) = asked else {
+        return;
+    };
+    let since = Instant::now();
+    while let Ok(None) = asked.try_wait() {
+        if since.elapsed() > ASKING {
+            let _ = asked.kill();
+            let _ = asked.wait();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Where the work in `copy` is besides the copy itself, or what would be lost by taking it
+/// away. Work that was pushed is as safe as work that was merged here: an agent told to push
+/// leaves the project's own checkout behind what it follows, and nothing is lost by that.
+fn safe(copy: &OwnCopy) -> Result<Safe, Kept> {
     let repo = Path::new(&copy.repo);
     let root = Path::new(&copy.root);
     if root.is_dir() && uncommitted(root) {
-        return Some(Kept::Uncommitted);
+        return Err(Kept::Uncommitted);
     }
     let branch = format!("refs/heads/{}", copy.branch);
-    let there = git(repo, &["rev-parse", "--verify", "--quiet", &branch]).is_ok();
-    if there && git(repo, &["merge-base", "--is-ancestor", &branch, "HEAD"]).is_err() {
-        return Some(Kept::Unmerged(checked_out(repo)));
+    let within = |of: &str| git(repo, &["merge-base", "--is-ancestor", &branch, of]).is_ok();
+    if git(repo, &["rev-parse", "--verify", "--quiet", &branch]).is_err() || within("HEAD") {
+        return Ok(Safe::InProject);
     }
-    None
+    if let Some((name, remote, theirs)) = followed(repo) {
+        if within(&name) {
+            return Ok(Safe::Pushed(name));
+        }
+        // Merged there by someone else, perhaps, since this checkout last looked.
+        ask(repo, &remote, &theirs);
+        if within(&name) {
+            return Ok(Safe::Pushed(name));
+        }
+    }
+    Err(Kept::Unmerged(checked_out(repo)))
 }
 
 /// Take `copy` away, folder and branch, if nothing would be lost by it: no changes left
-/// uncommitted, and nothing on its branch that the project's checked-out branch is without.
-pub fn remove(copy: &OwnCopy) -> Result<(), Kept> {
-    if let Some(kept) = at_stake(copy) {
-        return Err(kept);
-    }
-    discard(copy).map_err(Kept::Failed)
+/// uncommitted, and nothing on its branch that is neither in the project's checked-out branch
+/// nor in the branch that one follows. Says where its work is.
+pub fn remove(copy: &OwnCopy) -> Result<Safe, Kept> {
+    let safe = safe(copy)?;
+    discard(copy).map_err(Kept::Failed)?;
+    Ok(safe)
 }
 
 /// Take `copy` away whatever is in it. Only ever at the person's own word.
@@ -313,6 +385,75 @@ mod tests {
         );
         remove(&copy).expect("removed once merged");
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn a_copy_whose_work_was_pushed_is_removed_though_the_project_is_behind() {
+        let dir = project();
+        let repo = dir.path().join("shop");
+        let hosted = dir.path().join("hosted.git");
+        git(
+            dir.path(),
+            &["init", "-q", "--bare", "-b", "main", "hosted.git"],
+        )
+        .expect("a remote");
+        git(
+            &repo,
+            &["remote", "add", "origin", &hosted.to_string_lossy()],
+        )
+        .expect("remote");
+        git(&repo, &["push", "-q", "-u", "origin", "main"]).expect("push");
+
+        // Pushed from the copy itself, as an agent does: the project's own main stays behind.
+        let pushed = make(&repo, 5, "Pushed").expect("a copy");
+        commit(Path::new(&pushed.root), "new.txt", "done\n");
+        git(
+            Path::new(&pushed.root),
+            &["push", "-q", "origin", "HEAD:main"],
+        )
+        .expect("push");
+        assert_eq!(remove(&pushed), Ok(Safe::Pushed("origin/main".to_owned())));
+        assert!(!Path::new(&pushed.root).exists());
+        assert!(
+            !repo.join("new.txt").exists(),
+            "the project's checkout is not touched"
+        );
+
+        // Brought into the remote's main from somewhere else, which this checkout has not seen.
+        let elsewhere = make(&repo, 6, "Elsewhere").expect("a copy");
+        commit(Path::new(&elsewhere.root), "more.txt", "done\n");
+        let other = dir.path().join("other");
+        git(
+            dir.path(),
+            &["clone", "-q", &hosted.to_string_lossy(), "other"],
+        )
+        .expect("clone");
+        let from = repo.to_string_lossy();
+        let pull = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "pull",
+            "-q",
+            "--no-rebase",
+        ];
+        git(
+            &other,
+            &[&pull[..], &["--no-edit", &from, &elsewhere.branch]].concat(),
+        )
+        .expect("pull");
+        git(&other, &["push", "-q", "origin", "main"]).expect("push");
+        assert_eq!(
+            remove(&elsewhere),
+            Ok(Safe::Pushed("origin/main".to_owned()))
+        );
+
+        // Work that is nowhere but the copy is still kept.
+        let only = make(&repo, 8, "Only here").expect("a copy");
+        commit(Path::new(&only.root), "last.txt", "draft\n");
+        assert_eq!(remove(&only), Err(Kept::Unmerged("main".to_owned())));
+        assert!(Path::new(&only.root).exists());
     }
 
     #[test]

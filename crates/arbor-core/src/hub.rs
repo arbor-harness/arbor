@@ -2724,20 +2724,25 @@ impl State {
         };
         let title = card.title.clone();
         match own_copy::remove(&copy) {
-            Ok(()) => {
+            Ok(safe) => {
                 if let Some(saved) = self.board.card_mut(id) {
                     saved.copy = None;
                     // A conversation had there cannot be picked up anywhere else.
                     saved.session = None;
                     self.board_dirty = true;
                 }
-                self.notify(
-                    NoticeLevel::Info,
-                    &format!(
+                let said = match safe {
+                    own_copy::Safe::InProject => format!(
                         "\"{title}\" no longer needs its own copy of the project, so it was \
                          removed. Nothing was lost: all its work is in the project."
                     ),
-                );
+                    own_copy::Safe::Pushed(to) => format!(
+                        "\"{title}\" no longer needs its own copy of the project, so it was \
+                         removed. Nothing was lost: all its work was pushed to {to}. The \
+                         project's folder here does not have it until that is pulled."
+                    ),
+                };
+                self.notify(NoticeLevel::Info, &said);
             }
             Err(kept) => self.notify(
                 NoticeLevel::Warn,
