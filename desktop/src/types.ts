@@ -452,6 +452,8 @@ export interface ServerCheck {
   tools: string[];
   /** Why it could not reach the server; null when it did. */
   problem: string | null;
+  /** Its agents are given the server, and it cannot try one beforehand: nothing was found out. */
+  untried: boolean;
 }
 
 /**

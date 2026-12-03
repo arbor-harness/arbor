@@ -533,6 +533,9 @@ pub struct ServerCheck {
     pub tools: Vec<String>,
     /// Why it could not reach the server, in its own words. `None` when it did.
     pub problem: Option<String>,
+    /// The CLI's agents are given the server, and it has no way to try one ahead of an agent
+    /// starting: nothing is known of how it gets on with this one.
+    pub untried: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -3431,6 +3434,9 @@ impl State {
         self.next_try += 1;
         let attempt = self.next_try;
         let mut waiting = Vec::new();
+        // The CLIs whose agents are given the servers and which cannot try one beforehand. That
+        // is said of each, rather than nothing: a CLI left out looks like one not given it.
+        let mut untried = Vec::new();
         for provider in &self.config.providers {
             // Each CLI once: an account added beyond its usual one runs the same program. And
             // not one that is known not to be set up: it would only say so of every server.
@@ -3441,6 +3447,15 @@ impl State {
                 continue;
             }
             let Some(trying) = provider.check_servers(&tools, &cwd) else {
+                if provider.takes_servers() {
+                    untried.push(ServerCheck {
+                        provider: provider.name().to_owned(),
+                        label: provider.label().to_owned(),
+                        tools: Vec::new(),
+                        problem: None,
+                        untried: true,
+                    });
+                }
                 continue;
             };
             let name = provider.name().to_owned();
@@ -3461,7 +3476,7 @@ impl State {
                 Tried {
                     attempt,
                     waiting: waiting.clone(),
-                    checks: Vec::new(),
+                    checks: untried.clone(),
                 },
             );
         }
@@ -3498,6 +3513,7 @@ impl State {
                     Some(report) => report.problem.as_ref().map(said),
                     None => Some(format!("{label} did not say what became of it.")),
                 },
+                untried: false,
             });
             // In the order the CLIs are listed, whichever answered first.
             tried.checks.sort_by_key(|check| {
@@ -5226,12 +5242,14 @@ mod tests {
             self.kind() != "gemini"
         }
 
+        // Nor need one that takes them be able to try them: the one called antigravity cannot.
+
         fn check_servers(
             &self,
             servers: &[ToolServer],
             _cwd: &Path,
         ) -> Option<std::pin::Pin<Box<dyn Future<Output = Vec<ServerReport>> + Send>>> {
-            if !self.takes_servers() {
+            if !self.takes_servers() || self.kind() == "antigravity" {
                 return None;
             }
             // Each try is counted against the folder it was made from, which is a test's own.
@@ -8548,6 +8566,58 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_cli_that_is_given_a_server_and_cannot_try_it_is_said_to_be_given_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawned: Arc<Mutex<Vec<AgentSpec>>> = Arc::default();
+        let provider = |name, label| -> Arc<dyn Provider> {
+            Arc::new(FakeProvider {
+                name,
+                of: None,
+                label,
+                spawned: spawned.clone(),
+            })
+        };
+        let hub = Hub::start(HubConfig {
+            providers: vec![
+                provider("claude", "Claude Code"),
+                provider("antigravity", "Gemini"),
+                provider("codex", "Codex"),
+            ],
+            store: dir.path().join("board.json"),
+            default_cwd: dir.path().display().to_string(),
+        });
+        let mut f = Fixture {
+            updates: hub.subscribe(),
+            hub,
+            dir,
+            spawned: spawned.clone(),
+            on_codex: Arc::default(),
+        };
+        f.save(None, at("linear", "https://mcp.linear.app/mcp", None));
+        // It is said at once, while the others are still trying: there is nothing to wait for.
+        let servers = f.servers(|servers| servers.len() == 1 && servers[0].checking).await;
+        let said = |servers: &[ServerView]| -> Vec<(String, bool, usize)> {
+            servers[0]
+                .checks
+                .iter()
+                .map(|check| (check.label.clone(), check.untried, check.tools.len()))
+                .collect()
+        };
+        assert_eq!(said(&servers), [("Gemini".to_owned(), true, 0)]);
+        assert_eq!(servers[0].checks[0].problem, None);
+        // And stays among what the others found, in the order the CLIs are listed.
+        let servers = f.servers(|servers| !servers[0].checking).await;
+        assert_eq!(
+            said(&servers),
+            [
+                ("Claude Code".to_owned(), false, 2),
+                ("Gemini".to_owned(), true, 0),
+                ("Codex".to_owned(), false, 2),
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_server_being_tried_is_not_tried_again_on_top() {
         let mut f = fixture();
         let tries = |f: &Fixture| TRIES.lock().unwrap().get(f.dir.path()).copied().unwrap_or(0);
@@ -8778,6 +8848,7 @@ mod tests {
                         label: "Codex".into(),
                         tools: vec!["list_issues".into()],
                         problem: None,
+                        untried: false,
                     }],
                     signed_in: false,
                     signing_in: false,
@@ -8792,7 +8863,7 @@ mod tests {
                 "id": 2, "name": "linear", "enabled": true, "trusted": false,
                 "kind": "url", "url": "https://mcp.linear.app/mcp", "headers": ["Authorization"],
                 "problem": null, "checking": false,
-                "checks": [{ "provider": "codex", "label": "Codex", "tools": ["list_issues"], "problem": null }],
+                "checks": [{ "provider": "codex", "label": "Codex", "tools": ["list_issues"], "problem": null, "untried": false }],
                 "signed_in": false, "signing_in": false, "sign_in_url": null, "sign_in_problem": null,
             }] })
         );

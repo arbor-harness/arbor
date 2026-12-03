@@ -200,7 +200,9 @@ impl Provider for Gemini {
     }
 
     // There is no `check_servers`: Antigravity starts the servers a session is opened with
-    // and says nothing of how that went, so it has no way to say.
+    // and says nothing of how that went, so it has no way to say. Neither its answers, nor its
+    // log, nor `agy mcp list` tell a server that started from one that did not (1.5.23). The
+    // hub says so of each server, in place of what a try would have found.
     fn takes_servers(&self) -> bool {
         true
     }

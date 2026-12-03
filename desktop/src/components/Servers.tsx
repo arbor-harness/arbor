@@ -307,7 +307,7 @@ function ServerRow({ server, onEdit }: { server: Server; onEdit(): void }) {
           ))}
           {server.checking && (
             <p className="account-line">
-              <Spinner size={12} /> {server.checks.length === 0 ? 'Trying it with each provider’s app…' : 'Still trying it with the others…'}
+              <Spinner size={12} /> {server.checks.every((check) => check.untried) ? 'Trying it with each provider’s app…' : 'Still trying it with the others…'}
             </p>
           )}
         </>
@@ -330,6 +330,16 @@ function ServerRow({ server, onEdit }: { server: Server; onEdit(): void }) {
 
 /** What one provider's app made of a server: the tools it found, or why it found none. */
 function CheckLine({ check }: { check: ServerCheck }) {
+  if (check.untried) {
+    return (
+      <p className="account-line">
+        <span className="dot dot-none" />
+        <span>
+          <b>{check.label}</b> agents are given it too. Its app cannot try a server ahead of time, so how it gets on shows when an agent uses it.
+        </span>
+      </p>
+    );
+  }
   const few = check.tools.slice(0, 4).join(', ');
   const more = check.tools.length > 4 ? `, and ${check.tools.length - 4} more` : '';
   return (

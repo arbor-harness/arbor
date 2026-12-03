@@ -457,7 +457,8 @@ every feature are given it, whichever of Claude Code, Codex and Gemini runs them
   are each started with it and say whether they reached it and which tools it offers. No agent
   is started and no model is asked anything, so it costs none of your subscription. You know a
   server works in both before a feature depends on it. Antigravity has no way to say how it
-  got on with a server short of starting an agent, so Gemini is not among those that try.
+  got on with a server short of starting an agent, so Gemini is not among those that try: the
+  server says that Gemini agents are given it, and that how they get on shows when one uses it.
 - **Asking first.** Unless *Let agents use its tools without asking* is ticked, an agent asks
   before using a tool that changes something, and a tool the server marks as only reading goes
   ahead. It works the same on Claude Code and Codex. Antigravity does not say which tools only
