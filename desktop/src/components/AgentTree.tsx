@@ -5,7 +5,8 @@
 // follows it by pulling a line from its side, sent back to an earlier one by pulling a line
 // from underneath, and given a worker by dropping the worker on it. A line can be let go
 // anywhere on the stage it is meant for, not only on a dot. Everything can be moved to where
-// the person wants it, and is kept there.
+// the person wants it, and is kept there. A stage is mostly its workers, so taking hold of a
+// worker moves its stage; only let go on another stage does the worker change stages.
 
 import {
   Background,
@@ -226,8 +227,12 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
   const places = arranging ? design.places : {};
   /** What is being dragged just now, and where it has got to. */
   const [moving, setMoving] = useState<Record<string, Point>>({});
-  /** The band a dragged agent would land in if let go. */
+  /** The band a dragged agent would land in if let go, when that is another than its own. */
   const [over, setOver] = useState<string | null>(null);
+  /** The agent that has been taken hold of in its band, and how far it has been carried. */
+  const [carried, setCarried] = useState<{ id: string; dx: number; dy: number } | null>(null);
+  /** Where in the picture it was taken hold of. */
+  const heldAt = useRef<Point | null>(null);
 
   /** Where the root and each band is: where it was put, or else where it was laid out. */
   const rootAt = places[root] ?? placed.nodes[root] ?? { x: 0, y: 0 };
@@ -246,6 +251,9 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
     return null;
   };
   const laneOf = (agent: string) => lanes.find((lane) => lane.members.includes(agent))?.id ?? null;
+  // Until a carried agent is over another band, it is its own band that is being moved, with
+  // everything in it. Over another, the band stays and the agent alone goes.
+  const shifted = carried && over === null ? laneOf(carried.id) : null;
 
   /**
    * What a line pulled out of `handle` on `from` and let go on `onto` means, if anything.
@@ -282,7 +290,7 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
     return {
       id: lane.id,
       type: 'lane',
-      position: moving[lane.id] ?? { x: box.x, y: box.y },
+      position: moving[lane.id] ?? (shifted === lane.id && carried ? { x: box.x + carried.dx, y: box.y + carried.dy } : { x: box.x, y: box.y }),
       data: { lane, selected: lane.id === selected, joins: arranging && isStage(lane.id), target: over === lane.id || aim === lane.id },
       width: box.width,
       height: box.height,
@@ -305,12 +313,12 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
         id: item.id,
         type: 'agent',
         parentId: lane?.id,
-        position: moving[item.id] ?? at,
+        position: moving[item.id] ?? (carried?.id === item.id && shifted === null ? { x: at.x + carried.dx, y: at.y + carried.dy } : at),
         data: { item, selected: item.id === selected, joins: arranging && item.id === root, target: aim === item.id },
         width: NODE_WIDTH,
         height: NODE_HEIGHT,
         // The one being carried goes over everything it passes.
-        zIndex: moving[item.id] ? 1000 : 1,
+        zIndex: moving[item.id] || (carried?.id === item.id && shifted === null) ? 1000 : 1,
         draggable: arranging && item.state !== 'add',
         selectable: false,
         deletable: false,
@@ -380,25 +388,52 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
 
   // Where a drag has got to is shown at once, and only becomes the team's when it is let go.
   const onNodesChange = (changes: NodeChangeset<AgentNode | LaneNode>) => {
-    const moved = changes.getByType('position').flatMap((change) => (change.dragging && change.position ? [[change.id, change.position] as const] : []));
+    // An agent in a band is followed by where the pointer is instead: see `onNodeDrag`.
+    const moved = changes
+      .getByType('position')
+      .flatMap((change) => (change.dragging && change.position && (change.id === root || lanes.some((lane) => lane.id === change.id)) ? [[change.id, change.position] as const] : []));
     if (moved.length > 0) setMoving((was) => ({ ...was, ...Object.fromEntries(moved) }));
   };
+  const inBand = (node: Node) => node.type === 'agent' && node.id !== root;
+  /** How far the pointer has gone since something was taken hold of, in the picture's own measure. */
+  const carriedBy = (event: MouseEvent | TouchEvent) => {
+    const at = flow.screenToFlowPosition(pointOf(event));
+    const from = heldAt.current ?? at;
+    return { dx: at.x - from.x, dy: at.y - from.y };
+  };
+  /** The band a carried agent is over, if it is another than its own. */
+  const otherBand = (event: MouseEvent | TouchEvent, agent: string) => {
+    const lane = laneUnder(pointOf(event));
+    return lane !== null && lane !== laneOf(agent) ? lane : null;
+  };
+  const onNodeDragStart = (event: MouseEvent | TouchEvent, node: Node) => {
+    if (inBand(node)) heldAt.current = flow.screenToFlowPosition(pointOf(event));
+  };
   const onNodeDrag = (event: MouseEvent | TouchEvent, node: Node) => {
-    if (node.type === 'agent' && node.id !== root) setOver(laneUnder(pointOf(event)));
+    if (!inBand(node)) return;
+    setCarried({ id: node.id, ...carriedBy(event) });
+    setOver(otherBand(event, node.id));
   };
   const onNodeDragStop = (event: MouseEvent | TouchEvent, node: Node) => {
     setMoving({});
     setOver(null);
+    setCarried(null);
     if (!design) return;
-    if (node.type === 'agent' && node.id !== root) {
-      const lane = laneUnder(pointOf(event));
-      if (lane !== laneOf(node.id)) design.onAssign(node.id, lane);
-      return;
-    }
     // Moving one thing fixes everything where it is: the rest must not jump when it is next laid out.
     const all: Record<string, Point> = { [root]: rootAt };
     for (const lane of lanes) all[lane.id] = { x: boxOf(lane.id).x, y: boxOf(lane.id).y };
-    all[node.id] = node.position;
+    if (inBand(node)) {
+      const by = carriedBy(event);
+      heldAt.current = null;
+      const other = otherBand(event, node.id);
+      if (other) return design.onAssign(node.id, other);
+      // Let go anywhere else, it was its band that was moved, and the agent stays in it.
+      const own = laneOf(node.id);
+      if (!own || Math.hypot(by.dx, by.dy) < 2) return;
+      all[own] = { x: all[own].x + by.dx, y: all[own].y + by.dy };
+    } else {
+      all[node.id] = node.position;
+    }
     design.onPlaces(all);
   };
 
@@ -482,6 +517,7 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
       onEdgesChange={(changes) => {
         for (const change of changes.getByType('select')) setPicked((was) => (change.selected ? change.id : was === change.id ? null : was));
       }}
+      onNodeDragStart={arranging ? onNodeDragStart : undefined}
       onNodeDrag={arranging ? onNodeDrag : undefined}
       onNodeDragStop={arranging ? onNodeDragStop : undefined}
       onConnect={arranging ? onConnect : undefined}

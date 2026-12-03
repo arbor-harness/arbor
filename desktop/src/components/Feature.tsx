@@ -1004,7 +1004,7 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
               <div className="field">
                 <span className="field-label">Workers in this stage</span>
                 <span className="design-note mono">{staging.workers.join(', ') || 'None: the architect does this stage itself.'}</span>
-                <span className="field-hint">Drag a worker onto the stage in the picture to put it here, or press + on the stage for a new one. Drag it out again to take it off. They work side by side.</span>
+                <span className="field-hint">Drag a worker onto the stage in the picture to put it here, or press + on the stage for a new one. Drag it onto “Any time” to take it off. They work side by side.</span>
               </div>
               <div className="row row-top">
                 <Field label="If it finds problems" hint="Going back is how a team improves its own work: review, fix, review again. In the picture: pull a line from the dot underneath this stage onto an earlier one.">
