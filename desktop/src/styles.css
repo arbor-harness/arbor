@@ -165,7 +165,26 @@ button {
   letter-spacing: -0.01em;
 }
 
+/* The sidebar is as tall as the window, and three things in it grow: the projects, the sessions
+   and the foot. The sessions keep a share of the height whatever the other two hold, and each of
+   those scrolls by itself once it is given less room than it needs. */
+/* The nav's rows are laid out as the sidebar's own, so that the list of projects among them
+   can be the one that gives way. */
+.nav {
+  display: contents;
+}
+.nav-projects {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+/* A long list is never squeezed to less than two of its rows. */
+.nav-projects:has(> :nth-child(3)) {
+  min-height: 58px;
+}
+
 .nav-item {
+  flex: none;
   width: 100%;
   display: flex;
   align-items: center;
@@ -220,8 +239,8 @@ button {
 }
 
 .sessions {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 0;
+  min-height: max(132px, 30vh);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -291,6 +310,9 @@ button {
 }
 
 .side-foot {
+  flex: 0 1 auto;
+  min-height: 96px;
+  overflow-y: auto;
   border-top: 1px solid var(--border);
   padding: 12px 8px 0;
   display: flex;
@@ -340,6 +362,9 @@ button {
 .provider-block .usage {
   margin-top: 6px;
   padding-left: 16px;
+}
+.side-foot > * {
+  flex: none;
 }
 .provider {
   display: flex;
