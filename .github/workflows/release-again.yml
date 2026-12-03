@@ -1,0 +1,45 @@
+# Builds again whatever a release run did not get to build.
+#
+# GitHub hands out Mac machines slowly, and when none comes free in about a quarter of an hour
+# it drops the job: "The job was not acquired by Runner". Nothing was wrong with the build; it
+# never started. That wait is GitHub's and cannot be made longer, so the release asks again
+# instead. A run cannot start itself over while it is still going, which is why this is a
+# workflow of its own: the release starts it, it waits for the release run to end, and then
+# has the jobs that did not finish run again. Those that did finish are kept.
+name: Release, again
+
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "Number of the release run to build again"
+        required: true
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  again:
+    name: Build again what was dropped
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Wait for the run to end, then run again what did not finish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ inputs.run }}
+        run: |
+          # The run ends moments after it asks for this, once its last jobs are done.
+          for _ in $(seq 1 60); do
+            status=$(gh run view "$RUN" --json status --jq .status)
+            if [ "$status" = "completed" ]; then
+              break
+            fi
+            sleep 10
+          done
+          if [ "$status" != "completed" ]; then
+            echo "Run $RUN is still going after ten minutes, so it is left alone." >&2
+            exit 1
+          fi
+          gh run rerun "$RUN" --failed

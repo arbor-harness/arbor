@@ -28,6 +28,8 @@ on:
 
 permissions:
   contents: write
+  # To ask for the Mac build again when GitHub drops it: see the last job.
+  actions: write
 
 # One release at a time: two at once would both try to name the next version.
 concurrency:
@@ -210,3 +212,20 @@ jobs:
           if [ "$PUBLISH" = "true" ]; then
             gh release edit "$TAG" --draft=false --latest
           fi
+
+  # GitHub drops a job when no machine comes free for it in about a quarter of an hour, which
+  # happens to the Mac build when Macs are in demand. That is a wait, not a failure, and the
+  # wait is GitHub's to set, so the build is asked for again: up to six times, about an hour
+  # and a half of waiting in all. A build that ran and failed is not tried again, and neither
+  # is a run someone stopped.
+  again:
+    name: Ask again for a build that was dropped
+    needs: [build, release]
+    if: ${{ !cancelled() && needs.build.result == 'cancelled' && github.run_attempt < 6 }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Have this run built again once it ends
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run release-again.yml --ref main -f run=${{ github.run_id }}
