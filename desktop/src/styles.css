@@ -3342,6 +3342,50 @@ select:focus {
 .tree-fit.is-designing .react-flow__edge.link-back {
   cursor: pointer;
 }
+/* On the way back while designing: how many times it may be taken, with less and more. */
+.back-rounds {
+  position: absolute;
+  /* Over its own line, which is lifted above the rest while its stage is picked. */
+  z-index: 1001;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #0f1115;
+  color: #c9b072;
+  font-size: 11.5px;
+  white-space: nowrap;
+  pointer-events: all;
+}
+.back-rounds button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid #5d4f2c;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.back-rounds button:hover:not(:disabled) {
+  border-color: var(--yellow);
+  color: var(--yellow);
+}
+.back-rounds button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.back-rounds-n {
+  min-width: 14px;
+  text-align: center;
+  font-weight: 600;
+  color: var(--yellow);
+  font-variant-numeric: tabular-nums;
+}
 
 /* The band a carried worker would land in, or a line being pulled would join to. */
 .agent.is-target,

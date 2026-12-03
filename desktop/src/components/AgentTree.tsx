@@ -11,9 +11,12 @@
 import {
   Background,
   BackgroundVariant,
+  BaseEdge,
   type Connection,
   Controls,
   type Edge,
+  EdgeLabelRenderer,
+  type EdgeProps,
   type FinalConnectionState,
   Handle,
   type Node,
@@ -23,10 +26,11 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
+  getSmoothStepPath,
   useConnection,
   useReactFlow,
 } from '@xyflow/react';
-import { LayoutGrid, Plus, UserPlus } from 'lucide-react';
+import { LayoutGrid, Minus, Plus, UserPlus } from 'lucide-react';
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { shortModel } from '../format';
 import { type Box, NODE_HEIGHT, NODE_WIDTH, laneSlot, layoutLanes, layoutTree } from '../layout';
@@ -59,6 +63,8 @@ export interface TreeLane {
   /** The band the work goes back to when this stage finds problems, and what to say of it. */
   backTo?: string;
   backNote?: string;
+  /** How many times it may send the work back. Given while designing, where it can be changed on the line. */
+  backRounds?: number;
   /** The team is in this stage now. */
   active?: boolean;
   /** Not a step of the plan: agents that are used at any time. Drawn outside the order. */
@@ -85,6 +91,8 @@ export interface TreeDesign {
   onFollow(from: string, to: string): void;
   /** `from` was told to send the work back to `to`, or with null to stop sending it back. */
   onBack(from: string, to: string | null): void;
+  /** `from` may send the work back this many times. */
+  onRounds(from: string, rounds: number): void;
   /** A stage is wanted: at the end, or after `after` where a line pulled from it was let go. */
   onAddStage(after?: string, at?: Point): void;
   /** A worker is wanted: in a stage, or in none. */
@@ -94,7 +102,7 @@ export interface TreeDesign {
 }
 
 /** What the boxes of a picture being designed need to know. */
-const Designing = createContext<{ addWorker(lane: string): void } | null>(null);
+const Designing = createContext<{ addWorker(lane: string): void; setRounds(lane: string, rounds: number): void } | null>(null);
 
 type AgentNode = Node<{ item: TreeItem; selected: boolean; joins?: boolean; target?: boolean }, 'agent'>;
 type LaneNode = Node<{ lane: TreeLane; selected: boolean; joins?: boolean; target?: boolean }, 'lane'>;
@@ -169,6 +177,42 @@ const LaneBox = memo(function LaneBox({ data }: NodeProps<LaneNode>) {
 });
 
 const nodeTypes = { agent: AgentBox, lane: LaneBox };
+
+/** The most times a stage may be let send the work back. */
+export const MOST_ROUNDS = 20;
+
+type BackLink = Edge<{ rounds: number }, 'back'>;
+
+/**
+ * The way back out of a stage while its team is being designed: the same line as in the live
+ * picture, with how many times it may be taken set on the line itself.
+ */
+const BackEdge = memo(function BackEdge({ source, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, data }: EdgeProps<BackLink>) {
+  const designing = useContext(Designing);
+  const [path, x, y] = getSmoothStepPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, offset: 30, borderRadius: 14 });
+  const rounds = data?.rounds ?? 1;
+  const set = (to: number) => designing?.setRounds(source, to);
+  return (
+    <>
+      <BaseEdge path={path} />
+      <EdgeLabelRenderer>
+        <div className="back-rounds nodrag nopan" style={{ transform: `translate(-50%, -50%) translate(${x}px, ${y}px)` }}>
+          <span>back if problems · up to</span>
+          <button type="button" aria-label="Fewer times" title="Fewer times" disabled={rounds <= 1} onClick={() => set(rounds - 1)}>
+            <Minus size={11} />
+          </button>
+          <span className="back-rounds-n">{rounds}</span>
+          <button type="button" aria-label="More times" title="More times" disabled={rounds >= MOST_ROUNDS} onClick={() => set(rounds + 1)}>
+            <Plus size={11} />
+          </button>
+          <span>{rounds === 1 ? 'time' : 'times'}</span>
+        </div>
+      </EdgeLabelRenderer>
+    </>
+  );
+});
+
+const edgeTypes = { back: BackEdge };
 
 interface Props {
   items: TreeItem[];
@@ -362,13 +406,18 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
             sourceHandle: 'back-out',
             target: lane.backTo!,
             targetHandle: 'back-in',
-            type: 'smoothstep',
-            pathOptions: { offset: 30, borderRadius: 14 },
-            label: lane.backNote,
-            labelStyle: { fill: '#c9b072', fontSize: 11.5 },
-            labelBgStyle: { fill: '#0f1115' },
-            labelBgPadding: [6, 3] as [number, number],
-            labelBgBorderRadius: 6,
+            // While designing, how many times is set on the line; otherwise it is only said.
+            ...(arranging && lane.backRounds !== undefined
+              ? { type: 'back', data: { rounds: lane.backRounds } }
+              : {
+                  type: 'smoothstep',
+                  pathOptions: { offset: 30, borderRadius: 14 },
+                  label: lane.backNote,
+                  labelStyle: { fill: '#c9b072', fontSize: 11.5 },
+                  labelBgStyle: { fill: '#0f1115' },
+                  labelBgPadding: [6, 3] as [number, number],
+                  labelBgBorderRadius: 6,
+                }),
             className: 'link link-back',
             // While designing, the way back is taken away by picking it and pressing Delete.
             focusable: arranging,
@@ -470,7 +519,10 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
     // Only a picture the person has arranged has places to keep: otherwise it is laid out.
     design.onAddStage(state.fromNode.id, Object.keys(places).length > 0 ? { x: at.x, y: at.y - 40 } : undefined);
   };
-  const designing = useMemo(() => (design ? { addWorker: (lane: string) => design.onAddWorker(lane) } : null), [design]);
+  const designing = useMemo(
+    () => (design ? { addWorker: (lane: string) => design.onAddWorker(lane), setRounds: (lane: string, rounds: number) => design.onRounds(lane, rounds) } : null),
+    [design],
+  );
   const fit = { padding: staged ? 0.22 : 0.14, maxZoom: 1 };
   const arranged = useRef(false);
   arranged.current = Object.keys(places).length > 0;
@@ -509,6 +561,7 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
       nodes={[...bands, ...agents]}
       edges={edges}
       nodeTypes={nodeTypes}
+      edgeTypes={edgeTypes}
       onNodeClick={(_, node) => onSelect(node.id)}
       // The way back belongs to the stage it leaves from.
       onEdgeClick={(_, edge) => arranging && edge.id.startsWith('back>') && onSelect(edge.source)}

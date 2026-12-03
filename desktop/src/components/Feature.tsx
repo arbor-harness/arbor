@@ -12,7 +12,7 @@ import { COLUMNS, type ApprovalView, type Card, type CardDraft, type Image, type
 import { openExternal } from '../api';
 import { ProviderProblem } from './Accounts';
 import { Changes } from './Changes';
-import { AgentTree, type TreeDesign, type TreeItem, type TreeLane } from './AgentTree';
+import { AgentTree, MOST_ROUNDS, type TreeDesign, type TreeItem, type TreeLane } from './AgentTree';
 import { SpeechArea, useAfterSpeech } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
 import { ModelSwitch, modelOf } from './ModelSwitch';
@@ -774,6 +774,7 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
             empty: 'The architect does this stage itself',
             backTo: stage.back_to !== null ? `stage:${stage.back_to}` : undefined,
             backNote: `back if problems · up to ${times(stage.max_rounds)}`,
+            backRounds: stage.max_rounds,
           })),
           ...(closers.length > 0
             ? [{ id: 'closing', title: `${team.stages.length + 1} · ${CLOSING_STAGE}`, note: 'from your library', members: closers.map((agent) => `l${agent.id}`) }]
@@ -822,6 +823,10 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
     },
     onBack: (from, to) => {
       setTeam(editStage(team, stageIn(from)!, { back_to: stageIn(to) }));
+      select({ stage: stageIn(from)! });
+    },
+    onRounds: (from, rounds) => {
+      setTeam(editStage(team, stageIn(from)!, { max_rounds: Math.min(MOST_ROUNDS, Math.max(1, rounds)) }));
       select({ stage: stageIn(from)! });
     },
     onAddStage: (after, at) => {
@@ -1035,13 +1040,13 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
                   </select>
                 </Field>
                 {staging.back_to !== null && (
-                  <Field label="At most" hint="Times it may send the work back.">
+                  <Field label="At most" hint="Times it may send the work back. Also − and + on the line in the picture.">
                     <input
                       type="number"
                       min={1}
-                      max={20}
+                      max={MOST_ROUNDS}
                       value={staging.max_rounds}
-                      onChange={(e) => setTeam(editStage(team, stageAt, { max_rounds: Math.min(20, Math.max(1, Math.round(Number(e.target.value)) || 1)) }))}
+                      onChange={(e) => setTeam(editStage(team, stageAt, { max_rounds: Math.min(MOST_ROUNDS, Math.max(1, Math.round(Number(e.target.value)) || 1)) }))}
                     />
                   </Field>
                 )}
