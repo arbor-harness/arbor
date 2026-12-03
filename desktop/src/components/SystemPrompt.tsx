@@ -2,12 +2,11 @@
 // can read and rewrite, and what one session in particular was given.
 
 import { Pencil, RotateCcw } from 'lucide-react';
-import { useState } from 'react';
 import { useStore } from '../store';
 import type { Card, RunView } from '../types';
-import { SpeechArea } from './Dictation';
+import { SpeechArea, useAfterSpeech, useKept } from './Dictation';
 import { Modal } from './Dialogs';
-import { Button, Field } from './ui';
+import { Button, Field, Spinner } from './ui';
 
 /** Reading and rewriting what every session is told from its start. */
 export function SessionPromptDialog() {
@@ -19,12 +18,19 @@ export function SessionPromptDialog() {
 function SessionPromptEditor() {
   const prompt = useStore((s) => s.sessionPrompt);
   const send = useStore((s) => s.send);
-  const [text, setText] = useState(prompt.text);
+  // Kept, so that words arriving after the dialog has gone still reach what it saves.
+  const [text, setText, kept] = useKept(prompt.text);
   const close = () => useStore.getState().setSessionPromptOpen(false);
   const unsaved = text.trim() !== prompt.text;
   const isUsual = text.trim() === prompt.usual;
-  const save = () => {
-    send({ type: 'set_session_prompt', text: isUsual ? null : text });
+  // Pressed while still talking, it goes ahead once the last words are in: also when the
+  // dialog was closed meanwhile, unless by Cancel.
+  const [save, waiting, speech] = useAfterSpeech(() => {
+    send({ type: 'set_session_prompt', text: kept.current.trim() === prompt.usual ? null : kept.current });
+    if (!speech.left()) close();
+  });
+  const cancel = () => {
+    speech.drop();
     close();
   };
   return (
@@ -38,8 +44,8 @@ function SessionPromptEditor() {
             Reset to Arbor’s own
           </Button>
           <span className="modal-foot-gap" />
-          <Button onClick={close}>Cancel</Button>
-          <Button variant="primary" disabled={!unsaved} onClick={save}>
+          <Button onClick={cancel}>Cancel</Button>
+          <Button variant="primary" disabled={!unsaved || waiting !== null} icon={waiting !== null ? <Spinner size={13} /> : undefined} aria-busy={waiting !== null} onClick={save}>
             Save
           </Button>
         </>

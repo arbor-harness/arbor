@@ -7,7 +7,7 @@ import { agentRunsOn, emptyTeam, firstProvider, inOrder, kindOf, moveTeam, permi
 import { titleFrom } from '../title';
 import type { Image, PermissionMode, ProviderInfo, TeamDesign } from '../types';
 import { ProviderProblem } from './Accounts';
-import { SpeechArea, useAfterSpeech } from './Dictation';
+import { SpeechArea, useAfterSpeech, useKept } from './Dictation';
 import { Modal } from './Dialogs';
 import { EffortPicker, ModelPicker } from './Models';
 import { Button, Field, Spinner } from './ui';
@@ -24,10 +24,11 @@ function NewFeatureForm() {
   const send = useStore((s) => s.send);
   const close = () => useStore.getState().setNewFeatureOpen(false);
 
-  const [title, setTitle] = useState('');
+  // Both kept, so that words arriving after the form has gone still reach what it creates.
+  const [title, setTitle, titleNow] = useKept('');
   // The title follows the description until it is typed into by hand.
   const [titleFollows, setTitleFollows] = useState(true);
-  const [description, setDescription] = useState('');
+  const [description, setDescription, descriptionNow] = useKept('');
   // The images that go with it, and whether one is still on its way in.
   const [images, setImages] = useState<Image[]>([]);
   const [attaching, setAttaching] = useState(false);
@@ -141,15 +142,17 @@ function NewFeatureForm() {
     setPicks({ ...picks, [provider]: mine.architect ? { architect: mine.architect } : {} });
   };
 
-  const ready = !attaching && title.trim() !== '' && cwd.trim() !== '' && (team !== 'suggested' || proposed !== null) && (team !== 'workflow' || workflows.length > 0);
-  // Pressed while still talking, it goes ahead once the last words are in.
-  const [create, waiting] = useAfterSpeech((start: boolean) => {
-    if (!ready) return;
+  const fits = !attaching && cwd.trim() !== '' && (team !== 'suggested' || proposed !== null) && (team !== 'workflow' || workflows.length > 0);
+  const ready = fits && title.trim() !== '';
+  // Pressed while still talking, it goes ahead once the last words are in: also when the form
+  // was closed meanwhile, unless by Cancel.
+  const [create, waiting, speech] = useAfterSpeech((start: boolean) => {
+    if (!fits || titleNow.current.trim() === '') return;
     send({
       type: 'create_card',
       draft: {
-        title: title.trim(),
-        description: description.trim(),
+        title: titleNow.current.trim(),
+        description: descriptionNow.current.trim(),
         images,
         cwd: cwd.trim(),
         team: designed,
@@ -160,10 +163,16 @@ function NewFeatureForm() {
     });
     rememberMode(mode);
     rememberFolder(cwd);
+    // The form is gone, and whatever is on screen now is left as it is.
+    if (speech.left()) return;
     // Created from one project's board for another folder: go where it went.
     if (project !== null && projectOf(cwd) !== project) useStore.getState().openProject(projectOf(cwd));
     close();
   });
+  const cancel = () => {
+    speech.drop();
+    close();
+  };
 
   return (
     <Modal
@@ -172,7 +181,7 @@ function NewFeatureForm() {
       onClose={close}
       footer={
         <>
-          <Button onClick={close}>Cancel</Button>
+          <Button onClick={cancel}>Cancel</Button>
           <Button
             disabled={!ready || waiting !== null}
             icon={waiting?.[0] === false ? <Spinner size={13} /> : undefined}

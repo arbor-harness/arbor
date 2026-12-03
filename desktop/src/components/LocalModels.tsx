@@ -6,7 +6,7 @@ import { Cpu, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import type { FoundModel, FoundServer, LocalDraft, LocalModel, Strength } from '../types';
-import { SpeechArea } from './Dictation';
+import { SpeechArea, useAfterSpeech, useKept } from './Dictation';
 import { Modal } from './Dialogs';
 import { Button, Field, Spinner } from './ui';
 
@@ -293,7 +293,8 @@ function ModelForm({ editing, onClose }: { editing: Editing; onClose(): void }) 
   // A name nobody typed follows the model that is chosen.
   const [named, setNamed] = useState(known !== null);
   const [strength, setStrength] = useState<Strength>(known?.strength ?? 'small');
-  const [tasks, setTasks] = useState(known?.tasks ?? '');
+  // Kept, so that words arriving after the form has gone still reach what it saves.
+  const [tasks, setTasks, tasksNow] = useKept(known?.tasks ?? '');
   const [effort, setEffort] = useState(known?.effort ?? '');
   // Kept as typed, so that the box can be emptied on the way to another number.
   const [atOnce, setAtOnce] = useState(String(known?.at_once ?? 1));
@@ -362,7 +363,9 @@ function ModelForm({ editing, onClose }: { editing: Editing; onClose(): void }) 
             : null;
   const elsewhere = offered.find((one) => one.id === model.trim())?.elsewhere ?? false;
 
-  const save = () => {
+  // Pressed while still talking, it goes ahead once the last words are in: also when the form
+  // was closed meanwhile, unless by Cancel.
+  const [save, waiting, speech] = useAfterSpeech(() => {
     if (incomplete || problem || saving !== null) return;
     const draft: LocalDraft = {
       name: name.trim(),
@@ -370,7 +373,7 @@ function ModelForm({ editing, onClose }: { editing: Editing; onClose(): void }) 
       model: model.trim(),
       enabled: known?.enabled ?? true,
       strength,
-      tasks: tasks.trim(),
+      tasks: tasksNow.current.trim(),
       effort: effort || null,
       at_once: Number(atOnce),
       // Typed: that one. Left alone: the saved one stays. Removed: none.
@@ -380,6 +383,10 @@ function ModelForm({ editing, onClose }: { editing: Editing; onClose(): void }) 
     setRefused(null);
     setSaving(request);
     send({ type: 'save_local_model', id: known?.id ?? null, draft, request });
+  });
+  const cancel = () => {
+    speech.drop();
+    onClose();
   };
 
   return (
@@ -389,8 +396,8 @@ function ModelForm({ editing, onClose }: { editing: Editing; onClose(): void }) 
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={incomplete || problem !== null || saving !== null} onClick={save}>
+          <Button onClick={cancel}>Cancel</Button>
+          <Button variant="primary" disabled={incomplete || problem !== null || saving !== null || waiting !== null} onClick={save}>
             {known ? 'Save' : 'Add and try it'}
           </Button>
         </>

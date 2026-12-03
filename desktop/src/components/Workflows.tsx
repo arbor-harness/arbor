@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import { firstProvider, kindOf, planLine, starterTeam, teamForWorkflow, teamProblem, workersLine } from '../team';
 import type { TeamDesign, Workflow, WorkflowDraft } from '../types';
-import { SpeechArea, useAfterSpeech } from './Dictation';
+import { SpeechArea, useAfterSpeech, useKept } from './Dictation';
 import { TeamDesigner, type Part } from './Feature';
 import { Button, Field, Spinner } from './ui';
 
@@ -100,7 +100,8 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
   const existing = useStore((s) => (id === null ? undefined : s.workflows.find((workflow) => workflow.id === id)));
   const back = () => open({ kind: 'workflows' });
 
-  const [draft, setDraft] = useState<WorkflowDraft>(() => {
+  // Kept, so that words arriving after the page was left still reach what it saves.
+  const [draft, setDraft, kept] = useKept<WorkflowDraft>(() => {
     if (existing) return { name: existing.name, description: existing.description, team: existing.team };
     if (from) return { name: '', description: '', team: teamForWorkflow(from) };
     const { providers } = useStore.getState();
@@ -123,18 +124,21 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
   }, [saving, verdict]);
 
   const { team } = draft;
-  const laysOut = team.workers.length + team.stages.length + (team.library ?? []).length > 0;
-  const problem =
+  /** What stands in the way of saving `draft`, if anything does. */
+  const problemWith = (draft: WorkflowDraft) =>
     draft.name.trim() === ''
       ? 'Give it a name.'
       : draft.description.trim() === ''
         ? 'Say what kind of work it is for.'
-        : !laysOut
+        : draft.team.workers.length + draft.team.stages.length + (draft.team.library ?? []).length === 0
           ? 'It lays nothing out yet: give it workers, or stages for the architect to go through.'
-          : teamProblem(team, library);
-  // Pressed while still talking, it goes ahead once the last words are in.
-  const [save, waiting] = useAfterSpeech(() => {
-    if (problem) return;
+          : teamProblem(draft.team, library);
+  const problem = problemWith(draft);
+  // Pressed while still talking, it goes ahead once the last words are in: also when the page
+  // was left meanwhile, unless by Cancel.
+  const [save, waiting, speech] = useAfterSpeech(() => {
+    const draft = kept.current;
+    if (problemWith(draft)) return;
     const request = 1 + Math.floor(Math.random() * 2 ** 31);
     setRefused(null);
     setSaving(request);
@@ -169,7 +173,14 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
           </div>
         </div>
         <div className="feature-actions">
-          <Button onClick={back}>Cancel</Button>
+          <Button
+            onClick={() => {
+              speech.drop();
+              back();
+            }}
+          >
+            Cancel
+          </Button>
           <Button variant="primary" disabled={problem !== null || busy} title={problem ?? undefined} icon={busy ? <Spinner size={13} /> : undefined} aria-busy={busy} onClick={save}>
             {existing ? 'Save' : 'Save workflow'}
           </Button>

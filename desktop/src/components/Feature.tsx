@@ -523,10 +523,12 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
   // Codex and Gemini take a message into the turn under way; Claude Code holds it until the turn ends.
   const joinsTurn = useStore((s) => ['codex', 'gemini'].includes(kindOf(s.providers, s.cards.find((c) => c.id === card)?.team.provider ?? '')));
   const [{ text, images }, setTyped] = useState(() => unsent.get(card) ?? { text: '', images: [] });
-  const write = (next: { text: string; images: Image[] }) => {
+  // Into whichever box this feature has on screen, which is not this one once it has left and
+  // the feature has been opened again.
+  const write = (next: Unsent) => {
     if (next.text || next.images.length > 0) unsent.set(card, next);
     else unsent.delete(card);
-    setTyped(next);
+    (boxes.get(card) ?? setTyped)(next);
   };
   // Both read what is there now, not what was when they were made: an image can arrive after
   // more was typed.
@@ -557,34 +559,24 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
     element.style.overflowY = wanted > 160 ? 'auto' : 'hidden';
   }, [text]);
 
-  // Sent while still talking, it goes once the last words are in.
+  // Sent while still talking, it goes once the last words are in: even if another feature was
+  // opened meanwhile, so it sends what the feature holds unsent, not what this box last showed.
   const [submit, sending] = useAfterSpeech(() => {
-    if (empty || attaching) return;
-    send({ type: 'send_message', id: card, text, images });
+    const held = unsent.get(card);
+    // Agents that stopped meanwhile cannot be told it: it stays unsent.
+    if (!useStore.getState().runs[card]?.live) return;
+    if (!held || (!held.text.trim() && held.images.length === 0) || attaching) return;
+    send({ type: 'send_message', id: card, text: held.text, images: held.images });
     write({ text: '', images: [] });
   });
-  const sendingNow = useRef(false);
-  sendingNow.current = sending !== null;
   /**
    * The words arrived after this box left the screen, because another feature or tab was
-   * opened while they were being written out. Sent, if Send was pressed; otherwise kept as the
-   * unsent message. Either way they are not lost, and the box may be back on screen by now.
+   * opened while they were being written out. They are kept as the feature's unsent message,
+   * after anything typed there since; and sent from there, if Send was pressed.
    */
   const saidAway = ({ before, spoken, value }: { before: string; spoken: string; value: string }) => {
     const held = unsent.get(card) ?? { text: '', images: [] };
-    const put = (next: Unsent) => {
-      if (next.text || next.images.length > 0) unsent.set(card, next);
-      else unsent.delete(card);
-      boxes.get(card)?.(next);
-    };
-    const live = useStore.getState().runs[card]?.live;
-    if (sendingNow.current && live) {
-      // The images that were in the box when it was left go with the words.
-      const sent = now.current.images;
-      if (value.trim() || sent.length > 0) send({ type: 'send_message', id: card, text: value, images: sent });
-      // Anything typed or added since, back in this feature, is another message.
-      put({ text: held.text === before ? '' : held.text, images: held.images.filter((image) => !sent.includes(image)) });
-    } else put({ ...held, text: held.text === before ? value : insertSpoken(held.text, spoken, held.text.length, held.text.length).value });
+    write({ ...held, text: held.text === before ? value : insertSpoken(held.text, spoken, held.text.length, held.text.length).value });
   };
 
   if (!run.live) {

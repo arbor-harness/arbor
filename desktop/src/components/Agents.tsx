@@ -8,7 +8,7 @@ import { useStore } from '../store';
 import { agentRunsOn, inOrder, usedAgents } from '../team';
 import type { AgentDraft, LibraryAgent } from '../types';
 import { Modal } from './Dialogs';
-import { SpeechArea, useAfterSpeech } from './Dictation';
+import { SpeechArea, useAfterSpeech, useKept } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
 import { Button, Chip, Field, Spinner } from './ui';
 
@@ -113,7 +113,8 @@ const BLANK: AgentDraft = { name: '', description: '', instructions: '', provide
 function AgentForm({ agent, onClose }: { agent: LibraryAgent | null; onClose(): void }) {
   const providers = useStore((s) => s.providers);
   const send = useStore((s) => s.send);
-  const [draft, setDraft] = useState<AgentDraft>(() => {
+  // Kept, so that words arriving after the form has gone still reach what it saves.
+  const [draft, setDraft, kept] = useKept<AgentDraft>(() => {
     if (!agent) return BLANK;
     const { id: _id, ...rest } = agent;
     return rest;
@@ -139,15 +140,21 @@ function AgentForm({ agent, onClose }: { agent: LibraryAgent | null; onClose(): 
   const usual = usualModel(models);
   const nameFits = /^[A-Za-z0-9_-]*$/.test(draft.name.trim());
   const ready = draft.name.trim() !== '' && nameFits && draft.description.trim() !== '';
-  // Pressed while still talking, it goes ahead once the last words are in.
-  const [save, waiting] = useAfterSpeech(() => {
-    if (!ready) return;
+  // Pressed while still talking, it goes ahead once the last words are in: also when the form
+  // was closed meanwhile, unless by Cancel.
+  const [save, waiting, speech] = useAfterSpeech(() => {
+    const draft = kept.current;
+    if (draft.name.trim() === '' || !nameFits || draft.description.trim() === '') return;
     const request = 1 + Math.floor(Math.random() * 2 ** 31);
     setRefused(null);
     setSaving(request);
     send({ type: 'save_agent', id: agent?.id ?? null, draft: { ...draft, name: draft.name.trim() }, request });
   });
   const busy = saving !== null || waiting !== null;
+  const cancel = () => {
+    speech.drop();
+    onClose();
+  };
 
   return (
     <Modal
@@ -156,7 +163,7 @@ function AgentForm({ agent, onClose }: { agent: LibraryAgent | null; onClose(): 
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={cancel}>Cancel</Button>
           <Button variant="primary" disabled={!ready || busy} icon={busy ? <Spinner size={13} /> : undefined} aria-busy={busy} onClick={save}>
             {agent ? 'Save' : 'Add to library'}
           </Button>

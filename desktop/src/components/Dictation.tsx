@@ -19,8 +19,9 @@ interface SpeechAreaProps extends Omit<TextareaHTMLAttributes<HTMLTextAreaElemen
   /**
    * Called instead of `onValue` when the words arrive after the field has left the screen, as
    * when another feature was opened while they were being written out: with the text the field
-   * had before it was talked into, the words, and that text with the words in. Without it, a
-   * field that leaves the screen throws its recording away.
+   * had before it was talked into, the words, and that text with the words in. Without it,
+   * `onValue` is called with that text, which keeps the words wherever `onValue` still writes
+   * to something once its field is gone. See `useKept`.
    */
   onSaidAway?(said: { before: string; spoken: string; value: string }): void;
   ref?: Ref<HTMLTextAreaElement>;
@@ -105,10 +106,14 @@ export function SpeechArea({ value, onValue, onSaidAway, ref, children, classNam
         () => {
           // Leaving the screen with the words still to come: they go where they would have.
           const left = talk.current;
-          const said = latest.current.onSaidAway;
-          if (!left || !said) return null;
+          if (!left) return null;
           const { before, start, end } = left;
-          return (spoken) => said({ before, spoken, value: insertSpoken(before, spoken, start, end).value });
+          return (spoken) => {
+            const { onSaidAway, onValue } = latest.current;
+            const value = insertSpoken(before, spoken, start, end).value;
+            if (onSaidAway) onSaidAway({ before, spoken, value });
+            else onValue(value);
+          };
         },
       ),
     [id, say],
@@ -204,17 +209,53 @@ export function SpeechArea({ value, onValue, onSaidAway, ref, children, classNam
 }
 
 /**
+ * State that outlives its form. Like `useState`, with the value as it stands now in `now`:
+ * set after the form has left the screen, as by words that arrive late, `now` still takes it,
+ * where state would not. What is done after speech reads `now`, so that it has those words.
+ */
+export function useKept<T>(initial: T | (() => T)): [value: T, set: (next: T | ((was: T) => T)) => void, now: { readonly current: T }] {
+  const [value, setValue] = useState(initial);
+  const now = useRef(value);
+  const set = useCallback((next: T | ((was: T) => T)) => {
+    now.current = typeof next === 'function' ? (next as (was: T) => T)(now.current) : next;
+    setValue(now.current);
+  }, []);
+  return [value, set, now];
+}
+
+/** What a form can ask and say about the action it made wait for speech. */
+interface Speech {
+  /** Whether the form has left the screen, so that the action is going ahead without it. */
+  left(): boolean;
+  /** Give up what is waiting, as when the form is cancelled: it will not go ahead. */
+  drop(): void;
+}
+
+/**
  * `action`, made to wait for words still being said. Used mid-sentence, it finishes the
  * recording and goes ahead once what was said is in its field, so that sending or creating
  * takes the words along without the microphone being pressed first. If the words are lost
  * instead, it does not go ahead: what was said is not sent without its last words. It also
  * says what is waiting, the arguments of the press, so that the button can show it.
+ *
+ * It goes ahead even if its form has left the screen by then, as when another page was opened
+ * meanwhile: what was asked for is not lost by looking elsewhere. Nothing is drawn again for a
+ * form that is gone, so the action then sees the text only through what outlives the form
+ * (`useKept`), not through state.
  */
-export function useAfterSpeech<A extends unknown[]>(action: (...args: A) => void): [run: (...args: A) => void, waiting: A | null] {
+export function useAfterSpeech<A extends unknown[]>(action: (...args: A) => void): [run: (...args: A) => void, waiting: A | null, speech: Speech] {
   // The action as of the latest render, which sees the text with the words in.
   const latest = useRef(action);
   latest.current = action;
-  const pressed = useRef(false);
+  // The press being waited on, if any.
+  const pressed = useRef<object | null>(null);
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
   const [waiting, setWaiting] = useState<A | null>(null);
   const [due, setDue] = useState<{ args: A } | null>(null);
   useEffect(() => {
@@ -223,7 +264,7 @@ export function useAfterSpeech<A extends unknown[]>(action: (...args: A) => void
     try {
       latest.current(...due.args);
     } finally {
-      pressed.current = false;
+      pressed.current = null;
       setWaiting(null);
     }
   }, [due]);
@@ -232,19 +273,28 @@ export function useAfterSpeech<A extends unknown[]>(action: (...args: A) => void
     // ahead once. The press counts as waiting until the action has run, not only until the
     // words are in, so a second press in between does not run it twice.
     if (pressed.current) return;
+    const press = {};
     const waits = whenSaid((said) => {
-      if (said) setDue({ args });
-      else {
-        pressed.current = false;
-        setWaiting(null);
-      }
+      // Dropped since.
+      if (pressed.current !== press) return;
+      if (said && !gone.current) return setDue({ args });
+      pressed.current = null;
+      setWaiting(null);
+      if (said) latest.current(...args);
     });
     if (waits) {
-      pressed.current = true;
+      pressed.current = press;
       setWaiting(args);
     } else latest.current(...args);
   }, []);
-  return [run, waiting];
+  const speech = useRef<Speech>({
+    left: () => gone.current,
+    drop() {
+      pressed.current = null;
+      setWaiting(null);
+    },
+  }).current;
+  return [run, waiting, speech];
 }
 
 /** The microphone for one field: press to talk, press again when done. */

@@ -7,7 +7,7 @@ import { useStore } from '../store';
 import { agentRunsOn, firstProvider, kindOf, permissionChoices, rememberedFolder, rememberedMode } from '../team';
 import type { LibraryAgent, PermissionMode, ProviderInfo, Schedule, ScheduleRun } from '../types';
 import { Modal } from './Dialogs';
-import { SpeechArea, useAfterSpeech } from './Dictation';
+import { SpeechArea, useAfterSpeech, useKept } from './Dictation';
 import { Prose } from './Prose';
 import { Button, Field, Spinner } from './ui';
 
@@ -224,23 +224,30 @@ function NewSchedule({ onClose }: { onClose(): void }) {
   const [agent, setAgent] = useState<number>(agents[0]?.id ?? 0);
   const [cwd, setCwd] = useState(() => rememberedFolder() || defaultCwd);
   const [mode, setMode] = useState<PermissionMode>(rememberedMode);
-  const [question, setQuestion] = useState('');
+  // Kept, so that words arriving after the form has gone still reach what it creates.
+  const [question, setQuestion, asked] = useKept('');
   const [cron, setCron] = useState(PRESETS[2].cron);
   const fields = cron.trim().split(/\s+/).filter(Boolean).length;
   const chosen = cards.find((c) => c.id === card);
   const picked = agents.find((a) => a.id === agent);
   const target = runs ? picked !== undefined && cwd.trim() !== '' : chosen !== undefined;
-  const ready = question.trim() !== '' && fields === 5 && target;
-  // Pressed while still talking, it goes ahead once the last words are in.
-  const [create, waiting] = useAfterSpeech(() => {
-    if (!ready) return;
-    const what = { question: question.trim(), cron: cron.trim() };
+  const fits = fields === 5 && target;
+  const ready = question.trim() !== '' && fits;
+  // Pressed while still talking, it goes ahead once the last words are in: also when the form
+  // was closed meanwhile, unless by Cancel.
+  const [create, waiting, speech] = useAfterSpeech(() => {
+    if (!fits || asked.current.trim() === '') return;
+    const what = { question: asked.current.trim(), cron: cron.trim() };
     send({
       type: 'create_schedule',
       draft: runs ? { ...what, card: null, job: { agent, cwd: cwd.trim(), permission_mode: mode } } : { ...what, card, job: null },
     });
-    onClose();
+    if (!speech.left()) onClose();
   });
+  const cancel = () => {
+    speech.drop();
+    onClose();
+  };
 
   return (
     <Modal
@@ -249,7 +256,7 @@ function NewSchedule({ onClose }: { onClose(): void }) {
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={cancel}>Cancel</Button>
           <Button
             variant="primary"
             disabled={!ready || waiting !== null}
