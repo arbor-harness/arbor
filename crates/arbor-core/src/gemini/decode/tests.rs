@@ -516,39 +516,177 @@ fn a_permission_request_is_answered_with_the_option_that_means_once() {
     }
 }
 
+/// The application's own tools, and two servers of the person's: one at a web address whose
+/// tools are asked about, and one run as a command that the person said need not be.
+fn servers() -> Vec<ToolServer> {
+    vec![
+        ToolServer::own("arbor", "http://127.0.0.1:4000/mcp", "s3cret", 150),
+        ToolServer {
+            name: "linear".into(),
+            transport: Transport::Http {
+                url: "https://mcp.example.com/s/k3y-in-the-address/mcp".into(),
+                headers: vec![("X-Api-Key".into(), "lin_k3y".into())],
+            },
+            trusted: false,
+            call_timeout_secs: 150,
+        },
+        ToolServer {
+            name: "my-notes".into(),
+            transport: Transport::Command {
+                program: "/usr/bin/notes".into(),
+                args: vec!["--stdio".into()],
+                env: vec![("NOTES_KEY".into(), "n0tes-k3y".into())],
+            },
+            trusted: true,
+            call_timeout_secs: 150,
+        },
+    ]
+}
+
 #[test]
-fn the_applications_own_tools_are_allowed_without_asking_and_nothing_else_is() {
+fn the_servers_a_person_set_up_are_said_when_the_session_opens() {
     let spec = AgentSpec {
-        tool_servers: vec![ToolServer::own("arbor", "http://127.0.0.1:4000/mcp", "s3cret", 150)],
+        tool_servers: servers(),
         ..spec()
     };
-    let ask = |input: Value| {
+    let (decoder, out) = open(&spec);
+    assert_eq!(
+        out.replies[1]["params"]["mcpServers"],
+        json!([
+            {
+                "type": "http", "name": "arbor", "url": "http://127.0.0.1:4000/mcp",
+                "headers": [{ "name": "Authorization", "value": "Bearer s3cret" }],
+            },
+            {
+                "type": "http", "name": "linear",
+                "url": "https://mcp.example.com/s/k3y-in-the-address/mcp",
+                "headers": [{ "name": "X-Api-Key", "value": "lin_k3y" }],
+            },
+            {
+                "name": "my-notes", "command": "/usr/bin/notes", "args": ["--stdio"],
+                "env": [{ "name": "NOTES_KEY", "value": "n0tes-k3y" }],
+            },
+        ])
+    );
+    // What each is sent is never printed, and an address is cut back to its site in what is
+    // shown of the agent's work.
+    let printed = format!("{:?}", Opening::new(&spec, None, true));
+    assert!(printed.contains("linear") && printed.contains("my-notes"), "{printed}");
+    for secret in ["s3cret", "lin_k3y", "n0tes-k3y", "k3y-in-the-address"] {
+        assert!(!printed.contains(secret), "{printed}");
+    }
+    assert_eq!(
+        decoder
+            .addresses()
+            .hide("401 for https://mcp.example.com/s/k3y-in-the-address/mcp"),
+        "401 for https://mcp.example.com/…"
+    );
+}
+
+#[test]
+fn a_cli_that_takes_no_tool_servers_says_which_the_agent_goes_without() {
+    let spec = AgentSpec {
+        tool_servers: servers(),
+        ..spec()
+    };
+    let mut decoder = decoder(&spec);
+    let mut out = Output::default();
+    decoder.start(&mut out);
+    let mut plain = hello();
+    plain["result"]["agentCapabilities"]["mcpCapabilities"] = Value::Null;
+    plain["result"]["agentCapabilities"]["mcp_capabilities"] = Value::Null;
+    feed(&mut decoder, &mut out, plain);
+    assert_eq!(out.replies[1]["params"]["mcpServers"], json!([]));
+    assert!(
+        out.events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Notice { level: NoticeLevel::Warn, text }
+                if text.contains("goes without these tools: arbor, linear, my-notes.")
+        )),
+        "{:?}",
+        out.events
+    );
+}
+
+#[test]
+fn tools_of_a_trusted_server_are_allowed_without_asking_and_nothing_else_is() {
+    let spec = AgentSpec {
+        tool_servers: servers(),
+        ..spec()
+    };
+    // As Antigravity asks: the tool by the name it gives it, which begins with the server's.
+    let ask = |name: &str, input: Value| {
         json!({ "jsonrpc": "2.0", "id": "p1", "method": "session/request_permission", "params": {
             "sessionId": SESSION,
-            "toolCall": { "toolCallId": "t1", "title": "arbor/list_sessions", "kind": "other", "rawInput": input },
+            "toolCall": {
+                "toolCallId": "t1", "name": name, "title": format!("Run {name}"),
+                "kind": "other", "rawInput": input,
+            },
             "options": [{ "optionId": "yes", "kind": "allow_once" }, { "optionId": "no", "kind": "reject_once" }],
         } })
     };
-    let (mut decoder, _) = open(&spec);
-    let out = after(
-        &mut decoder,
-        ask(json!({ "mcpServerName": "arbor", "mcpToolName": "list_sessions" })),
-    );
-    assert!(out.events.is_empty());
-    assert_eq!(out.replies[0]["result"]["outcome"]["optionId"], "yes");
-
-    // A command that only mentions the name is asked about like any other.
-    let (mut decoder, _) = open(&spec);
-    let out = after(
-        &mut decoder,
-        ask(json!({ "command": "rm -rf /home/me/arbor" })),
-    );
-    assert!(out.replies.is_empty());
-    assert!(
-        out.events
+    let allowed = |spec: &AgentSpec, name: &str, input: Value| {
+        let (mut decoder, _) = open(spec);
+        let out = after(&mut decoder, ask(name, input));
+        let asked = out
+            .events
             .iter()
-            .any(|event| matches!(event, AgentEvent::PermissionRequest(_)))
-    );
+            .any(|event| matches!(event, AgentEvent::PermissionRequest(_)));
+        match out.replies.first() {
+            Some(reply) => {
+                assert_eq!(reply["result"]["outcome"]["optionId"], "yes");
+                assert!(!asked && out.events.is_empty());
+                true
+            }
+            None => {
+                assert!(asked);
+                false
+            }
+        }
+    };
+    let none = || json!({ "toolSummary": "Look" });
+
+    // The application's own, and a server the person said need not be asked about, however
+    // the CLI writes a name that has more than letters in it.
+    assert!(allowed(&spec, "mcp_arbor_list_sessions", none()));
+    assert!(allowed(&spec, "mcp_my-notes_read_note", none()));
+    assert!(allowed(&spec, "mcp_my_notes_read_note", none()));
+    // Or one that names the server in a field of its own.
+    assert!(allowed(&spec, "", json!({ "mcpServerName": "arbor", "mcpToolName": "list_sessions" })));
+
+    // A server the person did not say that of is asked about, reading or not.
+    assert!(!allowed(&spec, "mcp_linear_list_issues", none()));
+    assert!(!allowed(&spec, "", json!({ "mcpServerName": "linear" })));
+    // So is a tool of the CLI's own, a server nobody gave it, and a name with no tool to it.
+    assert!(!allowed(&spec, "run_command", json!({ "command": "rm -rf /home/me/arbor" })));
+    assert!(!allowed(&spec, "mcp_arborist_prune", none()));
+    assert!(!allowed(&spec, "mcp_arbor_", none()));
+    assert!(!allowed(&spec, "arbor_list_sessions", none()));
+    // A command that only mentions the name is asked about like any other.
+    assert!(!allowed(&spec, "", json!({ "command": "rm -rf /home/me/arbor" })));
+
+    // A name that could be a tool of either of two servers is only let through when both are
+    // trusted: here `mcp_my_notes_drop` is as well `notes_drop` of the server called "my".
+    let mut two = spec.clone();
+    two.tool_servers.push(ToolServer {
+        name: "my".into(),
+        trusted: false,
+        ..servers()[2].clone()
+    });
+    assert!(!allowed(&two, "mcp_my_notes_drop", none()));
+    two.tool_servers[3].trusted = true;
+    assert!(allowed(&two, "mcp_my_notes_drop", none()));
+
+    // A CLI that was given none of them has no tool of theirs, whatever it is called.
+    let mut decoder = decoder(&spec);
+    let mut out = Output::default();
+    decoder.start(&mut out);
+    let mut plain = hello();
+    plain["result"]["agentCapabilities"]["mcpCapabilities"] = Value::Null;
+    plain["result"]["agentCapabilities"]["mcp_capabilities"] = Value::Null;
+    feed(&mut decoder, &mut out, plain);
+    let out = after(&mut decoder, ask("mcp_arbor_list_sessions", none()));
+    assert!(out.replies.is_empty());
 }
 
 #[test]

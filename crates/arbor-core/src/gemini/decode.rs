@@ -17,7 +17,9 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use crate::agent::{AgentCommand, AgentSpec, PermissionMode, Prompt, Transport};
+use crate::agent::{
+    Addresses, AgentCommand, AgentSpec, PermissionMode, Prompt, ToolServer, Transport,
+};
 use crate::event::{
     AgentEvent, Auth, NoticeLevel, PermissionRequest, SessionInfo, SubagentOutcome, TextKind,
     TurnOutcome, TurnSummary,
@@ -45,12 +47,74 @@ pub(crate) struct Output {
 }
 
 /// A tool server as the CLI is told of it.
-#[derive(Debug, Clone)]
-pub(crate) struct OwnServer {
+#[derive(Clone)]
+pub(crate) struct GivenServer {
     pub name: String,
-    pub url: String,
-    /// Sent with every call, as (name, value).
-    pub headers: Vec<(String, String)>,
+    /// Whether its tools need no one's approval: the application's own, and any the person
+    /// said need not be asked about.
+    pub trusted: bool,
+    /// What the CLI is sent of it when a session is opened: where it is and what it has to
+    /// present there, keys and all.
+    told: Value,
+}
+
+impl GivenServer {
+    fn of(server: &ToolServer) -> Self {
+        let pairs = |pairs: &[(String, String)]| -> Vec<Value> {
+            pairs
+                .iter()
+                .map(|(name, value)| json!({ "name": name, "value": value }))
+                .collect()
+        };
+        let told = match &server.transport {
+            Transport::Http { url, headers } => json!({
+                "type": "http",
+                "name": server.name,
+                "url": url,
+                "headers": pairs(headers),
+            }),
+            // One the CLI starts itself is the kind the protocol has no word for.
+            Transport::Command { program, args, env } => json!({
+                "name": server.name,
+                "command": program,
+                "args": args,
+                "env": pairs(env),
+            }),
+        };
+        Self {
+            name: server.name.clone(),
+            trusted: server.trusted,
+            told,
+        }
+    }
+
+    /// Whether a tool the CLI calls `tool` is one of this server's. Antigravity names a
+    /// server's tool `mcp_`, the server, `_`, the tool.
+    fn has(&self, tool: &str) -> bool {
+        let Some(rest) = tool.strip_prefix("mcp_") else {
+            return false;
+        };
+        // In case it writes a name with only what a tool's name may have in it.
+        let plain: String = self
+            .name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        [self.name.as_str(), plain.as_str()].iter().any(|name| {
+            rest.strip_prefix(name)
+                .is_some_and(|tool| tool.len() > 1 && tool.starts_with('_'))
+        })
+    }
+}
+
+/// Never what the server is sent.
+impl std::fmt::Debug for GivenServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GivenServer")
+            .field("name", &self.name)
+            .field("trusted", &self.trusted)
+            .finish()
+    }
 }
 
 /// What a session is opened with. Everything the decoder needs from an [`AgentSpec`].
@@ -64,8 +128,11 @@ pub(crate) struct Opening {
     pub instructions: Option<String>,
     pub resume: Option<String>,
     pub fork: bool,
-    /// Tool servers the application itself provides. Their tools need no one's approval.
-    pub servers: Vec<OwnServer>,
+    /// The tool servers the agent is given: the application's own, and the ones the person
+    /// set up.
+    pub servers: Vec<GivenServer>,
+    /// Where those servers are, to be kept out of what is shown of the agent's work.
+    pub addresses: Addresses,
     /// Whether the CLI was kept from everything but its Google sign-in.
     pub subscription_only: bool,
     /// The team's workers, by name, for telling which of them a sub-agent is.
@@ -89,21 +156,8 @@ impl Opening {
             roles: spec.team.iter().map(|role| role.name.clone()).collect(),
             resume: spec.resume.clone(),
             fork: spec.fork,
-            // The application's own only. The servers a person sets up are not handed to this
-            // CLI yet, and the application does not offer it any.
-            servers: spec
-                .tool_servers
-                .iter()
-                .filter(|server| server.trusted)
-                .filter_map(|server| match &server.transport {
-                    Transport::Http { url, headers } => Some(OwnServer {
-                        name: server.name.clone(),
-                        url: url.clone(),
-                        headers: headers.clone(),
-                    }),
-                    Transport::Command { .. } => None,
-                })
-                .collect(),
+            servers: spec.tool_servers.iter().map(GivenServer::of).collect(),
+            addresses: Addresses::of(&spec.tool_servers),
             subscription_only,
         }
     }
@@ -169,6 +223,11 @@ pub(crate) struct Decoder {
 }
 
 impl Decoder {
+    /// Where the servers this agent was given are.
+    pub fn addresses(&self) -> &Addresses {
+        &self.opening.addresses
+    }
+
     pub fn new(opening: Opening) -> Self {
         Self {
             opening,
@@ -509,27 +568,27 @@ impl Decoder {
             self.opening
                 .servers
                 .iter()
-                .map(|server| {
-                    let headers: Vec<Value> = server
-                        .headers
-                        .iter()
-                        .map(|(name, value)| json!({ "name": name, "value": value }))
-                        .collect();
-                    json!({
-                        "type": "http",
-                        "name": server.name,
-                        "url": server.url,
-                        "headers": headers,
-                    })
-                })
+                .map(|server| server.told.clone())
                 .collect()
         } else {
             if !self.opening.servers.is_empty() {
+                let names: Vec<&str> = self
+                    .opening
+                    .servers
+                    .iter()
+                    .map(|server| server.name.as_str())
+                    .collect();
                 out.events.push(notice(
                     NoticeLevel::Warn,
-                    "This Antigravity CLI does not take tool servers from the application \
-                     running it, so this agent goes without Arbor's own tools.",
+                    &format!(
+                        "This Antigravity CLI does not take tool servers from the application \
+                         running it, so this agent goes without these tools: {}. Updating \
+                         Antigravity should put that right.",
+                        names.join(", ")
+                    ),
                 ));
+                // None of them is this agent's, then, whatever a tool is called.
+                self.opening.servers.clear();
             }
             Vec::new()
         };
@@ -925,7 +984,7 @@ impl Decoder {
         let deny = option(["reject_once", "reject_always"]);
         let call = &p["toolCall"];
 
-        if self.is_own_tool(call)
+        if self.is_trusted_tool(call)
             && let Some(allow) = &allow
         {
             out.replies.push(json!({
@@ -970,10 +1029,20 @@ impl Decoder {
             }));
     }
 
-    /// Whether `call` says, in so many words, that it is to one of the application's own tool
-    /// servers. Only a field that names the server counts: a path or a command that merely
-    /// mentions the name must not get a call through unasked.
-    fn is_own_tool(&self, call: &Value) -> bool {
+    /// Whether `call` is to a tool nobody need be asked about: one of a server that is the
+    /// application's own, or that the person said need not be asked about. Only what the CLI
+    /// itself says the tool is counts: a path or a command that merely mentions a server's
+    /// name must not get a call through unasked.
+    fn is_trusted_tool(&self, call: &Value) -> bool {
+        let servers = &self.opening.servers;
+        // The name it calls the tool by, which begins with the server's. Where that could be
+        // read as a tool of either of two servers, both have to be trusted.
+        let tool = str_of(&call["name"]);
+        let mut of = servers.iter().filter(|server| server.has(tool)).peekable();
+        if of.peek().is_some() {
+            return of.all(|server| server.trusted);
+        }
+        // Or a field that names the server, as other versions of the CLI may say it.
         const NAMED_BY: [&str; 4] = [
             "mcpServerName",
             "mcp_server_name",
@@ -988,9 +1057,9 @@ impl Decoder {
         .iter()
         .any(|at| {
             NAMED_BY.iter().any(|field| {
-                at[*field]
-                    .as_str()
-                    .is_some_and(|name| self.opening.servers.iter().any(|own| own.name == name))
+                at[*field].as_str().is_some_and(|name| {
+                    servers.iter().any(|server| server.trusted && server.name == name)
+                })
             })
         })
     }

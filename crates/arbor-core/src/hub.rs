@@ -5221,7 +5221,7 @@ mod tests {
             }
         }
 
-        // As the real ones differ: one CLI is not given the servers a person sets up.
+        // A CLI need not take the servers a person sets up: the one called gemini here does not.
         fn takes_servers(&self) -> bool {
             self.kind() != "gemini"
         }

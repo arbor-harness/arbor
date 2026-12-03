@@ -427,8 +427,7 @@ any other work.
 Agents can be given tools beyond their CLI's own, from servers that speak MCP, the Model
 Context Protocol. Each CLI has its own place and its own format for setting these up. In Arbor
 a server is set up once, under *MCP servers* at the foot of the sidebar, and the agents of
-every feature are given it, whichever of Claude Code and Codex runs them. Gemini agents are
-not given them yet, and their terminal says so.
+every feature are given it, whichever of Claude Code, Codex and Gemini runs them.
 
 - **Two kinds.** A server is either at a web address, such as Linear's
   `https://mcp.linear.app/mcp`, with the API key it wants or a sign-in in your browser, and
@@ -441,7 +440,7 @@ not given them yet, and their terminal says so.
   `https://mcp.notion.com/mcp`: you sign in on the service's own page and allow Arbor in.
   Choose *Sign in in your browser* for such a server. When you save it your browser opens the
   page and Arbor waits for you there; *Sign in* on the server does the same later, and *Sign
-  out* forgets the sign-in. You sign in once, for the agents of both CLIs.
+  out* forgets the sign-in. You sign in once, for the agents of every CLI.
   - Most services let an app introduce itself, and need nothing more than that.
   - A few want each app registered with them by hand, as Slack's `https://mcp.slack.com/mcp`
     does. Create an app in the service's settings, give it the redirect address
@@ -457,10 +456,13 @@ not given them yet, and their terminal says so.
 - **Tried by each CLI.** When a server is saved, and whenever you ask, Claude Code and Codex
   are each started with it and say whether they reached it and which tools it offers. No agent
   is started and no model is asked anything, so it costs none of your subscription. You know a
-  server works in both before a feature depends on it.
+  server works in both before a feature depends on it. Antigravity has no way to say how it
+  got on with a server short of starting an agent, so Gemini is not among those that try.
 - **Asking first.** Unless *Let agents use its tools without asking* is ticked, an agent asks
   before using a tool that changes something, and a tool the server marks as only reading goes
-  ahead. It works the same on both CLIs. A feature set to *Never ask* is not asked either way.
+  ahead. It works the same on Claude Code and Codex. Antigravity does not say which tools only
+  read, so a Gemini agent asks before every tool of such a server. A feature set to *Never
+  ask* is not asked either way.
 - **When it takes effect.** Agents are given a server, or a change to one, the next time they
   are started or continued. One switched off is kept, and no agent is given it. One a CLI
   cannot reach, or one whose key is no longer on this computer, is said in the agent's
@@ -468,8 +470,8 @@ not given them yet, and their terminal says so.
 - **What Arbor keeps.** Every agent has to present a server's key, so Arbor keeps what you
   enter: in a file beside the board that only you can read. The interface is never sent a
   value back, which is why changing a server shows *Saved* where a key is. A CLI is handed the
-  values only when it starts an agent: Codex over its input, and Claude Code in a file only
-  you can read, which is removed when the agent stops. They are never on a command line, where
+  values only when it starts an agent: Codex and Antigravity over their input, and Claude Code
+  in a file only you can read, which is removed when the agent stops. They are never on a command line, where
   other users of the computer could read them, nor in the environment of the commands agents
   run and the servers they start. There is one exception: an address, a command or a
   variable's value with `${` in it reaches Claude Code through its environment, because
@@ -760,11 +762,15 @@ They are different programs, and some of that shows:
 - **Usage.** Antigravity does not report how much of a plan's allowance is left to a program
   driving it, so the sidebar shows none for Gemini.
 - **Arbor's tools on Gemini.** Antigravity asks before calling a tool server's tools. Arbor
-  answers for its own when the request names the server; otherwise you are asked.
+  answers for its own, which it knows by the name Antigravity gives the tool; otherwise you
+  are asked.
 - **Tool servers you set up.** Codex is told of them over its input when a conversation is
   opened, and asks by itself before a tool the server does not mark as only reading. Claude
   Code reads them from a file, and asks about every tool of a server; Arbor answers for the
   ones marked as only reading, so that you are asked about the same tools on both.
+  Antigravity is told of them over its input when a session is opened, and asks about every
+  tool of a server without saying which only read; Arbor answers for the servers you said need
+  no asking, and you are asked about the rest.
 
 Workers are sub-agents of the architect's own CLI, unless one is set to
 [run on another provider](#workers-on-another-provider). A [local model](#local-models) is
@@ -817,6 +823,11 @@ stopping) is written from the protocol's specification and from what the CLI its
 supports, and tested against a stand-in. The first things to check with a real sign-in: that
 `agy models` is read correctly, that Gemini 4 Neon is chosen when asked for, and what a turn
 looks like (`drive -- gemini --wire-log DIR "…"` below keeps the CLI's raw output).
+
+Tool servers have also been run against the real Antigravity CLI (1.5.23), with a Google
+sign-in and the same two stand-in servers, through `drive` rather than the interface: a Gemini
+agent calling a tool of each, one of a server marked as needing no asking going ahead, and one
+of a server not so marked being asked about and refused.
 
 Tool servers have been run against the real Claude Code (2.1.322) and Codex (0.173.0) CLIs on
 Linux, with real subscriptions and two stand-in servers, one run as a command and one at a web

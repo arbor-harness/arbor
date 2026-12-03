@@ -91,9 +91,9 @@ impl Gemini {
     fn command(&self, spec: &AgentSpec) -> Command {
         let mut command = self.server();
         if !spec.tool_servers.is_empty() {
-            // Only then does it take tool servers from whoever runs it. Which servers, and the
-            // tokens for them, are said over its input when the session is opened: command
-            // lines are visible to every user of the machine.
+            // Only then does it take tool servers from whoever runs it. Which servers, and
+            // what each is to be sent, are said over its input when the session is opened:
+            // command lines are visible to every user of the machine.
             command.arg("--process-per-session");
         }
         if spec.permission_mode == PermissionMode::Bypass {
@@ -186,6 +186,12 @@ impl Provider for Gemini {
 
     fn worker_models(&self) -> WorkerModels {
         WorkerModels::Architects
+    }
+
+    // There is no `check_servers`: Antigravity starts the servers a session is opened with
+    // and says nothing of how that went, so it has no way to say.
+    fn takes_servers(&self) -> bool {
+        true
     }
 
     fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError> {
@@ -476,6 +482,9 @@ async fn run(
     let mut last_errors: VecDeque<String> = VecDeque::new();
     // Whether stopping was this side's idea, as opposed to the CLI going away by itself.
     let mut stopping = false;
+    // What the CLI and its servers say in their own words can quote a server's address, key
+    // and all.
+    let addresses = decoder.addresses().clone();
 
     decoder.start(&mut out);
     'session: loop {
@@ -485,7 +494,7 @@ async fn run(
             }
         }
         for event in out.events.drain(..) {
-            if events.send(event).is_err() {
+            if events.send(addresses.hide_in(event)).is_err() {
                 stopping = true;
                 break 'session;
             }
@@ -526,13 +535,13 @@ async fn run(
         }
     }
     for event in out.events.drain(..) {
-        let _ = events.send(event);
+        let _ = events.send(addresses.hide_in(event));
     }
     if !stopping {
         let mut text = "Gemini stopped by itself.".to_owned();
         for line in &last_errors {
             text.push('\n');
-            text.push_str(line);
+            text.push_str(&addresses.hide(line));
         }
         let _ = events.send(AgentEvent::Notice {
             level: NoticeLevel::Error,
