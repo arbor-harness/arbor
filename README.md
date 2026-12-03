@@ -587,6 +587,12 @@ computer can do that, and what it does there costs nothing. Arbor hands it those
   back.
 - **Thinking.** A model that reasons before it answers can be asked to do less of it, under
   *How hard it thinks*. Left alone, a small one may think for minutes over a commit.
+- **One task at a time.** Most model servers answer one request at a time, and a second sent
+  meanwhile slows both or fails. So a local model is given one task at once, and a task handed
+  over while it is busy waits its turn: the architect that asked gets its report later. The
+  tasks of every feature count, and so do those of other models at the same server. If your
+  server is set up to answer several requests together, raise *Tasks at once* for the model,
+  up to 16. A task that has waited half an hour is handed back to the architect undone.
 - **Ollama and room.** Ollama gives a model room for only 4,096 tokens unless told otherwise,
   on a computer with little graphics memory. A task with tools fills that at once, and the
   model then forgets what it was asked. Arbor says so when it tries such a model, and shows

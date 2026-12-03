@@ -14,6 +14,7 @@ fn local_draft(name: &str, url: &str) -> LocalDraft {
         strength: Strength::Small,
         tasks: "Git, and running the tests.".into(),
         effort: None,
+        at_once: 1,
         key: Some("s3cret".into()),
     }
 }
@@ -327,6 +328,117 @@ async fn a_task_stops_with_the_turn_and_one_that_cannot_be_given_says_why() {
     assert!(refused(json!({ "task": "x" })).await.contains("No local model is set up"));
 }
 
+/// How many workers of the local model `tiny` the feature `card` has had, in all.
+async fn tiny_workers(f: &Fixture, card: u64) -> usize {
+    let snapshot = f.hub.snapshot().await.unwrap();
+    let run = snapshot.runs.iter().find(|run| run.card == card).unwrap();
+    run.run.nodes.iter().filter(|node| node.role.as_deref() == Some("tiny")).count()
+}
+
+#[tokio::test]
+async fn a_task_beyond_what_a_server_does_at_once_waits_its_turn() {
+    let mut f = fixture();
+    let mut turns = tried_well();
+    turns.extend([
+        Turn::calls(&[("run", json!({ "command": "echo one > one.txt" }))]),
+        Turn::says("One is done."),
+        Turn::says("Two is done."),
+        Turn::Hangs,
+    ]);
+    let server = stand_in::serve(turns);
+    let model = f.with_local("tiny", &server).await;
+    assert_eq!(model.model.at_once, 1);
+    let card = f.finished("Add search").await;
+    let tools = f.tools_of(0);
+    let hand = |task: &'static str| {
+        let tools = tools.clone();
+        tokio::spawn(async move { call_tool(&tools, "local_task", json!({ "task": task })).await })
+    };
+
+    // The first is at work, waiting on the person. The second is handed over meanwhile, and
+    // is not started: the model does one at a time.
+    let first = hand("Make one.txt.");
+    let asking = f.run_where(|run| !run.approvals.is_empty()).await;
+    let second = hand("Say two.");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(tiny_workers(&f, card.id).await, 1);
+    assert!(!second.is_finished());
+
+    // Once the first is done the second has its turn, and both report.
+    f.hub.command(Command::AnswerApproval {
+        id: card.id,
+        request: asking.approvals[0].id.clone(),
+        allow: true,
+    });
+    assert!(first.await.unwrap().unwrap().contains("One is done."));
+    assert!(second.await.unwrap().unwrap().contains("Two is done."));
+    assert_eq!(tiny_workers(&f, card.id).await, 2);
+
+    // One that waits stops with the turn, as one at work does, and says it never started.
+    let third = hand("Wait for ever.");
+    f.run_where(|run| run.nodes.iter().filter(|node| node.state == NodeState::Working && node.role.as_deref() == Some("tiny")).count() == 1)
+        .await;
+    let fourth = hand("Never begun.");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    f.hub.command(Command::Interrupt { id: card.id });
+    assert!(third.await.unwrap().unwrap_err().contains("did not finish the task"));
+    assert_eq!(
+        fourth.await.unwrap().unwrap_err(),
+        "The local model `tiny` (stand-in) was busy with other tasks, and this one was not started. It was stopped \
+         before its turn came."
+    );
+    assert_eq!(tiny_workers(&f, card.id).await, 3);
+}
+
+#[tokio::test]
+async fn a_server_set_to_do_more_at_once_is_given_that_many() {
+    let mut f = fixture();
+    // Each of the two models is tried as it is set up.
+    let mut turns = tried_well();
+    turns.extend(tried_well());
+    turns.extend([Turn::Hangs, Turn::Hangs]);
+    let server = stand_in::serve(turns);
+    let model = f.with_local("tiny", &server).await;
+    // Another model at the same server, by another of its names, shares what it does at once.
+    let mut two = local_draft("tiny", &server.url);
+    (two.at_once, two.key) = (2, None);
+    f.hub.command(Command::SaveLocalModel {
+        id: Some(model.model.id),
+        draft: two,
+        request: None,
+    });
+    let mut other = local_draft("other", &server.url.replace("127.0.0.1", "localhost"));
+    (other.at_once, other.key) = (2, None);
+    f.hub.command(Command::SaveLocalModel {
+        id: None,
+        draft: other,
+        request: None,
+    });
+    let local = f
+        .local(|local| local.models.len() == 2 && local.models.iter().all(|model| model.model.at_once == 2 && model.model.tools == Some(true)))
+        .await;
+    assert!(local.brief.unwrap().contains("It does up to 2 tasks at once."));
+    let card = f.finished("Add search").await;
+    let tools = f.tools_of(0);
+    let hand = |model: &'static str| {
+        let tools = tools.clone();
+        tokio::spawn(async move { call_tool(&tools, "local_task", json!({ "task": "Wait for ever.", "model": model })).await })
+    };
+
+    let (first, second, third) = (hand("tiny"), hand("other"), hand("tiny"));
+    f.run_where(|run| run.nodes.iter().filter(|node| node.state == NodeState::Working && node.parent == Some(ROOT)).count() == 2)
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let snapshot = f.hub.snapshot().await.unwrap();
+    let run = snapshot.runs.iter().find(|run| run.card == card.id).unwrap();
+    assert_eq!(run.run.nodes.iter().filter(|node| node.parent == Some(ROOT)).count(), 2);
+
+    f.hub.command(Command::Interrupt { id: card.id });
+    let ended = [first.await.unwrap().unwrap_err(), second.await.unwrap().unwrap_err(), third.await.unwrap().unwrap_err()];
+    assert_eq!(ended.iter().filter(|ended| ended.contains("did not finish the task")).count(), 2, "{ended:?}");
+    assert_eq!(ended.iter().filter(|ended| ended.contains("this one was not started")).count(), 1, "{ended:?}");
+}
+
 #[test]
 fn what_is_sent_about_local_models_has_the_shape_the_interface_expects() {
     let save: Command = serde_json::from_value(json!({
@@ -339,6 +451,8 @@ fn what_is_sent_about_local_models_has_the_shape_the_interface_expects() {
         panic!("{save:?}");
     };
     assert_eq!((draft.strength, draft.effort.as_deref(), draft.key), (Strength::Capable, Some("low"), None));
+    // An interface that says nothing of how many tasks at once means one.
+    assert_eq!(draft.at_once, 1);
     for (command, wanted) in [
         (json!({ "type": "set_local_model_enabled", "id": 3, "enabled": false }), Command::SetLocalModelEnabled { id: 3, enabled: false }),
         (json!({ "type": "delete_local_model", "id": 3 }), Command::DeleteLocalModel { id: 3 }),
@@ -391,7 +505,7 @@ fn what_is_sent_about_local_models_has_the_shape_the_interface_expects() {
                 "models": [{
                     "id": 3, "name": "tiny", "url": "http://127.0.0.1:11434/v1", "model": "stand-in",
                     "enabled": true, "strength": "small", "tasks": "Git, and running the tests.",
-                    "effort": null, "tools": null,
+                    "effort": null, "tools": null, "at_once": 1,
                     "has_key": true, "on_this_computer": true, "checking": false, "problem": null,
                     "trying": false,
                     "tried": { "problem": null, "tools": true, "tokens_per_second": 42, "notes": ["Slow."] },

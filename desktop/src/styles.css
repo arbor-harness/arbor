@@ -3232,6 +3232,10 @@ select:focus {
   user-select: text;
   -webkit-user-select: text;
 }
+/* How many tasks at once: a number of one or two digits. */
+.local-at-once {
+  width: 90px;
+}
 /* What architects are told, folded away until asked for. */
 .local-brief {
   margin-top: 16px;

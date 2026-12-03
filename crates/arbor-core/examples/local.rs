@@ -106,6 +106,7 @@ async fn main() {
             tasks: String::new(),
             effort: effort.clone(),
             tools: None,
+            at_once: 1,
         };
         println!("{}", local::brief(&[known], "local_task").unwrap_or_default());
         return;

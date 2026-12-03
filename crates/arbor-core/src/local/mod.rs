@@ -62,7 +62,14 @@ pub struct LocalModel {
     /// that does not cannot run a command or open a file, and is given no tasks.
     #[serde(default)]
     pub tools: Option<bool>,
+    /// How many tasks its server is given at once. The tasks of every model at that server
+    /// count, and one handed over beyond that waits its turn.
+    #[serde(default = "one")]
+    pub at_once: u32,
 }
+
+/// The most tasks a server may be set to take at once.
+pub const MOST_AT_ONCE: u32 = 16;
 
 impl LocalModel {
     /// Whether an architect is told of it: it is switched on, and not known to be unable to
@@ -74,6 +81,10 @@ impl LocalModel {
 
 fn yes() -> bool {
     true
+}
+
+fn one() -> u32 {
+    1
 }
 
 /// What a new or changed local model is made of, as an interface sends it.
@@ -90,6 +101,9 @@ pub struct LocalDraft {
     pub tasks: String,
     #[serde(default)]
     pub effort: Option<String>,
+    /// How many tasks its server is given at once: see [`LocalModel::at_once`].
+    #[serde(default = "one")]
+    pub at_once: u32,
     /// The key its server wants, if it wants one. `None` keeps the one already saved; an empty
     /// one removes it. An interface is never told a key, so it cannot send back one the person
     /// left alone.
@@ -111,6 +125,7 @@ impl std::fmt::Debug for LocalDraft {
             .field("model", &self.model)
             .field("enabled", &self.enabled)
             .field("strength", &self.strength)
+            .field("at_once", &self.at_once)
             .field("key", &key)
             .finish()
     }
@@ -142,6 +157,9 @@ impl LocalDraft {
         if self.model.trim().is_empty() {
             return Some("Say which model: the name its server knows it by.".to_owned());
         }
+        if !(1..=MOST_AT_ONCE).contains(&self.at_once) {
+            return Some(format!("It can be given from 1 to {MOST_AT_ONCE} tasks at once."));
+        }
         address(&self.url).err()
     }
 
@@ -170,6 +188,7 @@ impl LocalDraft {
                 .filter(|effort| !effort.is_empty())
                 .map(str::to_owned),
             tools,
+            at_once: self.at_once,
         }
     }
 }
@@ -234,6 +253,21 @@ pub fn on_this_computer(url: &str) -> bool {
         || host == "0.0.0.0"
         || host.ends_with(".localhost")
         || host.starts_with("127.")
+}
+
+/// The server `url` is at, written one way however it was typed, so that two models at one
+/// server are known to share it: this computer goes by more than one name.
+pub fn server(url: &str) -> String {
+    let origin = crate::agent::origin(url).to_ascii_lowercase();
+    let (scheme, host) = origin.split_once("://").unwrap_or(("http", origin.as_str()));
+    for here in ["localhost", "[::1]", "0.0.0.0"] {
+        if let Some(port) = host.strip_prefix(here)
+            && (port.is_empty() || port.starts_with(':'))
+        {
+            return format!("{scheme}://127.0.0.1{port}");
+        }
+    }
+    format!("{scheme}://{host}")
 }
 
 /// The tasks a small local model is given: each a kind of task, and what it covers. They are
@@ -309,6 +343,11 @@ pub fn brief(models: &[LocalModel], tool: &str) -> Option<String> {
                 .to_owned(),
         };
         brief.push_str(&format!("- `{}` ({}), {strength}.", model.name, model.model));
+        brief.push_str(&match model.at_once {
+            0 | 1 => " It does one task at a time: wait for its report before you hand it another."
+                .to_owned(),
+            most => format!(" It does up to {most} tasks at once."),
+        });
         if !model.tasks.is_empty() {
             brief.push_str(&format!(
                 " The person says of it: {}",
@@ -320,8 +359,9 @@ pub fn brief(models: &[LocalModel], tool: &str) -> Option<String> {
     }
     brief.push_str(
         "\nA local model sees nothing but the task you write, so make it complete: what to do, \
-         in which files, and what to report back. One task at a time, small enough to finish in \
-         a few steps. It works in this folder with its own tools: it can run commands and read, \
+         in which files, and what to report back. One task to a call, small enough to finish in \
+         a few steps. A task handed over while its model has as many as it does at once waits \
+         its turn, and the call returns that much later. It works in this folder with its own tools: it can run commands and read, \
          write and edit files, under the same permissions as you. Its report comes back with \
          Arbor's own record of the commands it ran and how each ended, and the files it changed. \
          Go by that record, and look at the result yourself where it matters: a small model \
@@ -370,6 +410,7 @@ mod tests {
             strength: Strength::Small,
             tasks: String::new(),
             effort: None,
+            at_once: 1,
             key: None,
         }
     }
@@ -422,6 +463,29 @@ mod tests {
     }
 
     #[test]
+    fn two_models_at_one_server_are_known_to_share_it() {
+        let one = server("http://localhost:11434/v1");
+        assert_eq!(one, "http://127.0.0.1:11434");
+        for same in ["http://127.0.0.1:11434/engines/v1", "HTTP://LOCALHOST:11434/v1", "http://0.0.0.0:11434/v1"] {
+            assert_eq!(server(same), one, "{same}");
+        }
+        assert_eq!(server("http://[::1]:8080/v1"), "http://127.0.0.1:8080");
+        for other in ["http://localhost:1234/v1", "http://localhost.example.com:11434/v1", "https://localhost:11434/v1"] {
+            assert_ne!(server(other), one, "{other}");
+        }
+    }
+
+    /// One that was set up before there was a number of tasks to set does one at a time.
+    #[test]
+    fn a_model_saved_without_a_number_of_tasks_does_one_at_a_time() {
+        let saved: LocalModel = serde_json::from_str(
+            r#"{ "id": 1, "name": "old", "url": "http://127.0.0.1:11434/v1", "model": "m" }"#,
+        )
+        .unwrap();
+        assert_eq!(saved.at_once, 1);
+    }
+
+    #[test]
     fn a_draft_says_what_stands_in_its_way() {
         let taken = vec!["inkling".to_owned()];
         assert_eq!(draft("qwen", "localhost:11434", "qwen3:4b").problem(&taken), None);
@@ -431,9 +495,17 @@ mod tests {
         assert!(problem(draft("Inkling", "localhost:1", "m")).contains("already"));
         assert!(problem(draft("qwen", "localhost:1", " ")).contains("which model"));
         assert!(problem(draft("qwen", "ftp://x", "m")).contains("http://"));
+        for at_once in [0, 17] {
+            let wrong = LocalDraft {
+                at_once,
+                ..draft("qwen", "localhost:1", "m")
+            };
+            assert!(problem(wrong).contains("from 1 to 16 tasks"));
+        }
 
         let mut typed = draft(" qwen ", "localhost:11434", " qwen3:4b ");
         typed.effort = Some(" low ".into());
+        typed.at_once = 3;
         let mut settled = typed.settle(7, None);
         assert_eq!(settled.id, 7);
         assert_eq!(settled.name, "qwen");
@@ -441,6 +513,7 @@ mod tests {
         assert_eq!(settled.model, "qwen3:4b");
         assert_eq!(settled.effort.as_deref(), Some("low"));
         assert_eq!(settled.tools, None);
+        assert_eq!(settled.at_once, 3);
 
         // What was found out about a model holds while it is the same one at the same place.
         settled.tools = Some(true);
@@ -472,6 +545,7 @@ mod tests {
             tasks: tasks.into(),
             effort: None,
             tools: None,
+            at_once: 1,
         }
     }
 
@@ -485,7 +559,10 @@ mod tests {
 
         let models = [
             model("inkling", Strength::Small, true, "Git and running the tests."),
-            model("big", Strength::Capable, true, ""),
+            LocalModel {
+                at_once: 3,
+                ..model("big", Strength::Capable, true, "")
+            },
             model("off", Strength::Small, false, ""),
             // One that was tried and does not call tools is given nothing.
             LocalModel {
@@ -499,6 +576,8 @@ mod tests {
         assert!(told.contains("- `inkling` (inkling:latest), small"));
         assert!(told.contains("The person says of it: Git and running the tests.\n"));
         assert!(told.contains("- `big` (big:latest), capable"));
+        assert!(told.contains("small: give it the tasks above. It does one task at a time: wait"), "{told}");
+        assert!(told.contains("already know. It does up to 3 tasks at once.\n"), "{told}");
         assert!(!told.contains("`off`") && !told.contains("`mute`"));
         assert!(told.contains("Needs more:"));
 

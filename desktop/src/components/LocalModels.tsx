@@ -242,6 +242,7 @@ function ModelRow({ model, onEdit }: { model: LocalModel; onEdit(): void }) {
       <p className="account-line server-note">
         <span>
           {!model.enabled ? 'Switched off: no architect is told of it.' : STRENGTHS[model.strength]}
+          {model.at_once > 1 ? ` Up to ${model.at_once} tasks at once.` : ' One task at a time.'}
           {model.tasks && ` You said of it: ${model.tasks}`}
           {!model.on_this_computer && ` It is not on this computer: what it is given, files included, is sent to ${siteOf(model.url)}.`}
         </span>
@@ -276,6 +277,9 @@ const EFFORTS = [
   ['high', 'High'],
 ];
 
+/** The most tasks a server may be set to take at once. */
+const MOST_AT_ONCE = 16;
+
 function ModelForm({ editing, onClose }: { editing: Editing; onClose(): void }) {
   const send = useStore((s) => s.send);
   const models = useStore((s) => s.local.models);
@@ -291,6 +295,8 @@ function ModelForm({ editing, onClose }: { editing: Editing; onClose(): void }) 
   const [strength, setStrength] = useState<Strength>(known?.strength ?? 'small');
   const [tasks, setTasks] = useState(known?.tasks ?? '');
   const [effort, setEffort] = useState(known?.effort ?? '');
+  // Kept as typed, so that the box can be emptied on the way to another number.
+  const [atOnce, setAtOnce] = useState(String(known?.at_once ?? 1));
   const [key, setKey] = useState('');
   const [keepKey, setKeepKey] = useState(known?.has_key ?? false);
 
@@ -351,7 +357,9 @@ function ModelForm({ editing, onClose }: { editing: Editing; onClose(): void }) 
         ? `There is already a local model named ${name.trim()}.`
         : /\s/.test(url.trim())
           ? 'An address has no spaces in it.'
-          : null;
+          : !/^\d+$/.test(atOnce.trim()) || Number(atOnce) < 1 || Number(atOnce) > MOST_AT_ONCE
+            ? `It can be given from 1 to ${MOST_AT_ONCE} tasks at once.`
+            : null;
   const elsewhere = offered.find((one) => one.id === model.trim())?.elsewhere ?? false;
 
   const save = () => {
@@ -364,6 +372,7 @@ function ModelForm({ editing, onClose }: { editing: Editing; onClose(): void }) 
       strength,
       tasks: tasks.trim(),
       effort: effort || null,
+      at_once: Number(atOnce),
       // Typed: that one. Left alone: the saved one stays. Removed: none.
       key: key.trim() !== '' ? key.trim() : known?.has_key && keepKey ? null : '',
     };
@@ -456,6 +465,13 @@ function ModelForm({ editing, onClose }: { editing: Editing; onClose(): void }) 
           ))}
           {effort !== '' && !EFFORTS.some(([value]) => value === effort) && <option value={effort}>{effort}</option>}
         </select>
+      </Field>
+
+      <Field
+        label="Tasks at once"
+        hint="How many tasks its server works on at the same time. Most serve one request at a time, and a second only slows both or fails: leave it at 1 unless yours is set up for more. A task handed over beyond this waits its turn. Models at the same server share it."
+      >
+        <input className="local-at-once" type="number" inputMode="numeric" min={1} max={MOST_AT_ONCE} step={1} value={atOnce} onChange={(event) => setAtOnce(event.target.value)} />
       </Field>
 
       <Field label="Key" hint={known?.has_key && !keepKey && key === '' ? 'The key that was saved is removed when you save.' : 'Only if its server wants one, which most on this computer do not. It is kept like a tool server’s key, and not shown again.'}>

@@ -527,6 +527,8 @@ export interface LocalModel {
   effort: string | null;
   /** Whether it used a tool when last tried; null until it has been. */
   tools: boolean | null;
+  /** How many tasks its server is given at once. One beyond that waits its turn. */
+  at_once: number;
   has_key: boolean;
   /** Its server is on this computer. What is sent to any other leaves the machine. */
   on_this_computer: boolean;
@@ -549,6 +551,7 @@ export interface LocalDraft {
   strength: Strength;
   tasks: string;
   effort: string | null;
+  at_once: number;
   key: string | null;
 }
 

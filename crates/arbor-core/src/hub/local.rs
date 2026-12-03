@@ -7,9 +7,10 @@
 //! its questions to the person show among the feature's approvals, and it stops when the
 //! session does.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -26,9 +27,11 @@ use crate::tools::ToolReply;
 
 /// The tool an architect hands a task to a local model with.
 pub(super) const TOOL: &str = "local_task";
-/// Tasks local models may be at work on at once, over every feature. They share one computer,
-/// and most servers answer one request at a time.
-const MOST_TASKS: usize = 4;
+/// Tasks that may be waiting their turn at once, over every feature. An architect handed more
+/// than this has stopped waiting for reports, and is better told so.
+const MOST_WAITING: usize = 16;
+/// How long a task may wait its turn before the architect is told to do without.
+const LONGEST_WAIT: Duration = Duration::from_secs(30 * 60);
 
 /// Everything about local models that an interface shows.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -73,11 +76,19 @@ struct Known {
     tried: Option<Tried>,
 }
 
-/// A task a local model is at work on.
+/// A task a local model was handed: at work, or waiting its turn.
 struct Task {
     card: u64,
     generation: u64,
     stop: Arc<Notify>,
+    /// The model it was handed to, and the server that one is at: see [`local::server`].
+    model: u64,
+    server: String,
+    /// How many tasks that server took at once when this one was handed over. What the model
+    /// is set to now counts, while it is there.
+    at_once: u32,
+    /// How it is told its turn has come, while it waits for it.
+    turn: Option<oneshot::Sender<()>>,
 }
 
 /// Something a task that reports back has to say about local models.
@@ -111,7 +122,8 @@ pub(super) struct Local {
     next_attempt: u64,
     found: Vec<Found>,
     finding: bool,
-    tasks: HashMap<u64, Task>,
+    /// The tasks handed over and not yet done, in the order they came in.
+    tasks: BTreeMap<u64, Task>,
     next_task: u64,
     /// The questions local workers have for the person, each with the way to answer it.
     answers: Answers,
@@ -127,7 +139,7 @@ impl Local {
             next_attempt: 0,
             found: Vec::new(),
             finding: false,
-            tasks: HashMap::new(),
+            tasks: BTreeMap::new(),
             next_task: 0,
             answers: Answers::default(),
             dirty: false,
@@ -139,6 +151,14 @@ impl Local {
         for task in self.tasks.values() {
             task.stop.notify_one();
         }
+    }
+
+    /// How many tasks the server at `server` is at work on.
+    fn at_work(&self, server: &str) -> usize {
+        self.tasks
+            .values()
+            .filter(|task| task.turn.is_none() && task.server == server)
+            .count()
     }
 }
 
@@ -186,10 +206,10 @@ impl State {
     }
 
     /// How long a call to the application's own tools may take, in seconds: longer than any
-    /// local task, when there is a local model to hand one to.
+    /// local task and the wait for its turn, when there is a local model to hand one to.
     pub(super) fn tool_call_secs(&self, usual: u64) -> u64 {
         if self.board.local.iter().any(LocalModel::usable) {
-            usual.max(Limits::longest().as_secs() + 60)
+            usual.max((LONGEST_WAIT + Limits::longest()).as_secs() + 60)
         } else {
             usual
         }
@@ -464,6 +484,38 @@ impl State {
             }
             News::TaskOver { task } => {
                 self.local.tasks.remove(&task);
+                self.start_waiting_local();
+            }
+        }
+    }
+
+    /// Tell each task that waits its turn, and whose server now has room for it, to start.
+    /// The longest waiting go first.
+    fn start_waiting_local(&mut self) {
+        let waiting: Vec<u64> = self
+            .local
+            .tasks
+            .iter()
+            .filter(|(_, task)| task.turn.is_some())
+            .map(|(number, _)| *number)
+            .collect();
+        for number in waiting {
+            let Some(task) = self.local.tasks.get(&number) else {
+                continue;
+            };
+            let at_once = self.board.local_model(task.model).map_or(task.at_once, |model| model.at_once);
+            if self.local.at_work(&task.server) >= at_once.max(1) as usize {
+                continue;
+            }
+            let started = self
+                .local
+                .tasks
+                .get_mut(&number)
+                .and_then(|task| task.turn.take())
+                .is_some_and(|turn| turn.send(()).is_ok());
+            if !started {
+                // It gave up waiting, and will say so itself. It holds no place meanwhile.
+                self.local.tasks.remove(&number);
             }
         }
     }
@@ -565,12 +617,19 @@ impl State {
         let Some(http) = self.local.http.clone() else {
             return refuse(reply, "This copy of Arbor cannot reach model servers. Do the task yourself.".to_owned());
         };
-        if self.local.tasks.len() >= MOST_TASKS {
+        // Its server does so many at once, and no more. One beyond that waits its turn.
+        let server = local::server(&model.url);
+        let free = self.local.at_work(&server) < model.at_once.max(1) as usize
+            // Nor does it go ahead of one that is waiting for the same server.
+            && !self.local.tasks.values().any(|task| task.turn.is_some() && task.server == server);
+        let waiting = self.local.tasks.values().filter(|task| task.turn.is_some()).count();
+        if !free && waiting >= MOST_WAITING {
             return refuse(
                 reply,
-                "The local models are busy with as many tasks as they are given at once. Do this \
-                 one yourself, or try again when one has finished."
-                    .to_owned(),
+                format!(
+                    "The local models are busy, and {waiting} tasks are waiting their turn already. \
+                     Do this one yourself, or hand it over again when a report has come back."
+                ),
             );
         }
 
@@ -603,12 +662,17 @@ impl State {
         };
         let (name, called) = (model.name.clone(), model.model.clone());
         let stop = Arc::new(Notify::new());
+        let (turn, my_turn) = oneshot::channel();
         self.local.tasks.insert(
             number,
             Task {
                 card: caller.card,
                 generation: caller.generation,
                 stop: stop.clone(),
+                model: model.id,
+                server,
+                at_once: model.at_once,
+                turn: (!free).then_some(turn),
             },
         );
         let (told, mut events) = mpsc::unbounded_channel();
@@ -636,6 +700,30 @@ impl State {
         let messages = self.messages.clone();
         tokio::spawn(async move {
             let mut reply = reply;
+            let over = || {
+                if let Some(messages) = messages.upgrade() {
+                    let _ = messages.send(Message::Local(News::TaskOver { task: number }));
+                }
+            };
+            if !free {
+                // The sender is kept with the task until its turn comes: gone without a word,
+                // the task was dropped.
+                let why_not = tokio::select! {
+                    turn = my_turn => turn.err().map(|_| "It was stopped before its turn came."),
+                    () = stop.notified() => Some("It was stopped before its turn came."),
+                    () = reply.closed() => Some(""),
+                    () = tokio::time::sleep(LONGEST_WAIT) => Some(
+                        "Do it yourself, or hand it over again when the model is free.",
+                    ),
+                };
+                if let Some(why_not) = why_not {
+                    let _ = reply.send(ToolReply::error(format!(
+                        "The local model `{name}` ({called}) was busy with other tasks, and this \
+                         one was not started. {why_not}"
+                    )));
+                    return over();
+                }
+            }
             let done = {
                 let work = worker::run(&http, job, outside);
                 tokio::pin!(work);
@@ -654,9 +742,7 @@ impl State {
                 SubagentOutcome::Completed => ToolReply::ok(told),
                 SubagentOutcome::Failed | SubagentOutcome::Stopped => ToolReply::error(told),
             });
-            if let Some(messages) = messages.upgrade() {
-                let _ = messages.send(Message::Local(News::TaskOver { task: number }));
-            }
+            over();
         });
     }
 
