@@ -12,6 +12,20 @@ export function duration(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+/** A length of time in its two largest units, with nothing smaller than a minute: "45m", "2h",
+ * "2h 15m", "3d 4h". */
+export function span(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return '<1m';
+  const parts =
+    minutes < 60
+      ? [`${minutes}m`]
+      : minutes < 24 * 60
+        ? [`${Math.floor(minutes / 60)}h`, `${minutes % 60}m`]
+        : [`${Math.floor(minutes / (24 * 60))}d`, `${Math.floor((minutes % (24 * 60)) / 60)}h`];
+  return parts.filter((part) => !/^0\D/.test(part)).join(' ');
+}
+
 /** "claude-small-1" says "claude" once too often next to a column of them. */
 export function shortModel(model: string | null | undefined): string | null {
   if (!model) return null;

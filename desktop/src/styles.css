@@ -3259,3 +3259,9 @@ select:focus {
 .disk-low > svg {
   flex: none;
 }
+
+/* How long a card's work took: the one figure in the foot that is read for itself. */
+.card-taken {
+  color: var(--text-2);
+  font-weight: 500;
+}

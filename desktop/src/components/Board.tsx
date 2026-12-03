@@ -5,16 +5,15 @@ import {
   type DragStartEvent,
   PointerSensor,
   closestCorners,
+  useDraggable,
   useDroppable,
   useSensor,
   useSensors,
 } from '@dnd-kit/core';
-import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
-import { CSS } from '@dnd-kit/utilities';
-import { Clock, ExternalLink, Folder, Play, Plus, Ticket, Users, X } from 'lucide-react';
+import { Clock, ExternalLink, Folder, Play, Plus, Ticket, Timer, Users, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { ago, count, folderName, shortModel, ticketName } from '../format';
-import { moveVerb, movesTitle, useNow } from '../moves';
+import { moveVerb, movesTitle, newestFirst, takenLabel, takenTitle, timeTaken, useNow } from '../moves';
 import { projectOf, projectsOf } from '../projects';
 import { shortProvider } from '../team';
 import { useStore } from '../store';
@@ -27,8 +26,6 @@ export function Board() {
   const project = useStore((s) => s.project);
   const removeProject = useStore((s) => s.removeProject);
   const added = useStore((s) => s.addedProjects);
-  // What this board shows. A drop is still worked out among every card, since a card's place in
-  // its column is counted there.
   const shown = project === null ? cards : cards.filter((c) => projectOf(c.cwd) === project);
   const moveCard = useStore((s) => s.moveCard);
   const ask = useStore((s) => s.ask);
@@ -36,8 +33,8 @@ export function Board() {
   const send = useStore((s) => s.send);
   const setNewFeatureOpen = useStore((s) => s.setNewFeatureOpen);
   const [dragging, setDragging] = useState<Card | null>(null);
-  // Re-render now and then so that each card's "5 min ago" keeps up.
-  useNow();
+  // Re-render now and then so that each card's "5 min ago" and "45m so far" keep up.
+  const now = useNow();
   // A small movement must pass before a press becomes a drag, so that a click opens the card.
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
@@ -48,22 +45,10 @@ export function Board() {
     const card = cards.find((c) => `card:${c.id}` === active.id);
     if (!card || !over) return;
 
-    // Dropped on a column: last in it. Dropped on a card: take that card's place.
-    let column: Column;
-    let position: number | null = null;
-    const target = String(over.id);
-    if (target.startsWith('column:')) {
-      column = target.slice(7) as Column;
-      if (column === card.column) return;
-    } else {
-      const onto = cards.find((c) => `card:${c.id}` === target);
-      if (!onto || onto.id === card.id) return;
-      column = onto.column;
-      const column_cards = cards.filter((c) => c.column === column);
-      const others = column_cards.filter((c) => c.id !== card.id);
-      const movingDown = card.column === column && column_cards.indexOf(card) < column_cards.indexOf(onto);
-      position = others.indexOf(onto) + (movingDown ? 1 : 0);
-    }
+    // A card has no place of its own to be dropped at: a column keeps its cards in the order they
+    // arrived, so a card dropped on another column goes to the top of it.
+    const column = String(over.id).slice('column:'.length) as Column;
+    if (column === card.column) return;
 
     const run = runs[card.id];
     if (column === 'backlog' && run?.live) {
@@ -75,11 +60,11 @@ export function Board() {
         title: 'Mark as done?',
         body: `"${card.title}" still has agents running. Marking it done stops them.`,
         action: 'Stop agents and mark done',
-        run: () => moveCard(card.id, column, position),
+        run: () => moveCard(card.id, column, null),
       });
       return;
     }
-    moveCard(card.id, column, position);
+    moveCard(card.id, column, null);
   };
 
   // Removing a project takes its features with it, so ask first when it has any. The folder on
@@ -122,16 +107,16 @@ export function Board() {
       <DndContext sensors={sensors} collisionDetection={closestCorners} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragging(null)}>
         <div className="board">
           {COLUMNS.map((column) => (
-            <ColumnView key={column.id} column={column} cards={shown.filter((c) => c.column === column.id)} runs={runs} />
+            <ColumnView key={column.id} column={column} cards={newestFirst(shown.filter((c) => c.column === column.id))} runs={runs} now={now} />
           ))}
         </div>
-        <DragOverlay dropAnimation={null}>{dragging && <CardFace card={dragging} run={runs[dragging.id]} lifted />}</DragOverlay>
+        <DragOverlay dropAnimation={null}>{dragging && <CardFace card={dragging} run={runs[dragging.id]} now={now} lifted />}</DragOverlay>
       </DndContext>
     </div>
   );
 }
 
-function ColumnView({ column, cards, runs }: { column: (typeof COLUMNS)[number]; cards: Card[]; runs: Record<number, RunView> }) {
+function ColumnView({ column, cards, runs, now }: { column: (typeof COLUMNS)[number]; cards: Card[]; runs: Record<number, RunView>; now: number }) {
   const { setNodeRef, isOver } = useDroppable({ id: `column:${column.id}` });
   const setNewFeatureOpen = useStore((s) => s.setNewFeatureOpen);
   return (
@@ -142,11 +127,9 @@ function ColumnView({ column, cards, runs }: { column: (typeof COLUMNS)[number];
         <span className="column-count">{cards.length}</span>
       </header>
       <div className="column-body" ref={setNodeRef}>
-        <SortableContext items={cards.map((c) => `card:${c.id}`)} strategy={verticalListSortingStrategy}>
-          {cards.map((card) => (
-            <SortableCard key={card.id} card={card} run={runs[card.id]} />
-          ))}
-        </SortableContext>
+        {cards.map((card) => (
+          <DraggableCard key={card.id} card={card} run={runs[card.id]} now={now} />
+        ))}
         {cards.length === 0 &&
           (column.id === 'backlog' ? (
             <button type="button" className="column-empty is-action" onClick={() => setNewFeatureOpen(true)}>
@@ -161,8 +144,9 @@ function ColumnView({ column, cards, runs }: { column: (typeof COLUMNS)[number];
   );
 }
 
-function SortableCard({ card, run }: { card: Card; run: RunView | undefined }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: `card:${card.id}` });
+function DraggableCard({ card, run, now }: { card: Card; run: RunView | undefined; now: number }) {
+  // The card itself stays where it is while its likeness is dragged; only columns take a drop.
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: `card:${card.id}` });
   const open = useStore((s) => s.open);
   // A drag ends with a click on the card under the pointer. That click must not open it.
   const wasDragged = useRef(false);
@@ -170,7 +154,6 @@ function SortableCard({ card, run }: { card: Card; run: RunView | undefined }) {
   return (
     <div
       ref={setNodeRef}
-      style={{ transform: CSS.Translate.toString(transform), transition }}
       className={isDragging ? 'card-slot is-dragging' : 'card-slot'}
       {...attributes}
       {...listeners}
@@ -179,12 +162,12 @@ function SortableCard({ card, run }: { card: Card; run: RunView | undefined }) {
         else open({ kind: 'feature', card: card.id });
       }}
     >
-      <CardFace card={card} run={run} />
+      <CardFace card={card} run={run} now={now} />
     </div>
   );
 }
 
-function CardFace({ card, run, lifted }: { card: Card; run: RunView | undefined; lifted?: boolean }) {
+function CardFace({ card, run, now, lifted }: { card: Card; run: RunView | undefined; now: number; lifted?: boolean }) {
   const send = useStore((s) => s.send);
   const providers = useStore((s) => s.providers);
   const tone = runTone(run);
@@ -193,6 +176,7 @@ function CardFace({ card, run, lifted }: { card: Card; run: RunView | undefined;
   const agents = run ? run.nodes.filter((n) => n.state !== 'planned').length : 0;
   const moves = card.moves ?? [];
   const last = moves[moves.length - 1];
+  const taken = timeTaken(card, now);
   return (
     <article className={`card ${lifted ? 'is-lifted' : ''} ${tone === 'approval' ? 'needs-approval' : ''}`}>
       <h3 className="card-title">{card.title}</h3>
@@ -223,6 +207,12 @@ function CardFace({ card, run, lifted }: { card: Card; run: RunView | undefined;
           <span className="card-meta card-moved" title={movesTitle(moves)}>
             <Clock size={12} />
             {moveVerb(last, moves.length === 1)} {ago(last.at_ms)}
+          </span>
+        )}
+        {taken !== null && (
+          <span className="card-meta card-taken" title={takenTitle(card, taken)}>
+            <Timer size={12} />
+            {takenLabel(card, taken)}
           </span>
         )}
         <span className="card-meta" title={card.cwd}>

@@ -371,7 +371,8 @@ function applyUpdate(state: State, update: Update): Partial<State> {
   }
 }
 
-/** The same move the Rust side makes: into `column`, as its `position`-th card or last. */
+/** The same move the Rust side makes: into `column`, as its `position`-th card or last, noting
+ * when it arrived if the column is a new one. */
 function moved(cards: Card[], id: number, column: Column, position: number | null): Card[] {
   const card = cards.find((c) => c.id === id);
   if (!card) return cards;
@@ -379,5 +380,6 @@ function moved(cards: Card[], id: number, column: Column, position: number | nul
   const inColumn = rest.filter((c) => c.column === column);
   const before = position === null ? undefined : inColumn[position];
   const at = before ? rest.indexOf(before) : rest.length;
-  return [...rest.slice(0, at), { ...card, column }, ...rest.slice(at)];
+  const moves = card.column === column ? card.moves : [...card.moves, { column, at_ms: Date.now() }];
+  return [...rest.slice(0, at), { ...card, column, moves }, ...rest.slice(at)];
 }
