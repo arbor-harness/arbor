@@ -51,10 +51,9 @@ export function Board() {
     if (column === card.column) return;
 
     const run = runs[card.id];
-    if (column === 'backlog' && run?.live) {
-      toast('warn', 'Its agents are still running. Stop them before putting it back in the backlog.');
-      return;
-    }
+    // Back to the backlog stops its agents without asking: nothing is lost, and it can be
+    // continued from where they were.
+    if (column === 'backlog' && run?.live) toast('info', `Stopped the agents working on "${card.title}".`);
     if (column === 'done' && run?.live) {
       ask({
         title: 'Mark as done?',

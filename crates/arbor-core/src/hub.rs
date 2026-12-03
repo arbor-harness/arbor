@@ -1066,7 +1066,8 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
             description: "Move a feature to another column of the board, as the person would \
                           by dragging it. Moving one out of the backlog to in_progress starts \
                           a team of agents on it, which spends the person's subscription; \
-                          moving one to done stops its agents. Not for your own feature.",
+                          moving one to done, or back to the backlog, stops its agents. Not \
+                          for your own feature.",
             input: json!({
                 "type": "object",
                 "properties": {
@@ -1715,6 +1716,9 @@ impl State {
                         self.stop_card(id);
                         self.tidy_copy(id);
                     }
+                    // Back in the backlog, nobody is working on it. Its copy of the project
+                    // stays, with whatever the agents had got done.
+                    Column::Backlog => self.stop_card(id),
                     _ => {}
                 }
             }
@@ -3933,6 +3937,17 @@ impl State {
                     format!("Moved \"{title}\" to done.")
                 })
             }
+            Column::Backlog if live => {
+                self.stop_card(id);
+                ToolReply::ok(format!(
+                    "Moved \"{title}\" back to the backlog, and its agents were stopped."
+                ))
+            }
+            Column::Backlog => {
+                // Nothing running, but its architect may be choosing a workflow to start on.
+                self.stop_card(id);
+                ToolReply::ok(format!("Moved \"{title}\"."))
+            }
             _ => ToolReply::ok(format!("Moved \"{title}\".")),
         }
     }
@@ -5912,6 +5927,26 @@ mod tests {
         let run = f.run_where(|run| !run.live).await;
         assert_eq!(run.status, RunStatus::Ended);
         assert_eq!(run.nodes[ROOT].state, NodeState::Stopped);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dragging_a_card_back_to_the_backlog_stops_its_agents() {
+        let mut f = fixture();
+        let id = f.create("Add search", true).await;
+        f.run_where(|run| run.status == RunStatus::Working).await;
+        f.card_in(Column::Review).await;
+
+        f.hub.command(Command::MoveCard {
+            id,
+            column: Column::Backlog,
+            position: None,
+        });
+        let run = f.run_where(|run| !run.live).await;
+        assert_eq!(run.status, RunStatus::Ended);
+        assert_eq!(run.nodes[ROOT].state, NodeState::Stopped);
+        // And it stays there: agents that stop do not hand it over for review.
+        let snapshot = f.hub.snapshot().await.unwrap();
+        assert_eq!(snapshot.cards[0].column, Column::Backlog);
     }
 
     #[tokio::test(start_paused = true)]
