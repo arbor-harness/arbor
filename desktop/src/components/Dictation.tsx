@@ -2,7 +2,7 @@
 // speech model the first time, and the settings.
 
 import { Check, Download, Mic, RefreshCw, Square } from 'lucide-react';
-import { type ReactNode, type Ref, type TextareaHTMLAttributes, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { type ReactNode, type Ref, type TextareaHTMLAttributes, useCallback, useEffect, useRef, useState } from 'react';
 import { chosenModel, dictationProblem, insertSpoken, megabytes, registerField, useDictation, whenSaid } from '../dictation';
 import { carriesFiles, imagesIn } from '../images';
 import type { Image, VoiceModel } from '../types';
@@ -16,6 +16,13 @@ interface SpeechAreaProps extends Omit<TextareaHTMLAttributes<HTMLTextAreaElemen
   value: string;
   /** Called with the whole new text, whether it was typed or spoken. */
   onValue(value: string): void;
+  /**
+   * Called instead of `onValue` when the words arrive after the field has left the screen, as
+   * when another feature was opened while they were being written out: with the text the field
+   * had before it was talked into, the words, and that text with the words in. Without it, a
+   * field that leaves the screen throws its recording away.
+   */
+  onSaidAway?(said: { before: string; spoken: string; value: string }): void;
   ref?: Ref<HTMLTextAreaElement>;
   /** Shown beside the microphone, such as a send button. */
   children?: ReactNode;
@@ -27,6 +34,9 @@ interface SpeechAreaProps extends Omit<TextareaHTMLAttributes<HTMLTextAreaElemen
   onAttaching?(busy: boolean): void;
 }
 
+/** Numbers the fields. Not `useId`, which gives a field the id of the one it took the place of. */
+let made = 0;
+
 /**
  * A text area you can talk into: a microphone sits in its corner, and while it is being talked
  * into, the words made out so far are written into it where the caret was, and rewritten as
@@ -35,7 +45,7 @@ interface SpeechAreaProps extends Omit<TextareaHTMLAttributes<HTMLTextAreaElemen
  * Given `onImages`, it takes images as well: from a button beside the microphone, pasted into
  * the text, or dropped onto it. They are shown above the text, small.
  */
-export function SpeechArea({ value, onValue, ref, children, className = '', onKeyDown, onPaste, placeholder, readOnly, images, onImages, onAttaching, ...rest }: SpeechAreaProps) {
+export function SpeechArea({ value, onValue, onSaidAway, ref, children, className = '', onKeyDown, onPaste, placeholder, readOnly, images, onImages, onAttaching, ...rest }: SpeechAreaProps) {
   const attached = images ?? [];
   const attaching = useAttaching(attached, onImages);
   const tellAttaching = useRef(onAttaching);
@@ -43,10 +53,10 @@ export function SpeechArea({ value, onValue, ref, children, className = '', onKe
   useEffect(() => tellAttaching.current?.(attaching.busy), [attaching.busy]);
   // Something with files in it is being held over the box.
   const [dropping, setDropping] = useState(false);
-  const id = useId();
+  const [id] = useState(() => `speech-${++made}`);
   const box = useRef<HTMLTextAreaElement | null>(null);
-  const latest = useRef({ value, onValue });
-  latest.current = { value, onValue };
+  const latest = useRef({ value, onValue, onSaidAway });
+  latest.current = { value, onValue, onSaidAway };
   const active = useDictation((s) => s.field === id);
   const partial = useDictation((s) => (s.field === id ? s.partial : ''));
   /**
@@ -81,15 +91,26 @@ export function SpeechArea({ value, onValue, ref, children, className = '', onKe
 
   useEffect(
     () =>
-      registerField(id, (spoken) => {
-        const caret = say(spoken);
-        talk.current = null;
-        // Leave the caret after what was said.
-        requestAnimationFrame(() => {
-          box.current?.focus();
-          box.current?.setSelectionRange(caret, caret);
-        });
-      }),
+      registerField(
+        id,
+        (spoken) => {
+          const caret = say(spoken);
+          talk.current = null;
+          // Leave the caret after what was said.
+          requestAnimationFrame(() => {
+            box.current?.focus();
+            box.current?.setSelectionRange(caret, caret);
+          });
+        },
+        () => {
+          // Leaving the screen with the words still to come: they go where they would have.
+          const left = talk.current;
+          const said = latest.current.onSaidAway;
+          if (!left || !said) return null;
+          const { before, start, end } = left;
+          return (spoken) => said({ before, spoken, value: insertSpoken(before, spoken, start, end).value });
+        },
+      ),
     [id, say],
   );
 

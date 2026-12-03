@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { ago, count, duration, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
 import { projectOf } from '../projects';
+import { insertSpoken } from '../dictation';
 import { useStore } from '../store';
 import { CLOSING_STAGE, USUAL_ROUNDS, addStage, agentRunsOn, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, placesOf, removeStage, renameInStages, runByArbor, shortProvider, stageAfter, stageOf, teamProblem, times, usedAgents, withAgent, withPlaces, wrapsUp } from '../team';
 import { COLUMNS, type ApprovalView, type Card, type CardDraft, type Image, type NodeView, type Role, type RunView, type TeamDesign } from '../types';
@@ -512,7 +513,10 @@ function Approval({ card, approval, asker, waiting }: { card: number; approval: 
  * What has been typed to each feature's architect and not sent. Looking at another feature and
  * coming back must not cost a half-written message.
  */
-const unsent = new Map<number, { text: string; images: Image[] }>();
+const unsent = new Map<number, Unsent>();
+type Unsent = { text: string; images: Image[] };
+/** How to put a message in the message box of each feature that has one on screen. */
+const boxes = new Map<number, (message: Unsent) => void>();
 
 function Composer({ card, run, viewingWorker }: { card: number; run: RunView; viewingWorker: boolean }) {
   const send = useStore((s) => s.send);
@@ -534,6 +538,12 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
   const [attaching, setAttaching] = useState(false);
   const empty = !text.trim() && images.length === 0;
   const box = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    boxes.set(card, setTyped);
+    return () => {
+      if (boxes.get(card) === setTyped) boxes.delete(card);
+    };
+  }, [card]);
 
   // Grow with what is typed, up to a few lines.
   useLayoutEffect(() => {
@@ -553,6 +563,29 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
     send({ type: 'send_message', id: card, text, images });
     write({ text: '', images: [] });
   });
+  const sendingNow = useRef(false);
+  sendingNow.current = sending !== null;
+  /**
+   * The words arrived after this box left the screen, because another feature or tab was
+   * opened while they were being written out. Sent, if Send was pressed; otherwise kept as the
+   * unsent message. Either way they are not lost, and the box may be back on screen by now.
+   */
+  const saidAway = ({ before, spoken, value }: { before: string; spoken: string; value: string }) => {
+    const held = unsent.get(card) ?? { text: '', images: [] };
+    const put = (next: Unsent) => {
+      if (next.text || next.images.length > 0) unsent.set(card, next);
+      else unsent.delete(card);
+      boxes.get(card)?.(next);
+    };
+    const live = useStore.getState().runs[card]?.live;
+    if (sendingNow.current && live) {
+      // The images that were in the box when it was left go with the words.
+      const sent = now.current.images;
+      if (value.trim() || sent.length > 0) send({ type: 'send_message', id: card, text: value, images: sent });
+      // Anything typed or added since, back in this feature, is another message.
+      put({ text: held.text === before ? '' : held.text, images: held.images.filter((image) => !sent.includes(image)) });
+    } else put({ ...held, text: held.text === before ? value : insertSpoken(held.text, spoken, held.text.length, held.text.length).value });
+  };
 
   if (!run.live) {
     return <div className="composer composer-off">These agents have stopped. Continue to pick the conversation back up.</div>;
@@ -577,6 +610,7 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
         images={images}
         onImages={setImages}
         onAttaching={setAttaching}
+        onSaidAway={saidAway}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();

@@ -36,6 +36,13 @@ interface DictationState {
 
 /** How each field on screen takes dictated words, by the field's id. */
 const fields = new Map<string, (spoken: string) => void>();
+/**
+ * Fields that left the screen with their words still on the way. What they left behind in
+ * `fields` takes the words when they arrive, and is taken away with them.
+ */
+const away = new Set<string>();
+/** Whether the recording has been asked to finish, so that its words are on their way. */
+let finishing = false;
 let backend: Backend | null = null;
 
 /** What is waiting for the words being said to be in their field, told whether they got there. */
@@ -44,6 +51,15 @@ function settle(said: boolean): void {
   const waiting = [...awaiting];
   awaiting.clear();
   for (const then of waiting) then(said);
+}
+
+/** What is being said is over: its words are in their field (`said`), or never will be. */
+function over(said: boolean): void {
+  for (const id of away) fields.delete(id);
+  away.clear();
+  finishing = false;
+  useDictation.setState({ field: null, ...QUIET });
+  settle(said);
 }
 
 /**
@@ -60,17 +76,31 @@ export function whenSaid(then: (said: boolean) => void): boolean {
     return false;
   }
   awaiting.add(then);
-  if (status.phase === 'recording') send({ type: 'finish' });
+  if (status.phase === 'recording') {
+    finishing = true;
+    send({ type: 'finish' });
+  }
   return true;
 }
 
-/** Make a field able to receive dictation. Returns how to take it away again. */
-export function registerField(id: string, insert: (spoken: string) => void): () => void {
+/**
+ * Make a field able to receive dictation. Returns how to take it away again.
+ *
+ * A field taken away while its words are being written out is asked, through `leave`, for
+ * something to take them in its place, so that going elsewhere does not cost what was said.
+ */
+export function registerField(id: string, insert: (spoken: string) => void, leave?: () => ((spoken: string) => void) | null): () => void {
   fields.set(id, insert);
   return () => {
     if (fields.get(id) === insert) fields.delete(id);
-    // A field that goes away mid-sentence takes its recording with it.
-    if (useDictation.getState().field === id) useDictation.getState().cancel();
+    if (useDictation.getState().field !== id) return;
+    const later = finishing ? leave?.() : null;
+    if (later) {
+      fields.set(id, later);
+      away.add(id);
+    }
+    // A field that goes away mid-sentence, with nothing to take its words, takes its recording with it.
+    else useDictation.getState().cancel();
   };
 }
 
@@ -126,7 +156,10 @@ export const useDictation = create<DictationState>()((set, get) => ({
     const { status, field: current } = get();
     const problem = dictationProblem(status);
     if (problem || !status) return useStore.getState().toast('warn', problem ?? 'Dictation is not ready.');
-    if (status.phase === 'recording' && current === field) return get().send({ type: 'finish' });
+    if (status.phase === 'recording' && current === field) {
+      finishing = true;
+      return get().send({ type: 'finish' });
+    }
     if (status.phase !== 'idle') return;
     if (!chosenModel(status)?.installed) return set({ waiting: field, setupOpen: true });
     set({ field, ...QUIET });
@@ -135,8 +168,7 @@ export const useDictation = create<DictationState>()((set, get) => ({
 
   cancel() {
     if (get().field) get().send({ type: 'cancel' });
-    set({ field: null, ...QUIET });
-    settle(false);
+    over(false);
   },
 
   closeSetup: () => set({ setupOpen: false, waiting: null }),
@@ -166,13 +198,11 @@ function heard(update: VoiceUpdate): void {
       break;
     case 'heard':
       if (state.field) fields.get(state.field)?.(update.text);
-      useDictation.setState({ field: null, ...QUIET });
-      settle(state.field !== null);
+      over(state.field !== null);
       break;
     case 'problem':
       useStore.getState().toast('warn', update.text);
-      useDictation.setState({ field: null, ...QUIET });
-      settle(false);
+      over(false);
       break;
   }
 }
