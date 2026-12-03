@@ -106,7 +106,7 @@ export function registerField(id: string, insert: (spoken: string) => void, leav
 
 /** The model dictation would use right now, if there is one. */
 export function chosenModel(status: VoiceStatus | null) {
-  return status?.models.find((model) => model.id === status.model);
+  return status?.models?.find((model) => model.id === status.model);
 }
 
 /** Why dictation cannot be used at all, or `null` if it can. */
