@@ -3,8 +3,9 @@
 //
 // A team being designed is changed in the picture itself: a stage is joined to the one that
 // follows it by pulling a line from its side, sent back to an earlier one by pulling a line
-// from underneath, and given a worker by dropping the worker on it. Everything can be moved
-// to where the person wants it, and is kept there.
+// from underneath, and given a worker by dropping the worker on it. A line can be let go
+// anywhere on the stage it is meant for, not only on a dot. Everything can be moved to where
+// the person wants it, and is kept there.
 
 import {
   Background,
@@ -21,6 +22,7 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
+  useConnection,
   useReactFlow,
 } from '@xyflow/react';
 import { LayoutGrid, Plus, UserPlus } from 'lucide-react';
@@ -93,11 +95,11 @@ export interface TreeDesign {
 /** What the boxes of a picture being designed need to know. */
 const Designing = createContext<{ addWorker(lane: string): void } | null>(null);
 
-type AgentNode = Node<{ item: TreeItem; selected: boolean; joins?: boolean }, 'agent'>;
+type AgentNode = Node<{ item: TreeItem; selected: boolean; joins?: boolean; target?: boolean }, 'agent'>;
 type LaneNode = Node<{ lane: TreeLane; selected: boolean; joins?: boolean; target?: boolean }, 'lane'>;
 
 const AgentBox = memo(function AgentBox({ data }: NodeProps<AgentNode>) {
-  const { item, selected, joins = false } = data;
+  const { item, selected, joins = false, target = false } = data;
   if (item.state === 'add') {
     return (
       <div className="agent agent-add">
@@ -109,7 +111,7 @@ const AgentBox = memo(function AgentBox({ data }: NodeProps<AgentNode>) {
   }
   const identity = [item.role !== item.title ? item.role : null, shortModel(item.model)].filter(Boolean).join(' · ');
   return (
-    <div className={`agent agent-${item.state} ${selected ? 'is-selected' : ''} ${item.awaiting ? 'is-awaiting' : ''}`}>
+    <div className={`agent agent-${item.state} ${selected ? 'is-selected' : ''} ${item.awaiting ? 'is-awaiting' : ''} ${target ? 'is-target' : ''}`}>
       <Handle type="target" position={Position.Top} isConnectable={false} />
       <div className="agent-head">
         <span className="agent-mark">
@@ -133,10 +135,10 @@ const AgentBox = memo(function AgentBox({ data }: NodeProps<AgentNode>) {
 const LaneBox = memo(function LaneBox({ data }: NodeProps<LaneNode>) {
   const { lane, selected, joins = false, target = false } = data;
   const designing = useContext(Designing);
-  const joint = joins ? 'joint' : '';
   return (
     <div className={`lane ${lane.active ? 'is-active' : ''} ${selected ? 'is-selected' : ''} ${lane.loose ? 'is-loose' : ''} ${target ? 'is-target' : ''}`}>
-      <Handle id="in" type="target" position={Position.Left} isConnectable={joins} className={joint} />
+      {/* Where lines arrive is not a dot of its own: a line is let go anywhere on the stage. */}
+      <Handle id="in" type="target" position={Position.Left} isConnectable={joins} />
       <div className="lane-head">
         <span className="lane-title">{lane.title}</span>
         {lane.note && <span className="lane-note">{lane.note}</span>}
@@ -157,10 +159,10 @@ const LaneBox = memo(function LaneBox({ data }: NodeProps<LaneNode>) {
         )}
       </div>
       {lane.members.length === 0 && lane.empty && <div className="lane-empty">{lane.empty}</div>}
-      <Handle id="out" type="source" position={Position.Right} isConnectable={joins} className={joint} title={joins ? 'Pull to the stage that comes next, or let go on empty ground for a new one' : undefined} />
+      <Handle id="out" type="source" position={Position.Right} isConnectable={joins} className={joins ? 'joint' : ''} title={joins ? 'Pull onto the stage that comes next, or let go on empty ground for a new one' : undefined} />
       {/* Going back leaves from underneath and arrives underneath an earlier band. */}
-      <Handle id="back-out" type="source" position={Position.Bottom} style={{ left: '35%' }} isConnectable={joins} className={joins ? 'joint joint-back' : ''} title={joins ? 'Pull to an earlier stage, to send the work back there when this one finds problems' : undefined} />
-      <Handle id="back-in" type="target" position={Position.Bottom} style={{ left: '65%' }} isConnectable={joins} className={joins ? 'joint joint-back' : ''} />
+      <Handle id="back-out" type="source" position={Position.Bottom} style={{ left: '35%' }} isConnectable={joins} className={joins ? 'joint joint-back' : ''} title={joins ? 'Pull onto another stage: the later of the two sends the work back to the earlier when it finds problems' : undefined} />
+      <Handle id="back-in" type="target" position={Position.Bottom} style={{ left: '65%' }} isConnectable={joins} />
     </div>
   );
 });
@@ -187,6 +189,16 @@ function pointOf(event: MouseEvent | TouchEvent): Point {
 /** Whether a band is a stage of the person's own, which is what can be joined to others. */
 const isStage = (id: string) => id.startsWith('stage:');
 const stageNumber = (id: string) => Number(id.slice(6));
+/** How far outside a box a line may be let go and still be meant for it. */
+const NEAR = 14;
+const within = (at: Point, box: Box) => at.x >= box.x - NEAR && at.x <= box.x + box.width + NEAR && at.y >= box.y - NEAR && at.y <= box.y + box.height + NEAR;
+
+/** What a line pulled between two things does: `to` comes after `from`, or `from` sends the work back to `to`. */
+interface Join {
+  back: boolean;
+  from: string;
+  to: string;
+}
 
 export function AgentTree(props: Props) {
   return (
@@ -235,6 +247,33 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
   };
   const laneOf = (agent: string) => lanes.find((lane) => lane.members.includes(agent))?.id ?? null;
 
+  /**
+   * What a line pulled out of `handle` on `from` and let go on `onto` means, if anything.
+   * It is the line that says, not the way it was drawn: from underneath, the later of two
+   * stages sends the work back to the earlier whichever it was pulled from; from a side, the
+   * stage comes after the other, or after the architect.
+   */
+  const joinOf = (from: string, handle: string | null | undefined, onto: string): Join | null => {
+    if (from === onto) return null;
+    if (handle === 'back-out' || handle === 'back-in') {
+      if (!isStage(from) || !isStage(onto)) return null;
+      return stageNumber(from) > stageNumber(onto) ? { back: true, from, to: onto } : { back: true, from: onto, to: from };
+    }
+    if (handle === 'in') return isStage(from) && (onto === root || isStage(onto)) ? { back: false, from: onto, to: from } : null;
+    return (from === root || isStage(from)) && isStage(onto) ? { back: false, from, to: onto } : null;
+  };
+  /** The root or the band at a point of the picture, for a line let go there. */
+  const thingAt = (at: Point): string | null => {
+    for (const lane of [...lanes].reverse()) if (within(at, boxOf(lane.id))) return lane.id;
+    return within(at, { ...rootAt, width: NODE_WIDTH, height: NODE_HEIGHT }) ? root : null;
+  };
+  /** What a line being pulled would join to if let go now. */
+  const aim = useConnection((line) => {
+    if (!arranging || !line.inProgress) return null;
+    const onto = thingAt(line.to);
+    return onto && joinOf(line.fromNode.id, line.fromHandle.id, onto) ? onto : null;
+  });
+
   /** The way back that has been picked, by the id of its line. */
   const [picked, setPicked] = useState<string | null>(null);
 
@@ -244,7 +283,7 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
       id: lane.id,
       type: 'lane',
       position: moving[lane.id] ?? { x: box.x, y: box.y },
-      data: { lane, selected: lane.id === selected, joins: arranging && isStage(lane.id), target: over === lane.id },
+      data: { lane, selected: lane.id === selected, joins: arranging && isStage(lane.id), target: over === lane.id || aim === lane.id },
       width: box.width,
       height: box.height,
       style: { width: box.width, height: box.height },
@@ -267,7 +306,7 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
         type: 'agent',
         parentId: lane?.id,
         position: moving[item.id] ?? at,
-        data: { item, selected: item.id === selected, joins: arranging && item.id === root },
+        data: { item, selected: item.id === selected, joins: arranging && item.id === root, target: aim === item.id },
         width: NODE_WIDTH,
         height: NODE_HEIGHT,
         // The one being carried goes over everything it passes.
@@ -363,24 +402,30 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
     design.onPlaces(all);
   };
 
-  /** Which stage joins to which, and how: forward from its side, back from underneath. */
-  const joining = (line: Connection | Edge): { back: boolean } | null => {
-    if (!isStage(line.target) || line.source === line.target) return null;
-    if (line.sourceHandle === 'back-out') return isStage(line.source) && stageNumber(line.target) < stageNumber(line.source) ? { back: true } : null;
-    return line.source === root || isStage(line.source) ? { back: false } : null;
+  const join = (how: Join) => {
+    if (how.back) design?.onBack(how.from, how.to);
+    else design?.onFollow(how.from, how.to);
   };
+  /** A line that ends on a dot is given as from where lines leave to where they arrive, whichever end was pulled. */
+  const joining = (line: Connection | Edge) => joinOf(line.source, line.sourceHandle, line.target);
   const onConnect = (line: Connection) => {
     const how = joining(line);
-    if (!design || !how) return;
-    if (how.back) design.onBack(line.source, line.target);
-    else design.onFollow(line.source, line.target);
+    if (how) join(how);
   };
-  // A line pulled from a stage's side and let go on empty ground makes the stage that follows it.
+  // A line let go anywhere on a stage joins to it. One pulled from a stage's side and let go
+  // on empty ground makes the stage that follows it.
   const onConnectEnd = (event: MouseEvent | TouchEvent, state: FinalConnectionState) => {
-    if (!design || state.isValid || !state.fromNode || state.toNode) return;
+    // One that ended on a dot has been joined already.
+    if (!design || state.isValid || !state.fromNode) return;
     const from = state.fromHandle?.id;
-    if (from !== 'out' && from !== 'side') return;
     const at = flow.screenToFlowPosition(pointOf(event));
+    const onto = thingAt(at) ?? state.toNode?.id;
+    if (onto) {
+      const how = joinOf(state.fromNode.id, from, onto);
+      if (how) join(how);
+      return;
+    }
+    if (from !== 'out' && from !== 'side') return;
     // Only a picture the person has arranged has places to keep: otherwise it is laid out.
     design.onAddStage(state.fromNode.id, Object.keys(places).length > 0 ? { x: at.x, y: at.y - 40 } : undefined);
   };

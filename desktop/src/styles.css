@@ -3343,7 +3343,8 @@ select:focus {
   cursor: pointer;
 }
 
-/* The band a carried worker would land in. */
+/* The band a carried worker would land in, or a line being pulled would join to. */
+.agent.is-target,
 .lane.is-target {
   border-style: solid;
   border-color: var(--green);

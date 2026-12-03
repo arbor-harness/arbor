@@ -1007,7 +1007,7 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
                 <span className="field-hint">Drag a worker onto the stage in the picture to put it here, or press + on the stage for a new one. Drag it out again to take it off. They work side by side.</span>
               </div>
               <div className="row row-top">
-                <Field label="If it finds problems" hint="Going back is how a team improves its own work: review, fix, review again. In the picture: pull a line from underneath this stage to an earlier one.">
+                <Field label="If it finds problems" hint="Going back is how a team improves its own work: review, fix, review again. In the picture: pull a line from the dot underneath this stage onto an earlier one.">
                   <select
                     value={staging.back_to ?? ''}
                     disabled={stageAt === 0}
@@ -1134,7 +1134,7 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
               </span>
               <span className="field-hint">
                 {team.stages.length > 0
-                  ? 'Stages run in this order, and the workers in a stage run side by side. In the picture, pull a line from the side of a stage to the one that comes next, and from underneath it to an earlier one it sends the work back to. Arbor holds the feature back from Review until the last stage has seen the finished work.'
+                  ? 'Stages run in this order, and the workers in a stage run side by side. In the picture, pull a line from the dot at the side of a stage onto the one that comes next, and from the dot underneath it onto an earlier one it sends the work back to. Let go anywhere on the stage. Arbor holds the feature back from Review until the last stage has seen the finished work.'
                   : 'Without stages the architect decides who works when. Add stages to set the order yourself, such as build, then review, then back to build while the review finds problems.'}
               </span>
             </div>
