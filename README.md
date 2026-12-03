@@ -636,6 +636,27 @@ was asked. If the session's agents are stopped, they are brought back first.
 came due while it was closed are skipped, not made up for, and an agent at work when Arbor
 closes is stopped.
 
+### Images
+
+A prompt can carry images: a screenshot of what is wrong, a drawing of what is wanted. The box
+a feature is described in (when it is made, and in its brief afterwards) and the message box
+each take them three ways: the button beside the microphone, pasting one into the text, or
+dropping a file onto the box. They show above the text, small, each with a cross to take it out
+again, and up to twelve go with one prompt. An image with no words is still a message.
+
+The architect is shown the images themselves, along with the words: Claude Code and Gemini are
+handed them inside the message, Codex is pointed at the files. A feature's images go with its
+description when it starts. Workers are not shown what the architect is shown, so the
+architect is also told where each image is as a file, and can point a worker at one. In the
+architect's terminal the images sit under what was said with them; press one to see it in full.
+
+PNG, JPEG, GIF and WebP are taken as they are. Anything else the window can draw is redrawn as
+a PNG, and one larger than providers take (over about 2,400 pixels on its longer side, or
+4.5 MB) is made smaller first. Images are kept in a folder called `images` beside the board,
+readable by you alone, each once however often it is used, and one that no feature and no
+conversation refers to any more is deleted the next time Arbor starts. Nothing but the provider
+you send it to ever receives one.
+
 ### Dictation
 
 Wherever a prompt is typed (a feature's description and brief, the message box, a worker's
@@ -782,6 +803,12 @@ failing on a model its account could not use. A Gemini worker, a Codex or Gemini
 handing work out, and such a worker asking for approval are covered by tests with stand-in
 agents only.
 
+Images in a prompt have been run for real on all three, through the interface in a browser: a
+Claude architect (Haiku), a Codex one on a ChatGPT account and a Gemini one each read the text
+out of an image sent with a feature's description, and the Claude one out of one sent with a
+later message. Dropping a file onto the box has only been tried in a browser, not in the
+desktop window, where pasting and the button were not tried either.
+
 The Gemini side has been run against the real Antigravity CLI (1.5.21) only as far as it goes
 with nobody signed in, since no Google sign-in was available where this was written: starting
 it, the handshake, being told nobody is signed in, and the start of its sign-in. Everything
@@ -863,6 +890,7 @@ crates/arbor-core      Everything the app does, with no interface.
   src/workflow.rs        Workflows: teams kept under a name, and asking an architect to choose one.
   src/history.rs         What every session did, kept in SQLite as it happens.
   src/document.rs        Reading a Markdown file an agent wrote, to be shown formatted.
+  src/images.rs          The images put in with a prompt: keeping them, and handing them to an agent.
   src/hub.rs             All of it as one running application: commands in, updates out.
   src/hub/local.rs       The hub's part in local models: setting them up, handing them tasks.
   src/hub/jobs.rs        The hub's part in schedules that run an agent: starting it, keeping its report.

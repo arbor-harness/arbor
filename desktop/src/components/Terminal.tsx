@@ -6,6 +6,7 @@ import { count, duration } from '../format';
 import { mentionedDocument } from '../markdown';
 import { useStore } from '../store';
 import type { Entry, ToolState } from '../types';
+import { Thumbnails } from './Images';
 import { Prose } from './Prose';
 import { Spinner } from './ui';
 
@@ -67,6 +68,7 @@ const EntryView = memo(function EntryView({ entry, folder }: { entry: Entry; fol
               </span>
             )}
             {entry.text}
+            <Thumbnails images={entry.images ?? []} className="t-images" />
           </span>
         </div>
       );

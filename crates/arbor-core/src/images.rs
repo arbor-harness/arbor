@@ -161,6 +161,11 @@ pub async fn keep(folder: &Path, name: &str, data: &str) -> Result<Image, String
     // Written beside and moved into place, so a file by this name is always a whole image.
     let beside = folder.join(format!("{id}.{}.part", std::process::id()));
     tokio::fs::write(&beside, &bytes).await.map_err(cannot)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(0o600));
+    }
     if let Err(error) = tokio::fs::rename(&beside, &path).await {
         let _ = tokio::fs::remove_file(&beside).await;
         return Err(cannot(error));

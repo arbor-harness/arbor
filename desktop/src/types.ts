@@ -106,9 +106,19 @@ export interface TeamSuggestion {
   problem: string | null;
 }
 
+/** An image the person put in with what they said, kept by Arbor. */
+export interface Image {
+  /** What Arbor keeps it as. */
+  id: string;
+  /** What the person's own file was called. */
+  name: string;
+}
+
 export interface CardDraft {
   title: string;
   description: string;
+  /** The images that go with the description, shown to the architect along with it. */
+  images?: Image[];
   cwd: string;
   team: TeamDesign;
   permission_mode: PermissionMode;
@@ -329,7 +339,7 @@ export type Answer = { status: 'pending' } | { status: 'given'; text: string } |
 
 /** One thing in an agent's terminal. */
 export type Entry =
-  | { type: 'user'; text: string; from: 'person' | 'schedule' | 'tools' }
+  | { type: 'user'; text: string; from: 'person' | 'schedule' | 'tools'; images?: Image[] }
   /** Another session asked this one a question; a copy of this conversation answered it. */
   | { type: 'asked'; by: string; question: string; answer: Answer }
   | { type: 'text'; kind: 'assistant' | 'reasoning'; text: string; streaming: boolean }
@@ -643,7 +653,7 @@ export type Command =
   | { type: 'start_card'; id: number }
   | { type: 'continue_card'; id: number }
   | { type: 'stop_card'; id: number }
-  | { type: 'send_message'; id: number; text: string }
+  | { type: 'send_message'; id: number; text: string; images?: Image[] }
   | { type: 'interrupt'; id: number }
   | { type: 'answer_approval'; id: number; request: string; allow: boolean }
   | { type: 'create_schedule'; draft: ScheduleDraft }

@@ -4,7 +4,9 @@
 import { Check, Download, Mic, RefreshCw, Square } from 'lucide-react';
 import { type ReactNode, type Ref, type TextareaHTMLAttributes, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { chosenModel, dictationProblem, insertSpoken, megabytes, registerField, useDictation, whenSaid } from '../dictation';
-import type { VoiceModel } from '../types';
+import { carriesFiles, imagesIn } from '../images';
+import type { Image, VoiceModel } from '../types';
+import { AttachButton, Thumbnails, useAttaching } from './Images';
 import { Modal } from './Dialogs';
 import { Button, Spinner } from './ui';
 
@@ -17,14 +19,30 @@ interface SpeechAreaProps extends Omit<TextareaHTMLAttributes<HTMLTextAreaElemen
   ref?: Ref<HTMLTextAreaElement>;
   /** Shown beside the microphone, such as a send button. */
   children?: ReactNode;
+  /** The images that go with the text. Given with `onImages`, the box takes images too. */
+  images?: Image[];
+  /** Called with the whole new list when an image is added or taken out. */
+  onImages?(images: Image[]): void;
+  /** Called as images start and finish being added: until they have, they cannot be sent. */
+  onAttaching?(busy: boolean): void;
 }
 
 /**
  * A text area you can talk into: a microphone sits in its corner, and while it is being talked
  * into, the words made out so far are written into it where the caret was, and rewritten as
  * more is said.
+ *
+ * Given `onImages`, it takes images as well: from a button beside the microphone, pasted into
+ * the text, or dropped onto it. They are shown above the text, small.
  */
-export function SpeechArea({ value, onValue, ref, children, className = '', onKeyDown, placeholder, readOnly, ...rest }: SpeechAreaProps) {
+export function SpeechArea({ value, onValue, ref, children, className = '', onKeyDown, onPaste, placeholder, readOnly, images, onImages, onAttaching, ...rest }: SpeechAreaProps) {
+  const attached = images ?? [];
+  const attaching = useAttaching(attached, onImages);
+  const tellAttaching = useRef(onAttaching);
+  tellAttaching.current = onAttaching;
+  useEffect(() => tellAttaching.current?.(attaching.busy), [attaching.busy]);
+  // Something with files in it is being held over the box.
+  const [dropping, setDropping] = useState(false);
   const id = useId();
   const box = useRef<HTMLTextAreaElement | null>(null);
   const latest = useRef({ value, onValue });
@@ -91,8 +109,26 @@ export function SpeechArea({ value, onValue, ref, children, className = '', onKe
     if (active && talk.current) say(partial);
   }, [active, partial, say]);
 
-  return (
-    <div className={`speech ${className}`}>
+  const area = (
+    <div
+      className={`speech ${className} ${onImages ? 'has-attach' : ''} ${dropping ? 'is-dropping' : ''}`}
+      onDragOver={(event) => {
+        if (!onImages || !carriesFiles(event.dataTransfer)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'copy';
+        setDropping(true);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false);
+      }}
+      onDrop={(event) => {
+        if (!onImages || !carriesFiles(event.dataTransfer)) return;
+        // Never let a dropped file take the window over, image or not.
+        event.preventDefault();
+        setDropping(false);
+        void attaching.add(imagesIn(event.dataTransfer));
+      }}
+    >
       <textarea
         {...rest}
         ref={(element) => {
@@ -105,6 +141,17 @@ export function SpeechArea({ value, onValue, ref, children, className = '', onKe
         readOnly={readOnly || active}
         placeholder={active ? 'Listening…' : placeholder}
         onChange={(event) => onValue(event.target.value)}
+        onPaste={(event) => {
+          // An image on its own is taken as one. Copied along with text, as from a document,
+          // the text is what was meant.
+          const files = onImages && !event.clipboardData.types.includes('text/plain') ? imagesIn(event.clipboardData) : [];
+          if (files.length > 0) {
+            event.preventDefault();
+            void attaching.add(files);
+            return;
+          }
+          onPaste?.(event);
+        }}
         onKeyDown={(event) => {
           if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'd') {
             event.preventDefault();
@@ -115,9 +162,22 @@ export function SpeechArea({ value, onValue, ref, children, className = '', onKe
         }}
       />
       <div className="speech-tools">
+        {onImages && <AttachButton onFiles={(files) => void attaching.add(files)} />}
         <MicButton field={id} />
         {children}
       </div>
+    </div>
+  );
+  if (!onImages) return area;
+  return (
+    <div className="prompt-box">
+      <Thumbnails images={attached} busy={attaching.busy} onRemove={(image) => onImages(attached.filter((other) => other.id !== image.id))} />
+      {area}
+      {attaching.problem && (
+        <p className="attach-problem" role="alert">
+          {attaching.problem}
+        </p>
+      )}
     </div>
   );
 }

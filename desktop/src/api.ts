@@ -1,7 +1,7 @@
 // How the interface reaches the Rust side. In the desktop app that is Tauri's own channel; in a
 // browser tab (the `arbor-server` binary) it is a WebSocket. Both carry the same messages.
 
-import type { ChangeScope, Changes, Command, DocumentFile, Snapshot, Update, VoiceCommand, VoiceStatus, VoiceUpdate } from './types';
+import type { ChangeScope, Changes, Command, DocumentFile, Image, Snapshot, Update, VoiceCommand, VoiceStatus, VoiceUpdate } from './types';
 
 export interface Backend {
   kind: 'desktop' | 'browser';
@@ -16,6 +16,10 @@ export interface Backend {
   readDocument(folder: string, path: string): Promise<DocumentFile>;
   /** What changed in the git repository `folder` is in. */
   readChanges(folder: string, scope: ChangeScope): Promise<Changes>;
+  /** Keep an image, given in base64 with what its file was called, to send with a prompt. */
+  keepImage(name: string, data: string): Promise<Image>;
+  /** A kept image, as a `data:` address that can be shown. */
+  readImage(image: string): Promise<string>;
   /** The system's folder picker, where there is one. */
   pickFolder?(): Promise<string | null>;
   /** Dictation: what it is doing, asking something of it, and hearing what it reports. */
@@ -38,6 +42,8 @@ async function desktop(): Promise<Backend> {
     command: (command) => invoke('command', { command }),
     readDocument: (folder, path) => invoke<DocumentFile>('read_document', { folder, path }),
     readChanges: (folder, scope) => invoke<Changes>('read_changes', { folder, scope }),
+    keepImage: (name, data) => invoke<Image>('keep_image', { name, data }),
+    readImage: (image) => invoke<string>('read_image', { image }),
     subscribe(onUpdate, onResync) {
       const stops = [
         listen<Update>('arbor://update', (event) => onUpdate(event.payload)),
@@ -130,6 +136,8 @@ function browser(): Promise<Backend> {
     command: (command) => call<void>('command', { command }),
     readDocument: (folder, path) => call<DocumentFile>('read_document', { folder, path }),
     readChanges: (folder, scope) => call<Changes>('read_changes', { folder, scope }),
+    keepImage: (name, data) => call<Image>('keep_image', { name, data }),
+    readImage: (image) => call<string>('read_image', { image }),
     subscribe(onUpdate, onResync) {
       const listener = { onUpdate, onResync };
       listeners.add(listener);

@@ -3410,3 +3410,116 @@ select:focus {
   background: var(--bg-hover);
   color: var(--text);
 }
+
+/* ------------------------------------------------------- images that go with a prompt */
+
+/* A box that takes images: the ones in it, small, above what is typed. */
+.prompt-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.composer .prompt-box {
+  flex: 1;
+}
+/* Room for the button that adds one, beside the microphone. */
+.speech.has-attach > textarea {
+  padding-right: 74px;
+}
+.speech.is-dropping > textarea {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.attach-problem {
+  color: var(--red);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.thumb {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  flex: none;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-raised);
+  color: var(--text-3);
+}
+.thumb-look {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  overflow: hidden;
+  background: transparent;
+  color: inherit;
+  cursor: zoom-in;
+}
+.thumb-look img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.thumb-look:hover img {
+  filter: brightness(1.12);
+}
+.thumb-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.thumb-remove:hover {
+  color: #fff;
+  background: var(--red);
+  border-color: var(--red);
+}
+.thumb-gone {
+  display: inline-flex;
+}
+/* Under what was said, in a terminal. */
+.t-images {
+  margin: 6px 0 2px;
+}
+.t-images:first-child {
+  margin-top: 2px;
+}
+/* One image, in full. */
+.image-view .modal-body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 120px;
+}
+.image-view .modal-body img {
+  max-width: 100%;
+  max-height: 72vh;
+  object-fit: contain;
+  border-radius: 6px;
+}
+.image-view .modal-foot {
+  display: none;
+}

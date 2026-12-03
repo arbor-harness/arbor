@@ -5,7 +5,7 @@ import { projectOf } from '../projects';
 import { useStore } from '../store';
 import { agentRunsOn, emptyTeam, firstProvider, inOrder, kindOf, moveTeam, permissionChoices, planLine, rememberFolder, rememberMode, rememberedFolder, rememberedMode, runByArbor, starterTeam, teamFromWorkflow, workersLine } from '../team';
 import { titleFrom } from '../title';
-import type { PermissionMode, ProviderInfo, TeamDesign } from '../types';
+import type { Image, PermissionMode, ProviderInfo, TeamDesign } from '../types';
 import { ProviderProblem } from './Accounts';
 import { SpeechArea, useAfterSpeech } from './Dictation';
 import { Modal } from './Dialogs';
@@ -28,6 +28,9 @@ function NewFeatureForm() {
   // The title follows the description until it is typed into by hand.
   const [titleFollows, setTitleFollows] = useState(true);
   const [description, setDescription] = useState('');
+  // The images that go with it, and whether one is still on its way in.
+  const [images, setImages] = useState<Image[]>([]);
+  const [attaching, setAttaching] = useState(false);
   const describe = (text: string) => {
     setDescription(text);
     if (titleFollows) setTitle(titleFrom(text));
@@ -138,7 +141,7 @@ function NewFeatureForm() {
     setPicks({ ...picks, [provider]: mine.architect ? { architect: mine.architect } : {} });
   };
 
-  const ready = title.trim() !== '' && cwd.trim() !== '' && (team !== 'suggested' || proposed !== null) && (team !== 'workflow' || workflows.length > 0);
+  const ready = !attaching && title.trim() !== '' && cwd.trim() !== '' && (team !== 'suggested' || proposed !== null) && (team !== 'workflow' || workflows.length > 0);
   // Pressed while still talking, it goes ahead once the last words are in.
   const [create, waiting] = useAfterSpeech((start: boolean) => {
     if (!ready) return;
@@ -147,6 +150,7 @@ function NewFeatureForm() {
       draft: {
         title: title.trim(),
         description: description.trim(),
+        images,
         cwd: cwd.trim(),
         team: designed,
         permission_mode: mode,
@@ -212,6 +216,9 @@ function NewFeatureForm() {
           rows={5}
           value={description}
           onValue={describe}
+          images={images}
+          onImages={setImages}
+          onAttaching={setAttaching}
           placeholder="Add a clear_completed() method that removes finished items and returns how many it removed, with a test."
         />
       </Field>

@@ -8,7 +8,7 @@ import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models'
 import { projectOf } from '../projects';
 import { useStore } from '../store';
 import { CLOSING_STAGE, USUAL_ROUNDS, addStage, agentRunsOn, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, placesOf, removeStage, renameInStages, runByArbor, shortProvider, stageAfter, stageOf, teamProblem, times, usedAgents, withAgent, withPlaces, wrapsUp } from '../team';
-import { COLUMNS, type ApprovalView, type Card, type CardDraft, type NodeView, type Role, type RunView, type TeamDesign } from '../types';
+import { COLUMNS, type ApprovalView, type Card, type CardDraft, type Image, type NodeView, type Role, type RunView, type TeamDesign } from '../types';
 import { openExternal } from '../api';
 import { ProviderProblem } from './Accounts';
 import { Changes } from './Changes';
@@ -314,6 +314,7 @@ function useDraft(card: Card) {
   const [draft, setDraft] = useState<CardDraft>(() => ({
     title: card.title,
     description: card.description,
+    images: card.images ?? [],
     cwd: card.cwd,
     team: card.team,
     permission_mode: card.permission_mode,
@@ -511,18 +512,27 @@ function Approval({ card, approval, asker, waiting }: { card: number; approval: 
  * What has been typed to each feature's architect and not sent. Looking at another feature and
  * coming back must not cost a half-written message.
  */
-const unsent = new Map<number, string>();
+const unsent = new Map<number, { text: string; images: Image[] }>();
 
 function Composer({ card, run, viewingWorker }: { card: number; run: RunView; viewingWorker: boolean }) {
   const send = useStore((s) => s.send);
   // Codex and Gemini take a message into the turn under way; Claude Code holds it until the turn ends.
   const joinsTurn = useStore((s) => ['codex', 'gemini'].includes(kindOf(s.providers, s.cards.find((c) => c.id === card)?.team.provider ?? '')));
-  const [text, setTyped] = useState(() => unsent.get(card) ?? '');
-  const setText = (next: string) => {
-    if (next) unsent.set(card, next);
+  const [{ text, images }, setTyped] = useState(() => unsent.get(card) ?? { text: '', images: [] });
+  const write = (next: { text: string; images: Image[] }) => {
+    if (next.text || next.images.length > 0) unsent.set(card, next);
     else unsent.delete(card);
     setTyped(next);
   };
+  // Both read what is there now, not what was when they were made: an image can arrive after
+  // more was typed.
+  const now = useRef({ text, images });
+  now.current = { text, images };
+  const setText = (next: string) => write({ ...now.current, text: next });
+  const setImages = (next: Image[]) => write({ ...now.current, images: next });
+  // An image still on its way in cannot be sent yet.
+  const [attaching, setAttaching] = useState(false);
+  const empty = !text.trim() && images.length === 0;
   const box = useRef<HTMLTextAreaElement>(null);
 
   // Grow with what is typed, up to a few lines.
@@ -539,9 +549,9 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
 
   // Sent while still talking, it goes once the last words are in.
   const [submit, sending] = useAfterSpeech(() => {
-    if (!text.trim()) return;
-    send({ type: 'send_message', id: card, text });
-    setText('');
+    if (empty || attaching) return;
+    send({ type: 'send_message', id: card, text, images });
+    write({ text: '', images: [] });
   });
 
   if (!run.live) {
@@ -564,6 +574,9 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
               : 'Message the architect…'
         }
         onValue={setText}
+        images={images}
+        onImages={setImages}
+        onAttaching={setAttaching}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
@@ -579,7 +592,7 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
       <Button
         variant="primary"
         icon={sending !== null ? <Spinner size={14} /> : <SendHorizontal size={14} />}
-        disabled={!text.trim() || sending !== null}
+        disabled={empty || attaching || sending !== null}
         aria-busy={sending !== null}
         onClick={submit}
         aria-label="Send"
@@ -608,7 +621,7 @@ function Brief({ card, draft, change }: { card: Card; draft: CardDraft; change(p
             <input value={draft.title} onChange={(e) => change({ title: e.target.value })} />
           </Field>
           <Field label="What should be built" hint="Sent to the architect when the feature starts.">
-            <SpeechArea rows={6} value={draft.description} onValue={(description) => change({ description })} />
+            <SpeechArea rows={6} value={draft.description} onValue={(description) => change({ description })} images={draft.images ?? []} onImages={(images) => change({ images })} />
           </Field>
           <Field label="Folder">
             <div className="row">
