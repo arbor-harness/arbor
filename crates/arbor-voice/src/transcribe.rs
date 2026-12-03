@@ -120,6 +120,13 @@ impl Whisper {
         hints: &[String],
         care: Care<'_>,
     ) -> Result<String, String> {
+        // Before anything of the engine's is run: what this processor lacks, it crashes on.
+        if let Some(missing) = processor_lacks() {
+            return Err(format!(
+                "Dictation cannot run on this computer: its processor is too old for the \
+                 speech engine (it lacks {missing})."
+            ));
+        }
         quiet();
         // Read before any work of our own is added to it.
         let busy = self.load.busy_cores();
@@ -223,6 +230,31 @@ unsafe extern "C" fn given_up(stop: *mut std::ffi::c_void) -> bool {
     // SAFETY: `stop` is the `AtomicBool` handed over in `Whisper::read`, which outlives the
     // reading that asks.
     unsafe { &*stop.cast::<AtomicBool>() }.load(Ordering::Relaxed)
+}
+
+/// What the speech engine was built to use that this computer's processor does not have, if
+/// anything. The engine is compiled for a stated baseline (see `.cargo/config.toml`) and does
+/// not check for itself: run on less, it stops the whole application with an illegal
+/// instruction.
+fn processor_lacks() -> Option<String> {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        let missing: Vec<&str> = [
+            ("SSE4.2", std::arch::is_x86_feature_detected!("sse4.2")),
+            ("AVX", std::arch::is_x86_feature_detected!("avx")),
+            ("AVX2", std::arch::is_x86_feature_detected!("avx2")),
+            ("FMA", std::arch::is_x86_feature_detected!("fma")),
+            ("F16C", std::arch::is_x86_feature_detected!("f16c")),
+            ("BMI2", std::arch::is_x86_feature_detected!("bmi2")),
+        ]
+        .into_iter()
+        .filter_map(|(name, present)| (!present).then_some(name))
+        .collect();
+        if !missing.is_empty() {
+            return Some(missing.join(", "));
+        }
+    }
+    None
 }
 
 /// `whisper.cpp` reports its progress on the terminal unless told where else to. Nowhere, here.

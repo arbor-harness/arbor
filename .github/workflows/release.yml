@@ -70,7 +70,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.id }}
+          # Changed whenever the speech engine must be built afresh: Cargo keeps the one it has
+          # even when the settings it is built with (.cargo/config.toml) change.
+          key: ${{ matrix.id }}-portable-speech
 
       - name: Interface packages
         working-directory: desktop

@@ -1,0 +1,11 @@
+# The speech engine (whisper.cpp, built by whisper-rs-sys) otherwise compiles itself for the
+# exact processor of the machine doing the build. An installer built that way crashes with an
+# illegal instruction on any computer whose processor lacks what the build machine's had,
+# which is how 0.2.0's dictation crashed. With this off it is built for a stated baseline
+# instead: on Intel and AMD that is AVX2, FMA, F16C and BMI2, which processors have had since
+# about 2013. `transcribe.rs` checks for the same list before the engine is first run, so keep
+# the two in step if a GGML_* setting is added here.
+#
+# Cargo does not rebuild the engine when this changes: run `cargo clean -p whisper-rs-sys`.
+[env]
+GGML_NATIVE = "OFF"
