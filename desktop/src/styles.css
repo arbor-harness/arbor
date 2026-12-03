@@ -229,8 +229,45 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+/* The line dragged to make the part above or below it taller. It is a strip a few pixels high
+   with a hairline in its middle that shows when the pointer is over it. */
+.side-splitter {
+  flex: none;
+  position: relative;
+  z-index: 1;
+  height: 9px;
+  cursor: row-resize;
+  touch-action: none;
+}
+.side-splitter::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 4px;
+  height: 1px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background 0.12s;
+}
+.side-splitter:hover::after,
+body.is-resizing-rows .side-splitter:active::after {
+  height: 2px;
+  top: 3.5px;
+  background: var(--accent);
+}
+/* While dragging, the pointer keeps its shape and nothing under it gets selected. */
+body.is-resizing-rows {
+  cursor: row-resize;
+  user-select: none;
+}
+/* Right above the foot, the splitter sits on the foot's own top border. */
+.side-splitter + .side-foot {
+  margin-top: -5px;
+}
+
 .side-label {
-  margin: 18px 9px 6px;
+  margin: 9px 9px 6px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.06em;

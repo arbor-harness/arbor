@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { Bot, CalendarClock, Cpu, Folder, Mic, Plug, Plus, ScrollText, SquareKanban, Workflow } from 'lucide-react';
 import { chosenModel, dictationProblem, useDictation } from '../dictation';
 import { isShown, limitsOf } from '../limits';
@@ -37,6 +37,15 @@ export function Sidebar() {
     .filter((card) => runs[card.id])
     .sort((a, b) => SESSION_ORDER[a.column] - SESSION_ORDER[b.column] || a.id - b.id);
 
+  // The list of projects and the foot can each be made taller or shorter by dragging the line
+  // beside it. Whatever room they are given comes out of the sessions, which never go below
+  // their own least height.
+  const projectsRef = useRef<HTMLDivElement>(null);
+  const sessionsRef = useRef<HTMLDivElement>(null);
+  const footRef = useRef<HTMLDivElement>(null);
+  const projectsHeight = useDragHeight('arbor-side-projects', PROJECTS_MIN, projectsRef, sessionsRef, 1);
+  const footHeight = useDragHeight('arbor-side-foot', FOOT_MIN, footRef, sessionsRef, -1);
+
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -57,7 +66,7 @@ export function Sidebar() {
         </button>
         {/* One board per folder, listed even when there is only one. The list scrolls by itself
             when it is long, so that it never pushes the sessions out of sight. */}
-        <div className="nav-projects">
+        <div className="nav-projects" ref={projectsRef} style={projectsHeight.style}>
           {projects.map((p) => (
             <button
               type="button"
@@ -113,8 +122,11 @@ export function Sidebar() {
         </button>
       </nav>
 
+      <Splitter drag={projectsHeight} label="Drag to make the list of projects taller or shorter. Double-click to fit it again." />
       <div className="side-label">Sessions</div>
-      <div className="sessions">
+      {/* Once something beside them has been dragged, the sessions keep only their own least
+          height rather than a share of the window, so that the drag has room to go. */}
+      <div className="sessions" ref={sessionsRef} style={projectsHeight.style || footHeight.style ? { minHeight: SESSIONS_MIN } : undefined}>
         {sessions.length === 0 && <p className="side-empty">Features you start show up here with their agents.</p>}
         {sessions.map((card) => {
           const run = runs[card.id];
@@ -148,7 +160,8 @@ export function Sidebar() {
         })}
       </div>
 
-      <div className="side-foot">
+      <Splitter drag={footHeight} label="Drag to make this part taller or shorter. Double-click to fit it again." />
+      <div className="side-foot" ref={footRef} style={footHeight.style}>
         <SystemPromptRow />
         <ServersRow />
         <LocalRow />
@@ -186,6 +199,99 @@ export function Sidebar() {
         ))}
       </div>
     </aside>
+  );
+}
+
+/** The least height the list of projects can be dragged to: one row. */
+const PROJECTS_MIN = 28;
+/** The least height the foot can be dragged to. */
+const FOOT_MIN = 96;
+/** The least the sessions are left with when something beside them is dragged taller. */
+const SESSIONS_MIN = 132;
+
+interface DragHeight {
+  style: { height: number; minHeight: number } | undefined;
+  start: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  reset: () => void;
+}
+
+function rememberedHeight(key: string): number | null {
+  try {
+    const kept = Number(localStorage.getItem(key));
+    return Number.isFinite(kept) && kept > 0 ? kept : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberHeight(key: string, height: number | null): void {
+  try {
+    if (height === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, String(Math.round(height)));
+  } catch {
+    // Nowhere to keep it: the part fits what it holds again next time.
+  }
+}
+
+/**
+ * A height set by dragging, kept from one start of Arbor to the next. `direction` is 1 when
+ * dragging down makes the part taller, and -1 when dragging up does. Until it is dragged, the
+ * part is as tall as what it holds.
+ */
+function useDragHeight(
+  key: string,
+  min: number,
+  part: RefObject<HTMLElement | null>,
+  sessions: RefObject<HTMLElement | null>,
+  direction: 1 | -1,
+): DragHeight {
+  const [height, setHeight] = useState<number | null>(() => rememberedHeight(key));
+  const start = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const element = part.current;
+    if (!element || event.button !== 0) return;
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    const from = event.clientY;
+    const was = element.getBoundingClientRect().height;
+    // As far as it can grow before the sessions would go below their least height.
+    const room = Math.max(0, (sessions.current?.getBoundingClientRect().height ?? 0) - SESSIONS_MIN);
+    const max = Math.max(min, was + room);
+    let now = was;
+    const move = (e: PointerEvent) => {
+      now = Math.min(max, Math.max(min, was + direction * (e.clientY - from)));
+      setHeight(now);
+    };
+    const end = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', end);
+      handle.removeEventListener('pointercancel', end);
+      document.body.classList.remove('is-resizing-rows');
+      rememberHeight(key, now);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+    document.body.classList.add('is-resizing-rows');
+  };
+  const reset = () => {
+    setHeight(null);
+    rememberHeight(key, null);
+  };
+  return { style: height === null ? undefined : { height: Math.max(min, height), minHeight: min }, start, reset };
+}
+
+/** The line between two parts of the sidebar, which is dragged to move it. */
+function Splitter({ drag, label }: { drag: DragHeight; label: string }) {
+  return (
+    <div
+      className={`side-splitter ${drag.style ? 'is-set' : ''}`}
+      role="separator"
+      aria-orientation="horizontal"
+      title={label}
+      onPointerDown={drag.start}
+      onDoubleClick={drag.reset}
+    />
   );
 }
 
