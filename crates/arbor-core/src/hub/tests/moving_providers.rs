@@ -30,6 +30,7 @@ async fn agents_at_work_are_moved_to_another_provider_and_told_what_was_said() {
 
     // Asked for in the middle of a turn, it waits for the turn to end.
     f.hub.command(Command::SendMessage {
+        images: Vec::new(),
         id: card.id,
         text: "Also add filters".into(),
     });

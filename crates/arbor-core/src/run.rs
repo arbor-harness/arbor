@@ -465,14 +465,21 @@ impl Run {
         };
         for item in self.tree.node(ROOT).transcript.items() {
             match &item.entry {
-                Entry::User { text, from } => {
+                Entry::User { text, from, images } => {
                     flush(&mut tools, &mut parts);
                     let who = match from {
                         Sender::Person => "The person",
                         Sender::Schedule => "A question the person scheduled",
                         Sender::Tools => "Sent through Arbor's tools",
                     };
-                    parts.push(format!("{who}:\n{}", clip(text, MESSAGE)));
+                    let mut part = format!("{who}:\n{}", clip(text, MESSAGE));
+                    // Seen by the architect it was sent to, and not passed on here.
+                    match images.len() {
+                        0 => {}
+                        1 => part.push_str("\n[An image was sent with this.]"),
+                        many => part.push_str(&format!("\n[{many} images were sent with this.]")),
+                    }
+                    parts.push(part);
                 }
                 Entry::Text {
                     kind: TextKind::Assistant,
