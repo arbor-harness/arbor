@@ -1,12 +1,14 @@
-// Changing what one agent of a team at work runs on: its model, and how hard it thinks.
+// Changing what one agent of a team at work runs on: its model, how hard it thinks, and for the
+// architect, and so the whole team, which provider.
 
 import { Check, ChevronDown } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { shortModel } from '../format';
 import { defaultLine, effortName, effortOn, effortsFor, findModel, usualModel } from '../models';
 import { useStore } from '../store';
-import { kindOf } from '../team';
+import { inOrder, kindOf, moveTeam } from '../team';
 import type { Card, NodeView, RunView, TeamDesign } from '../types';
+import { ProviderProblem } from './Accounts';
 import { Modal } from './Dialogs';
 import { EffortPicker, ModelPicker } from './Models';
 import { Button, Chip, Field } from './ui';
@@ -45,6 +47,20 @@ function takes(run: RunView, kind: string, worker: string | null): string {
 }
 
 /**
+ * What moving the whole team to the provider called `label` takes. A conversation belongs to
+ * the CLI that had it, so the architect on the new one is told what was said instead.
+ */
+function moves(run: RunView, label: string, back: boolean): string {
+  const told = back
+    ? 'This conversation was had there, so it is picked up as it is.'
+    : `A conversation cannot go from one provider to another, so Arbor tells the architect on ${label} what was said in this one and where the work stands, and it carries on from there.`;
+  if (!run.live) return `These agents have stopped. Continue the feature to carry on, on ${label}. ${told}`;
+  return `Arbor starts the agents again on ${label} as soon as none of them is in the middle of anything. ${
+    run.status === 'working' ? 'Stop the turn to have that sooner. ' : ''
+  }${told} Workers lose the models chosen for them unless ${label} has the same ones.`;
+}
+
+/**
  * What the agent at `node` runs on, as two buttons that change it: one for the model, and one
  * for how hard it thinks, which is changed on its own far more often. Only the architect and
  * the workers of the team have a model that is theirs to change: a helper one of them started
@@ -78,13 +94,24 @@ export function ModelSwitch({ card, run, node, onSwitch }: ModelSwitchProps) {
 
   const change = (next: Chosen) => {
     setOpen(null);
+    const to = next.provider;
+    if (architect && to !== undefined && to !== team.provider) {
+      // The whole team goes with its architect, as it would if the team were edited.
+      onSwitch((team) => ({
+        ...moveTeam(team, to, kindOf(providers, to) === kindOf(providers, team.provider)),
+        architect_model: next.model,
+        architect_effort: next.effort,
+      }));
+      send({ type: 'set_provider', id: card.id, provider: to, model: next.model, effort: next.effort });
+      return;
+    }
     if (next.model === chosen.model && next.effort === chosen.effort) return;
     onSwitch((team) =>
       architect
         ? { ...team, architect_model: next.model, architect_effort: next.effort }
-        : { ...team, workers: team.workers.map((role) => (role.name === worker!.name ? { ...role, ...next } : role)) },
+        : { ...team, workers: team.workers.map((role) => (role.name === worker!.name ? { ...role, model: next.model, effort: next.effort } : role)) },
     );
-    send({ type: 'set_agent_model', id: card.id, worker: architect ? null : worker!.name, ...next });
+    send({ type: 'set_agent_model', id: card.id, worker: architect ? null : worker!.name, model: next.model, effort: next.effort });
   };
 
   return (
@@ -93,7 +120,7 @@ export function ModelSwitch({ card, run, node, onSwitch }: ModelSwitchProps) {
         type="button"
         className="chip chip-button"
         onClick={() => setOpen('model')}
-        title={`Change the model the ${who} runs on`}
+        title={architect && providers.length > 1 ? 'Change the model the architect runs on, or move the team to another provider' : `Change the model the ${who} runs on`}
         aria-haspopup="dialog"
       >
         <span>{model || 'Default model'}</span>
@@ -214,6 +241,8 @@ function EffortMenu({ levels, usual, value, note, onPick, onClose }: EffortMenuP
 interface Chosen {
   model: string | null;
   effort: string | null;
+  /** The provider to move the whole team to, when it is the architect's that is changed. */
+  provider?: string;
 }
 
 interface SwitchDialogProps {
@@ -230,15 +259,26 @@ interface SwitchDialogProps {
 
 function SwitchDialog({ card, run, kind, worker, chosen, onClose, onChange }: SwitchDialogProps) {
   const providers = useStore((s) => s.providers);
-  const models = providers.find((p) => p.id === card.team.provider)?.models ?? [];
+  const here = card.team.provider;
+  const [next, setNext] = useState<Chosen>({ ...chosen, provider: here });
+  // Only the architect's provider is changed here, and the whole team's with it.
+  const on = (worker === null && next.provider) || here;
+  const provider = providers.find((p) => p.id === on);
+  const models = provider?.models ?? [];
   const usual = usualModel(models);
   // The model the architect runs on, which a worker with none of its own runs on too.
   const leading = card.team.architect_model ? findModel(models, card.team.architect_model) : usual;
   const inherited = worker === null ? usual : leading;
-  const [next, setNext] = useState<Chosen>(chosen);
-  const same = next.model === chosen.model && next.effort === chosen.effort;
+  const moving = on !== here;
+  const same = !moving && next.model === chosen.model && next.effort === chosen.effort;
 
-  const when = takes(run, kind, worker);
+  const when = moving ? moves(run, provider?.label ?? on, card.moved_from?.provider === on) : takes(run, kind, worker);
+  const move = (to: string) => {
+    if (to === here) return setNext({ ...chosen, provider: here });
+    // One CLI's model names mean nothing to another; another account of the same CLI has them.
+    const alike = kindOf(providers, to) === kind;
+    setNext(alike ? { ...next, provider: to } : { model: null, effort: null, provider: to });
+  };
 
   return (
     <Modal
@@ -247,13 +287,27 @@ function SwitchDialog({ card, run, kind, worker, chosen, onClose, onChange }: Sw
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={same} onClick={() => onChange(next)}>
-            Change
+          <Button variant="primary" disabled={same || (moving && provider?.status !== 'ready')} onClick={() => onChange(next)}>
+            {moving ? 'Move' : 'Change'}
           </Button>
         </>
       }
     >
       <div className="switch-fields">
+        {worker === null && providers.length > 1 && (
+          <Field label="Runs on" hint="The whole team runs on this account. Choose another to carry on there, for instance when this one’s limits have run out.">
+            <select aria-label="Runs on" value={on} onChange={(event) => move(event.target.value)}>
+              {inOrder(providers).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                  {p.needs_sign_in ? ' (not signed in)' : p.status === 'unavailable' ? ' (not set up)' : p.account ? `: ${p.account}` : ''}
+                </option>
+              ))}
+              {!providers.some((p) => p.id === here) && <option value={here}>{here} (not available)</option>}
+            </select>
+            {moving && <ProviderProblem provider={provider} />}
+          </Field>
+        )}
         <Field label="Model">
           <ModelPicker
             models={models}

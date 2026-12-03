@@ -150,6 +150,11 @@ export interface Card extends CardDraft {
   column: Column;
   /** Set once the card has a conversation, which can then be continued or asked questions. */
   session: string | null;
+  /**
+   * Where its conversation was had, when the card has since been moved to another provider and
+   * has said nothing there yet. Continued, the architect there is told what was said.
+   */
+  moved_from?: { provider: string; session: string | null } | null;
   /** Where the work stands, in the architect's own words, as it last noted it. */
   progress: ProgressNote | null;
   /** The notes before the current one, oldest first. */
@@ -686,6 +691,8 @@ export type Command =
    * name. Null leaves the choice to the CLI, or for a worker to the architect.
    */
   | { type: 'set_agent_model'; id: number; worker: string | null; model: string | null; effort: string | null }
+  /** Move a feature to another provider, its architect on this model and effort there. */
+  | { type: 'set_provider'; id: number; provider: string; model: string | null; effort: string | null }
   /**
    * Set up a tool server for every agent to use, or with an id change the one there is. With a
    * `request` number of the asker's own, whether it was saved is answered under that number.

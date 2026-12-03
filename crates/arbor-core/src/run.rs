@@ -15,6 +15,7 @@ use crate::event::{
 use crate::history::Record;
 use crate::images::{self, Image};
 use crate::plan::{self, Progress};
+use crate::event::TextKind;
 use crate::transcript::{Answer, Entry, Sender};
 use crate::tree::{AgentTree, NodeId, NodeState, ROOT};
 
@@ -349,6 +350,20 @@ impl Run {
              while you were working, and everything in progress was stopped with it. Nothing \
              you had finished is lost: it is in this conversation and on disk.\n",
         );
+        told.push_str(&self.cut_workers(cut));
+        if let Some(note) = note.map(str::trim).filter(|note| !note.is_empty()) {
+            told.push_str(&format!("\nYour last note of where the work stood:\n{note}\n"));
+        }
+        told.push_str(
+            "\nLook at the state of the files first, then carry on from where this stopped. Do \
+             not start the work over, and do not wait to be asked.",
+        );
+        Some(told)
+    }
+
+    /// The workers that were stopped part-way, and on what, as an agent is told of them.
+    fn cut_workers(&self, cut: &Cut) -> String {
+        let mut told = String::new();
         if !cut.workers.is_empty() {
             told.push_str("\nThese workers were stopped before they finished:\n");
             for &id in &cut.workers {
@@ -374,14 +389,136 @@ impl Run {
                  a task that still needs doing needs a new worker.\n",
             );
         }
+        told
+    }
+
+    /// What to tell an architect on another provider that takes this session over. A
+    /// conversation cannot go from one CLI to another, so the new architect is given what was
+    /// said in it instead: the person's messages and the architect's answers, with the tools
+    /// used in between named in a line, then what was cut off if anything was, and `note`, the
+    /// last account of where the work stood. `from` is what people call the provider it was
+    /// had on. A long conversation keeps how it began and its latest part.
+    pub fn moved(&self, from: &str, note: Option<&str>) -> String {
+        let mut told = format!(
+            "[Sent automatically by Arbor, not typed by the person.] You are taking over work \
+             that is already under way. Until now its architect ran on {from}. The person has \
+             moved the work to you, and that conversation could not come with it, so what was \
+             said in it is written out below. Everything it changed is on disk, in the folder \
+             you are working in.\n",
+        );
+        let said = self.said();
+        if !said.is_empty() {
+            told.push_str("\nThe conversation so far, oldest first:\n\n");
+            told.push_str(&said);
+        }
+        if let Some(cut) = &self.cut {
+            if cut.mid_turn {
+                told.push_str("\nThe architect was stopped in the middle of its turn.\n");
+            }
+            told.push_str(&self.cut_workers(cut));
+        }
         if let Some(note) = note.map(str::trim).filter(|note| !note.is_empty()) {
-            told.push_str(&format!("\nYour last note of where the work stood:\n{note}\n"));
+            told.push_str(&format!(
+                "\nThe last note of where the work stood:\n{note}\n"
+            ));
         }
         told.push_str(
-            "\nLook at the state of the files first, then carry on from where this stopped. Do \
-             not start the work over, and do not wait to be asked.",
+            "\nLook at the state of the files first: what is changed and not committed, and the \
+             latest commits. Do not start the work over. If something was under way, or the \
+             last thing the person said has not been dealt with, go on with it now without \
+             waiting to be asked. If everything asked for was finished, say in a few lines \
+             where things stand and wait for the person.",
         );
-        Some(told)
+        told
+    }
+
+    /// The architect's conversation in words: who said what, oldest first.
+    fn said(&self) -> String {
+        /// The most of one message that is passed on, and of the whole conversation.
+        const MESSAGE: usize = 6_000;
+        const WHOLE: usize = 60_000;
+        /// How many tools used in a row are named, before the rest are only counted.
+        const TOOLS_NAMED: usize = 8;
+
+        let clip = |text: &str, most: usize| {
+            let text = text.trim();
+            let mut clipped: String = text.chars().take(most).collect();
+            if text.chars().count() > most {
+                clipped.push('…');
+            }
+            clipped
+        };
+        let mut parts: Vec<String> = Vec::new();
+        let mut tools: Vec<String> = Vec::new();
+        let flush = |tools: &mut Vec<String>, parts: &mut Vec<String>| {
+            if tools.is_empty() {
+                return;
+            }
+            let more = tools.len().saturating_sub(TOOLS_NAMED);
+            let mut line = format!("[The architect used tools: {}", tools[..tools.len() - more].join("; "));
+            if more > 0 {
+                line.push_str(&format!("; and {more} more"));
+            }
+            line.push(']');
+            parts.push(line);
+            tools.clear();
+        };
+        for item in self.tree.node(ROOT).transcript.items() {
+            match &item.entry {
+                Entry::User { text, from } => {
+                    flush(&mut tools, &mut parts);
+                    let who = match from {
+                        Sender::Person => "The person",
+                        Sender::Schedule => "A question the person scheduled",
+                        Sender::Tools => "Sent through Arbor's tools",
+                    };
+                    parts.push(format!("{who}:\n{}", clip(text, MESSAGE)));
+                }
+                Entry::Text {
+                    kind: TextKind::Assistant,
+                    text,
+                    ..
+                } if !text.trim().is_empty() => {
+                    flush(&mut tools, &mut parts);
+                    parts.push(format!("The architect:\n{}", clip(text, MESSAGE)));
+                }
+                Entry::Tool { name, summary, .. } => {
+                    let summary = clip(summary, 120);
+                    tools.push(if summary.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{name}: {summary}")
+                    });
+                }
+                _ => {}
+            }
+        }
+        flush(&mut tools, &mut parts);
+        // Too long to pass on whole: how it began, which is what was asked for, and as much
+        // of its latest part as there is room for.
+        let size = |part: &String| part.chars().count() + 2;
+        if parts.iter().map(size).sum::<usize>() > WHOLE && parts.len() > 2 {
+            let mut room = WHOLE.saturating_sub(size(&parts[0]));
+            let mut from = parts.len();
+            while from > 1 && size(&parts[from - 1]) <= room {
+                room -= size(&parts[from - 1]);
+                from -= 1;
+            }
+            // The latest thing said is passed on whatever its length.
+            from = from.min(parts.len() - 1);
+            let left_out = from - 1;
+            if left_out > 0 {
+                parts.splice(
+                    1..from,
+                    [format!("[{left_out} parts of the conversation between these are left out, for length.]")],
+                );
+            }
+        }
+        let mut said = parts.join("\n\n");
+        if !said.is_empty() {
+            said.push('\n');
+        }
+        said
     }
 
     /// The stage of the plan the agent at `node` belongs to: its own role's, or failing that
@@ -786,6 +923,67 @@ mod tests {
         // Rebuilding it left nothing owed to the history it came from.
         let mut restored = restored;
         assert!(restored.take_unkept().is_empty());
+    }
+
+    #[test]
+    fn an_architect_taking_over_on_another_provider_is_told_what_was_said() {
+        let live = at_work();
+        let told = live.moved("Claude Code", Some("Done: the lexer.\nLeft: the parser."));
+        assert!(told.starts_with("[Sent automatically by Arbor"), "{told}");
+        assert!(told.contains("ran on Claude Code"), "{told}");
+        // Who said what, in order, and where the work stood.
+        let person = told.find("The person:\nBuild the parser.").expect(&told);
+        let architect = told.find("The architect:\n").expect(&told);
+        assert!(person < architect, "{told}");
+        assert!(told.contains("hand this"), "{told}");
+        assert!(told.contains("Done: the lexer.\nLeft: the parser."), "{told}");
+        assert!(told.contains("Do not start the work over"), "{told}");
+
+        // Cut off first, it is told that too, with the workers that were stopped.
+        let mut live = at_work();
+        let restored = Run::restored("architect", live.take_unkept()).unwrap();
+        let told = restored.moved("Claude Code", None);
+        assert!(told.contains("stopped in the middle of its turn"), "{told}");
+        assert!(told.contains("- builder, on \"Write the parser\""), "{told}");
+    }
+
+    #[test]
+    fn a_long_conversation_is_handed_over_by_how_it_began_and_its_latest_part() {
+        let mut run = Run::unstarted("architect", &[], &[]);
+        run.tree.push_user("Build the parser.");
+        for turn in 0..40 {
+            run.apply(AgentEvent::TurnStarted);
+            for tool in 0..12 {
+                let id = format!("t{turn}-{tool}");
+                run.apply(AgentEvent::ToolCall {
+                    id: id.clone(),
+                    name: "Bash".into(),
+                    summary: format!("make step-{tool}"),
+                    input: serde_json::json!({}),
+                    parent: None,
+                });
+                run.apply(AgentEvent::ToolResult {
+                    id,
+                    output: "ok".into(),
+                    is_error: false,
+                });
+            }
+            run.apply(text(&format!("m{turn}"), &format!("Answer {turn}. {}", "x".repeat(9_000)), None));
+            run.apply(finished());
+            run.tree.push_user(format!("Message {turn}."));
+        }
+        let told = run.moved("Codex", None);
+        assert!(told.chars().count() < 70_000, "{}", told.chars().count());
+        assert!(told.contains("The person:\nBuild the parser."));
+        assert!(told.contains("Message 39."), "the latest thing said");
+        assert!(told.contains("Answer 39."));
+        assert!(!told.contains("Answer 0."), "the middle is left out");
+        assert!(told.contains("are left out, for length"));
+        // Tools are named in a line, the first few of a long row of them.
+        assert!(told.contains("[The architect used tools: Bash: make step-0;"), "{told}");
+        assert!(told.contains("; and 4 more]"));
+        // No one message is passed on at its full length.
+        assert!(!told.contains(&"x".repeat(6_001)));
     }
 
     #[test]

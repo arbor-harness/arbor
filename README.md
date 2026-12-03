@@ -151,6 +151,17 @@ and `--provider gemini` on Gemini.
   worker's new model and uses it for that worker's next task. Anything else is fixed when the
   agents start, so Arbor starts them again with their conversation kept, as soon as none of
   them is in the middle of anything; a message sent meanwhile is held and delivered.
+- **Changing provider at work.** The same button on the architect's terminal moves the whole
+  team to another provider or another account, under *Runs on*: from Gemini to Claude Code,
+  from Claude Code to Codex, or to a second account when the first has run out of its limits.
+  A conversation belongs to the CLI that had it and cannot follow, so Arbor starts the agents
+  on the new provider, as soon as none of them is in the middle of anything, and tells the
+  architect there what was said so far: your messages and the architect's answers, the tools
+  it used in a line each, and its last note of where the work stood. A very long conversation
+  is passed on by how it began and its latest part. The terminal stays the one it was, with
+  everything said before still in it. Workers keep their models only between accounts of the
+  same CLI. Agents that had stopped are moved when the feature is continued. Moved back before
+  anything was said on the new provider, the feature picks its own conversation up again.
 - **Stages.** A team can be given the order to work in. Each stage has its workers, who work
   side by side; the stages follow one another; and a stage can send the work back to an earlier
   one for as long as it finds problems, up to a number of times you set. That is how a team

@@ -22,7 +22,9 @@ use crate::agent::{
     AgentController, AgentSpec, PermissionMode, Provider, ProviderInfo, ProviderStatus, Role,
     ServerReport, SignIn, ToolServer, WorkerModels,
 };
-use crate::board::{Account, Board, Card, CardDraft, Column, OwnServer, ProgressNote, TeamDesign};
+use crate::board::{
+    Account, Board, Card, CardDraft, Column, Moved, OwnServer, ProgressNote, TeamDesign,
+};
 use crate::changes;
 use crate::shipped::{self, Shipped};
 use crate::history::{History, Record};
@@ -212,6 +214,18 @@ pub enum Command {
         id: u64,
         #[serde(default)]
         worker: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+    },
+    /// Move a card to another provider, with the `model` and `effort` its architect runs on
+    /// there. What was said so far cannot go from one CLI to another, so the architect there is
+    /// told it. Agents at work are started again on the new provider as soon as none of them
+    /// is in the middle of anything; stopped ones are when the card is next continued.
+    SetProvider {
+        id: u64,
+        provider: String,
         #[serde(default)]
         model: Option<String>,
         #[serde(default)]
@@ -1403,7 +1417,7 @@ struct Tracked {
     sent: Option<RunView>,
     /// Per node, the newest transcript revision already sent.
     sent_revisions: Vec<u64>,
-    /// Whether these agents are to be started again for a change of model or effort.
+    /// Whether these agents are to be started again for a change of model, effort or provider.
     switch: Switch,
     /// Since when they have had nothing under way with that still to do.
     quiet_since: Option<Instant>,
@@ -1912,6 +1926,12 @@ impl State {
                 model,
                 effort,
             } => self.set_agent_model(id, worker.as_deref(), model, effort),
+            Command::SetProvider {
+                id,
+                provider,
+                model,
+                effort,
+            } => self.set_provider(id, &provider, model, effort),
             Command::SetSessionPrompt { text } => {
                 // The application's own words, given back, are no change of the person's.
                 let text = text
@@ -2521,7 +2541,13 @@ impl State {
             .find(|known| known.id == card.team.provider)
             .map(|known| known.models.clone())
             .unwrap_or_default();
-        if resume {
+        // Its conversation was had on another provider, which this one cannot pick up: its
+        // architect starts a new one, and is told what was said in the old.
+        let moved = card
+            .moved_from
+            .clone()
+            .filter(|_| resume && card.session.is_none());
+        if resume && moved.is_none() {
             let Some(session) = &card.session else {
                 return Err(format!(
                     "\"{}\" has no earlier conversation to continue.",
@@ -2602,6 +2628,28 @@ impl State {
         let prompt = provider.brief(&spec);
 
         let (mut run, events) = Run::start(provider.as_ref(), &spec, ROOT_TITLE);
+        // Moving to a provider that cannot be started must not cost what was said so far,
+        // which is all its next architect could be told.
+        if moved.is_some() && !run.is_live() {
+            let why = run
+                .tree
+                .root()
+                .transcript
+                .items()
+                .iter()
+                .rev()
+                .find_map(|item| match &item.entry {
+                    Entry::Notice { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            self.forget_callers(id, generation);
+            return Err(format!(
+                "\"{}\" could not be started on {}. {why}",
+                card.title,
+                provider.label()
+            ));
+        }
         let previous = self.runs.remove(&id);
         if let Some(previous) = &previous {
             self.forget_callers(id, previous.generation);
@@ -2619,9 +2667,24 @@ impl State {
                 let handover = previous
                     .run
                     .handover(card.progress.as_ref().map(ProgressNote::told).as_deref());
+                let taken_over = moved.as_ref().map(|moved| {
+                    let note = card.progress.as_ref().map(ProgressNote::told);
+                    previous.run.moved(&self.label_of(&moved.provider), note.as_deref())
+                });
                 run.continue_from(previous.run);
                 run.launched(&spec, true, prompt);
                 match handover {
+                    _ if taken_over.is_some() => {
+                        run.remind(
+                            &taken_over.unwrap_or_default(),
+                            &format!(
+                                "Now on {}. A conversation cannot go from one provider to \
+                                 another, so Arbor told the architect here what was said in \
+                                 this one, and where the work stands.",
+                                provider.label()
+                            ),
+                        );
+                    }
                     Some(told) => {
                         run.remind(
                             &told,
@@ -2651,7 +2714,37 @@ impl State {
                     history.forget(id);
                 }
                 run.launched(&spec, resumed, prompt);
-                if resumed {
+                if let Some(moved) = &moved {
+                    // Nothing is left of what was said but the feature itself and its note.
+                    let mut told = format!(
+                        "[Sent automatically by Arbor, not typed by the person.] You are taking \
+                         over work that is already under way. Until now its architect ran on \
+                         {}. The person has moved the work to you, and that conversation could \
+                         not come with it. Everything it changed is on disk, in the folder you \
+                         are working in. This is what was asked for:\n\n{}\n",
+                        self.label_of(&moved.provider),
+                        card.brief()
+                    );
+                    if let Some(note) = &card.progress {
+                        told.push_str(&format!(
+                            "\nThe last note of where the work stood:\n{}\n",
+                            note.told()
+                        ));
+                    }
+                    told.push_str(
+                        "\nLook at the state of the files first, then carry on from where the \
+                         work stopped. Do not start it over.",
+                    );
+                    run.remind(
+                        &told,
+                        &format!(
+                            "Now on {}. Arbor told the architect here what was asked for and \
+                             where the work stands. What was said before this point is not \
+                             shown here.",
+                            provider.label()
+                        ),
+                    );
+                } else if resumed {
                     run.notice(
                         NoticeLevel::Info,
                         "Continuing the earlier conversation. What was said before this point is not shown here.",
@@ -2886,10 +2979,16 @@ impl State {
             AgentEvent::SessionStarted(info) => {
                 // Remembered on the card, so the conversation can be continued or asked
                 // questions after the app has been closed.
+                // Not for agents still at work on a provider the card has been moved from:
+                // that conversation is not one its new provider could pick up.
                 if let Some(saved) = self.board.card_mut(card)
-                    && saved.session.as_deref() != Some(info.session_id.as_str())
+                    && saved.team.provider == tracked.provider
+                    && (saved.moved_from.is_some()
+                        || saved.session.as_deref() != Some(info.session_id.as_str()))
                 {
                     saved.session = Some(info.session_id.clone());
+                    // From here on the conversation is this provider's own.
+                    saved.moved_from = None;
                     self.board_dirty = true;
                 }
             }
@@ -3146,6 +3245,133 @@ impl State {
                     tracked.quiet_since = None;
                 }
             }
+        }
+        self.keep_card(id);
+    }
+
+    /// What people call the provider named `name`, or failing that its name.
+    fn label_of(&self, name: &str) -> String {
+        self.provider(name)
+            .map_or_else(|| name.to_owned(), |provider| provider.label().to_owned())
+    }
+
+    /// Move the feature `id` to `provider`, with its architect on `model` at `effort` there. It
+    /// is saved with the feature whatever happens next. Agents at work are started again on
+    /// the new provider once none of them is in the middle of anything, and its architect is
+    /// told what was said so far, since the conversation itself cannot follow.
+    fn set_provider(
+        &mut self,
+        id: u64,
+        provider: &str,
+        model: Option<String>,
+        effort: Option<String>,
+    ) {
+        let Some(from) = self.board.card(id).map(|card| card.team.provider.clone()) else {
+            return;
+        };
+        if from == provider {
+            return self.set_agent_model(id, None, model, effort);
+        }
+        let Some(to) = self.provider(provider) else {
+            return self.notify(
+                NoticeLevel::Error,
+                &format!("This copy of Arbor does not have \"{provider}\" to run agents on."),
+            );
+        };
+        let chosen = |text: Option<String>| {
+            text.map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty())
+        };
+        let (model, effort) = (chosen(model), chosen(effort));
+        let same_kind = self.same_kind(&from, provider);
+        // A session on the provider being left that has not been given an id yet is still a
+        // conversation to tell the next architect of.
+        let ran = self
+            .runs
+            .get(&id)
+            .filter(|tracked| tracked.provider == from)
+            .map(|tracked| tracked.run.session_id().map(str::to_owned));
+        let Some(card) = self.board.card_mut(id) else {
+            return;
+        };
+        card.run_on(provider);
+        if let Some(session) = ran
+            && !card.has_conversation()
+        {
+            card.moved_from = Some(Moved {
+                provider: from.clone(),
+                session,
+            });
+        }
+        card.team.architect_model = model.clone();
+        card.team.architect_effort = effort.clone();
+        if !same_kind {
+            // The names of one CLI's models mean nothing to another: its workers run on the
+            // architect's until they are given models of the new one.
+            for worker in &mut card.team.workers {
+                let elsewhere = worker
+                    .runs_on
+                    .as_deref()
+                    .is_some_and(|on| !on.trim().is_empty() && on != provider);
+                if !elsewhere {
+                    worker.model = None;
+                    worker.effort = None;
+                    worker.runs_on = None;
+                }
+            }
+        }
+        let told = card.has_conversation();
+        self.board_dirty = true;
+
+        let on = format!(
+            "{}, on {}{}",
+            to.label(),
+            model.as_deref().unwrap_or("its usual model"),
+            effort
+                .as_deref()
+                .map(|effort| format!(" at {effort} effort"))
+                .unwrap_or_default()
+        );
+        let Some(tracked) = self.runs.get_mut(&id) else {
+            return;
+        };
+        tracked.dirty = true;
+        if !tracked.run.is_live() {
+            tracked.run.notice(
+                NoticeLevel::Info,
+                &format!(
+                    "This feature now runs on {on}. {}",
+                    if told {
+                        "Continue it to carry on there: a conversation cannot go from one \
+                         provider to another, so Arbor tells the architect there what was said \
+                         in this one."
+                    } else {
+                        "It is used when the feature is started."
+                    }
+                ),
+            );
+            return self.keep_card(id);
+        }
+        let quiet = tracked.quiet();
+        let when = if quiet {
+            "The agents are being started again there."
+        } else {
+            "The agents are started again there as soon as none of them is in the middle of \
+             anything; stop the turn to have that sooner."
+        };
+        let how = if tracked.provider == provider {
+            // Back to where these agents have been running all along.
+            "The conversation is kept."
+        } else {
+            "A conversation cannot go from one provider to another, so Arbor tells the \
+             architect there what was said in this one."
+        };
+        tracked
+            .run
+            .notice(NoticeLevel::Info, &format!("This feature moves to {on}. {when} {how}"));
+        if tracked.switch == Switch::No {
+            tracked.switch = Switch::Pending;
+            tracked.quiet_since = None;
         }
         self.keep_card(id);
     }
@@ -3982,7 +4208,7 @@ impl State {
             let started = self
                 .board
                 .card(id)
-                .is_some_and(|card| card.session.is_some());
+                .is_some_and(Card::has_conversation);
             if !started {
                 return ToolReply::error(format!(
                     "\"{title}\" has not been started, so nobody is there to read it. Put what \
@@ -5240,6 +5466,7 @@ mod tests {
     mod agent_library;
     mod images;
     mod local_models;
+    mod moving_providers;
     mod scheduled_agents;
     mod workflows;
 

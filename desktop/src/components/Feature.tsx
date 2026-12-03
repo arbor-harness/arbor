@@ -159,7 +159,7 @@ export function Feature({ card }: { card: Card }) {
             <Button icon={<Square size={12} fill="currentColor" />} onClick={() => send({ type: 'stop_card', id: card.id })} title="Stop the architect choosing. Nothing is started.">
               Cancel
             </Button>
-          ) : card.session ? (
+          ) : card.session || card.moved_from ? (
             <>
               {/* It has a conversation: pick that up, or throw it away and begin from the brief. */}
               <Button onClick={restart}>Start again</Button>
@@ -212,7 +212,7 @@ export function Feature({ card }: { card: Card }) {
         <div className="notice-strip" role="status">
           <span>
             Arbor was closed while these agents were working. What they had done is all here, and continuing picks the work up where it stopped
-            {card.session ? '.' : ', from the brief.'}
+            {card.session || card.moved_from ? '.' : ', from the brief.'}
           </span>
           <Button
             small
@@ -220,7 +220,7 @@ export function Feature({ card }: { card: Card }) {
             icon={starting !== null ? <Spinner size={12} /> : <Play size={12} fill="currentColor" />}
             disabled={starting !== null}
             aria-busy={starting !== null}
-            onClick={() => (card.session ? send({ type: 'continue_card', id: card.id }) : start())}
+            onClick={() => (card.session || card.moved_from ? send({ type: 'continue_card', id: card.id }) : start())}
           >
             Continue
           </Button>
@@ -271,7 +271,7 @@ export function Feature({ card }: { card: Card }) {
           providerNote={
             card.session &&
             draft.team.provider !== card.team.provider && (
-              <span className="field-problem">This feature’s conversation so far belongs to the provider it was on. On its new one it starts a new conversation.</span>
+              <span className="field-problem">This feature’s conversation so far belongs to the provider it was on. Continued on its new one, the architect there is told what was said in it.</span>
             )
           }
         >
@@ -423,7 +423,7 @@ function Activity({ card, run, onSwitch }: { card: Card; run: RunView; onSwitch(
           {node.role && node.role !== node.title && <Chip>{node.role}</Chip>}
           <ModelSwitch card={card} run={run} node={node} onSwitch={onSwitch} />
           {run.switching && (
-            <Chip tone="waiting" title="The agents are started again, with the conversation kept, as soon as none of them is in the middle of anything.">
+            <Chip tone="waiting" title="The agents are started again as soon as none of them is in the middle of anything: with the conversation kept, or on another provider with what was said handed over.">
               Changes once idle
             </Chip>
           )}

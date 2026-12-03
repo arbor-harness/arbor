@@ -159,6 +159,11 @@ pub struct Card {
     /// conversation be continued after the app restarts, and be asked questions.
     #[serde(default)]
     pub session: Option<String>,
+    /// The provider this card's conversation was had on, when the card has since been pointed
+    /// at another and has had no conversation there yet. What was said cannot go from one CLI
+    /// to another, so the next architect is told it instead: see [`Card::run_on`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_from: Option<Moved>,
     /// Where the work stands, in the architect's own words, as it last noted it.
     #[serde(default)]
     pub progress: Option<ProgressNote>,
@@ -192,6 +197,17 @@ pub struct Card {
     /// That copy, once it has been made: from the feature's first start until it is taken away.
     #[serde(default)]
     pub copy: Option<OwnCopy>,
+}
+
+/// Where a card's conversation was had, for a card since pointed at another provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    /// The provider it was had on, by its name.
+    pub provider: String,
+    /// That provider's id for it, if it had got one, which only that provider can pick up
+    /// again.
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
 /// A card arriving in a column: made (in the backlog), or moved there.
@@ -261,6 +277,35 @@ impl Card {
         self.earlier_notes.push(note);
         let extra = self.earlier_notes.len().saturating_sub(EARLIER_NOTES_KEPT);
         self.earlier_notes.drain(..extra);
+    }
+
+    /// Point this card at another provider. A conversation belongs to the CLI that had it and
+    /// another cannot continue it, so the one it has is set aside, with where it was had: the
+    /// next architect is given what was said in place of the conversation itself. Pointed back
+    /// before anything was said elsewhere, it has its conversation again.
+    pub fn run_on(&mut self, provider: &str) {
+        if self.team.provider == provider {
+            return;
+        }
+        let from = std::mem::replace(&mut self.team.provider, provider.to_owned());
+        match (self.session.take(), self.moved_from.take()) {
+            (Some(session), _) => {
+                self.moved_from = Some(Moved {
+                    provider: from,
+                    session: Some(session),
+                });
+            }
+            (None, Some(moved)) if moved.provider == provider => {
+                self.session = moved.session;
+            }
+            (None, moved) => self.moved_from = moved,
+        }
+    }
+
+    /// Whether there is a conversation to go on with: one its provider can pick up, or one had
+    /// on another provider, which its next architect is told of.
+    pub fn has_conversation(&self) -> bool {
+        self.session.is_some() || self.moved_from.is_some()
     }
 
     /// How to start this card's architect.
@@ -460,6 +505,7 @@ impl Board {
             team: draft.team,
             permission_mode: draft.permission_mode,
             session: None,
+            moved_from: None,
             progress: None,
             earlier_notes: Vec::new(),
             shipped: Vec::new(),
@@ -480,10 +526,8 @@ impl Board {
         let Some(card) = self.card_mut(id) else {
             return false;
         };
-        if card.team.provider != draft.team.provider {
-            // A conversation belongs to the CLI that had it; another one cannot continue it.
-            card.session = None;
-        }
+        // A conversation belongs to the CLI that had it; another one is told what was said.
+        card.run_on(&draft.team.provider);
         card.title = draft.title;
         card.description = draft.description;
         card.images = images::checked(draft.images);
@@ -1032,7 +1076,22 @@ mod tests {
         let mut draft = draft("Old");
         draft.team.provider = "codex".into();
         board.edit(1, draft.clone());
-        assert_eq!(board.card(1).unwrap().session, None);
+        let card = board.card(1).unwrap();
+        assert_eq!(card.session, None);
+        // It is kept with where it was had, for telling the next architect what was said.
+        let moved = card.moved_from.clone().unwrap();
+        assert_eq!((moved.provider.as_str(), moved.session.as_deref()), ("claude", Some("abc")));
+        assert!(card.has_conversation());
+
+        // On to a third with nothing said on the second, it is still the first's.
+        board.card_mut(1).unwrap().run_on("gemini");
+        assert_eq!(board.card(1).unwrap().moved_from, Some(moved));
+        // Back where it was had, it is picked up as it was.
+        board.card_mut(1).unwrap().run_on("claude");
+        let card = board.card(1).unwrap();
+        assert_eq!(card.session.as_deref(), Some("abc"));
+        assert_eq!(card.moved_from, None);
+        board.edit(1, draft.clone());
 
         // Any other edit keeps the conversation.
         board.card_mut(1).unwrap().session = Some("xyz".into());
