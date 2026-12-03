@@ -10,12 +10,12 @@ import {
   useSensor,
   useSensors,
 } from '@dnd-kit/core';
-import { Clock, ExternalLink, Folder, Play, Plus, Ticket, Timer, Users, X } from 'lucide-react';
+import { Clock, ExternalLink, Folder, Play, Plus, Ticket, Timer, Users, Workflow, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { ago, count, folderName, shortModel, ticketName } from '../format';
 import { moveVerb, movesTitle, newestFirst, takenLabel, takenTitle, timeTaken, useNow } from '../moves';
 import { projectOf, projectsOf } from '../projects';
-import { shortProvider } from '../team';
+import { planLine, shortProvider } from '../team';
 import { useStore } from '../store';
 import { COLUMNS, type Card, type Column, type RunView } from '../types';
 import { Button, ToneDot, runTone, toneLabel, workingLine } from './ui';
@@ -170,6 +170,10 @@ function DraggableCard({ card, run, now }: { card: Card; run: RunView | undefine
 function CardFace({ card, run, now, lifted }: { card: Card; run: RunView | undefined; now: number; lifted?: boolean }) {
   const send = useStore((s) => s.send);
   const providers = useStore((s) => s.providers);
+  // About to start: its architect is choosing which workflow it follows.
+  const choosing = useStore((s) => s.choosing.includes(card.id));
+  // The workflow its team was laid out by, if it was and that one is still kept.
+  const workflow = useStore((s) => s.workflows.find((w) => w.id === card.team.workflow));
   const tone = runTone(run);
   const workers = card.team.workers;
   const tokens = run?.nodes.reduce((sum, node) => sum + (node.tokens ?? 0), 0) ?? 0;
@@ -182,7 +186,13 @@ function CardFace({ card, run, now, lifted }: { card: Card; run: RunView | undef
       <h3 className="card-title">{card.title}</h3>
       {card.description && <p className="card-desc">{card.description}</p>}
 
-      {run && tone !== 'none' && (
+      {choosing && (
+        <div className="card-status status-working">
+          <ToneDot tone="working" />
+          <span className="card-status-text">Architect is choosing a workflow</span>
+        </div>
+      )}
+      {!choosing && run && tone !== 'none' && (
         <div className={`card-status status-${tone}`}>
           <ToneDot tone={tone} />
           <span className="card-status-text">
@@ -221,8 +231,14 @@ function CardFace({ card, run, now, lifted }: { card: Card; run: RunView | undef
         </span>
         <span className="card-meta" title={workers.length ? workers.map((w) => `${w.name} (${w.model ?? 'default model'})`).join(', ') : 'The architect decides what help it needs'}>
           <Users size={12} />
-          {workers.length ? `Architect + ${workers.length}` : 'Architect decides'}
+          {workers.length ? `Architect + ${workers.length}` : card.team.choose_workflow ? 'Architect picks a workflow' : 'Architect decides'}
         </span>
+        {workflow && (
+          <span className="card-meta" title={`Laid out by your workflow “${workflow.name}”: ${planLine(workflow.team.stages)}`}>
+            <Workflow size={12} />
+            {workflow.name}
+          </span>
+        )}
         {card.ticket && (
           <span className="card-meta" title={`For the ticket ${card.ticket}`}>
             <Ticket size={12} />

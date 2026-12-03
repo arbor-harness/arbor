@@ -73,6 +73,25 @@ export interface TeamDesign {
   stages: Stage[];
   /** The agents from the library this team uses, by id. Read from the library at each start. */
   library: number[];
+  /** The workflow this team was laid out by, by its id, if it was. It says where the team came from and no more. */
+  workflow?: number | null;
+  /** Whether the architect is to choose a workflow for the feature when it is first started. */
+  choose_workflow?: boolean;
+}
+
+/** What a workflow is made of, as it is sent to be saved. */
+export interface WorkflowDraft {
+  /** What the person calls it: "Build and review". */
+  name: string;
+  /** What kind of work it is for. An architect asked to choose reads this to decide. */
+  description: string;
+  /** The team it gives a feature. Its provider is the one its model names belong to. */
+  team: TeamDesign;
+}
+
+/** A way of laying work out, kept to follow in any feature. Mirrors `arbor-core`'s `workflow`. */
+export interface Workflow extends WorkflowDraft {
+  id: number;
 }
 
 /** The architect's answer when asked what team it wants: the team, or why there is none. */
@@ -559,6 +578,10 @@ export interface Snapshot {
   own_server: OwnServer;
   /** The agents designed to use in any feature. */
   agents: LibraryAgent[];
+  /** The ways of laying work out kept to follow in any feature. */
+  workflows?: Workflow[];
+  /** The features about to start, their architects choosing a workflow first. */
+  choosing?: number[];
   local: LocalView;
   warnings: string[];
   disk: Disk;
@@ -592,6 +615,11 @@ export type Update = { seq: number } & (
   | { type: 'agents'; agents: LibraryAgent[] }
   /** Whether a library agent sent to be saved was: null, or why not. */
   | { type: 'agent_saved'; request: number; problem: string | null }
+  | { type: 'workflows'; workflows: Workflow[] }
+  /** Whether a workflow sent to be saved was: null, or why not. */
+  | { type: 'workflow_saved'; request: number; problem: string | null }
+  /** Which features are about to start, their architects choosing a workflow first. */
+  | { type: 'choosing'; cards: number[] }
   | { type: 'disk'; disk: Disk }
   | { type: 'local'; local: LocalView }
   /** Whether a local model sent to be saved was: null, or why not. */
@@ -660,6 +688,10 @@ export type Command =
   | { type: 'save_agent'; id: number | null; draft: AgentDraft; request: number | null }
   /** Take an agent out of the library, and out of every team that used it. */
   | { type: 'delete_agent'; id: number }
+  /** Keep a workflow, or with an id change the one there is. Answered under `request` like an agent. */
+  | { type: 'save_workflow'; id: number | null; draft: WorkflowDraft; request: number | null }
+  /** Forget a workflow. The features laid out by it keep their teams. */
+  | { type: 'delete_workflow'; id: number }
   /** Set up a local model, or with an id change the one there is. It is tried straight away. */
   | { type: 'save_local_model'; id: number | null; draft: LocalDraft; request: number | null }
   | { type: 'set_local_model_enabled'; id: number; enabled: boolean }

@@ -1,4 +1,4 @@
-import type { LibraryAgent, PermissionMode, ProviderInfo, Role, Stage, TeamDesign } from './types';
+import type { LibraryAgent, PermissionMode, ProviderInfo, Role, Stage, TeamDesign, Workflow } from './types';
 
 /** A team of one: the architect decides for itself what help to bring in. */
 export function emptyTeam(provider: string): TeamDesign {
@@ -215,6 +215,30 @@ export function moveTeam(team: TeamDesign, provider: string, sameKind = false): 
     // The order of work has nothing to do with whose models do it.
     stages: team.stages,
   };
+}
+
+/**
+ * The team a feature gets by following a workflow, on the provider chosen for the feature. The
+ * library agents every feature is given (`given`) join the workflow's own. Mirrors `team_for`
+ * in `arbor-core`'s `workflow`.
+ */
+export function teamFromWorkflow(workflow: Workflow, provider: string, sameKind: boolean, given: number[] = []): TeamDesign {
+  const moved = moveTeam(workflow.team, provider, sameKind);
+  const library = [...(moved.library ?? [])];
+  for (const id of given) if (!library.includes(id)) library.push(id);
+  return { ...moved, library, workflow: workflow.id, choose_workflow: false };
+}
+
+/** A team as a workflow keeps it: without where it came from itself, or anything left to choose. */
+export function teamForWorkflow(team: TeamDesign): TeamDesign {
+  const { workflow: _from, choose_workflow: _choose, ...kept } = team;
+  return kept;
+}
+
+/** Who a workflow puts to work, in a line: "architect + explorer, implementer, reviewer". */
+export function workersLine(team: TeamDesign, library: LibraryAgent[]): string {
+  const names = [...team.workers.map((worker) => worker.name), ...usedAgents(team, library).map((agent) => agent.name)];
+  return names.length ? `architect + ${names.join(', ')}` : 'the architect alone';
 }
 
 /** Why a team cannot be used as it is, or `null` if it can. `library` is what it uses agents from. */

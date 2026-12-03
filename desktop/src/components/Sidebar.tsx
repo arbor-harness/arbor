@@ -1,4 +1,4 @@
-import { Bot, CalendarClock, Cpu, Folder, Mic, Plug, Plus, ScrollText, SquareKanban } from 'lucide-react';
+import { Bot, CalendarClock, Cpu, Folder, Mic, Plug, Plus, ScrollText, SquareKanban, Workflow } from 'lucide-react';
 import { chosenModel, dictationProblem, useDictation } from '../dictation';
 import { projectsOf } from '../projects';
 import { useStore } from '../store';
@@ -33,6 +33,7 @@ export function Sidebar() {
   const account = useStore((s) => s.account);
   const scheduled = useStore((s) => s.schedules.filter((schedule) => schedule.enabled).length);
   const library = useStore((s) => s.agents.length);
+  const workflows = useStore((s) => s.workflows.length);
   // A session that turned out to be billed per token, by provider. Worth knowing at a glance.
   const billed = new Set(cards.filter((card) => runs[card.id]?.info?.auth.kind === 'api_key').map((card) => card.team.provider));
 
@@ -102,6 +103,16 @@ export function Sidebar() {
           <Bot size={16} />
           <span>Agents</span>
           {library > 0 && <span className="nav-count">{library}</span>}
+        </button>
+        <button
+          type="button"
+          className={`nav-item ${view.kind === 'workflows' || view.kind === 'workflow' ? 'is-active' : ''}`}
+          title="Ways of laying work out that you define once and follow in any feature"
+          onClick={() => open({ kind: 'workflows' })}
+        >
+          <Workflow size={16} />
+          <span>Workflows</span>
+          {workflows > 0 && <span className="nav-count">{workflows}</span>}
         </button>
       </nav>
 

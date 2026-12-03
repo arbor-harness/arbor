@@ -1,9 +1,9 @@
-import { FolderOpen, Play, RefreshCw, Sparkles } from 'lucide-react';
+import { FolderOpen, Play, RefreshCw, Sparkles, Workflow } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { defaultLine, effortOn, findModel, usualModel } from '../models';
 import { projectOf } from '../projects';
 import { useStore } from '../store';
-import { agentRunsOn, emptyTeam, firstProvider, inOrder, kindOf, moveTeam, permissionChoices, planLine, rememberFolder, rememberMode, rememberedFolder, rememberedMode, runByArbor, starterTeam } from '../team';
+import { agentRunsOn, emptyTeam, firstProvider, inOrder, kindOf, moveTeam, permissionChoices, planLine, rememberFolder, rememberMode, rememberedFolder, rememberedMode, runByArbor, starterTeam, teamFromWorkflow, workersLine } from '../team';
 import { titleFrom } from '../title';
 import type { PermissionMode, ProviderInfo, TeamDesign } from '../types';
 import { ProviderProblem } from './Accounts';
@@ -36,7 +36,12 @@ function NewFeatureForm() {
   // On a project's board, that project's folder.
   const project = useStore((s) => s.project);
   const [cwd, setCwd] = useState(() => project ?? (rememberedFolder() || defaultCwd));
-  const [team, setTeam] = useState<'starter' | 'suggested' | 'none'>('none');
+  const [team, setTeam] = useState<'starter' | 'suggested' | 'none' | 'workflow'>('none');
+  // The workflows kept to follow in any feature, and which this one follows: one picked here,
+  // or whichever its architect chooses when it starts.
+  const workflows = useStore((s) => s.workflows);
+  const [flow, setFlow] = useState<number | 'choose'>('choose');
+  const followed = flow === 'choose' ? undefined : workflows.find((workflow) => workflow.id === flow);
   // Whatever the last feature was given: someone who lets agents work freely means it every time.
   const [mode, setMode] = useState<PermissionMode>(rememberedMode);
   // Until one is picked, whichever provider is ready, which may only become known in a moment.
@@ -60,7 +65,16 @@ function NewFeatureForm() {
   // The team it proposed, on whichever provider is chosen now.
   const proposed = answer?.team ? moveTeam(answer.team, provider, kindOf(providers, answer.team.provider) === kind) : null;
 
-  const base = team === 'starter' ? starterTeam(provider, kind) : team === 'suggested' && proposed ? proposed : emptyTeam(provider);
+  const base: TeamDesign =
+    team === 'starter'
+      ? starterTeam(provider, kind)
+      : team === 'suggested' && proposed
+        ? proposed
+        : team === 'workflow' && followed
+          ? teamFromWorkflow(followed, provider, kindOf(providers, followed.team.provider) === kind)
+          : team === 'workflow' && workflows.length > 0
+            ? { ...emptyTeam(provider), choose_workflow: true }
+            : emptyTeam(provider);
   // The agents from the library this feature uses: the ones every feature is given and the
   // ones the architect asked for, unless ticked or unticked here by hand.
   const library = useStore((s) => s.agents);
@@ -124,7 +138,7 @@ function NewFeatureForm() {
     setPicks({ ...picks, [provider]: mine.architect ? { architect: mine.architect } : {} });
   };
 
-  const ready = title.trim() !== '' && cwd.trim() !== '' && (team !== 'suggested' || proposed !== null);
+  const ready = title.trim() !== '' && cwd.trim() !== '' && (team !== 'suggested' || proposed !== null) && (team !== 'workflow' || workflows.length > 0);
   // Pressed while still talking, it goes ahead once the last words are in.
   const [create, waiting] = useAfterSpeech((start: boolean) => {
     if (!ready) return;
@@ -232,7 +246,7 @@ function NewFeatureForm() {
 
       <div className="field">
         <span className="field-label">Team</span>
-        <div className="choices choices-three">
+        <div className="choices">
           <Choice
             selected={team === 'starter'}
             onSelect={() => setTeam('starter')}
@@ -255,7 +269,56 @@ function NewFeatureForm() {
             title="Architect decides"
             body="One agent that brings in whatever helpers it thinks the work needs."
           />
+          <Choice
+            selected={team === 'workflow'}
+            onSelect={() => setTeam('workflow')}
+            title="A workflow"
+            body="One of the ways of laying work out you keep under Workflows: pick it yourself, or let the architect choose the one that fits."
+          />
         </div>
+        {team === 'workflow' && (
+          <div className="suggestion">
+            {workflows.length === 0 ? (
+              <>
+                <p className="field-hint">You keep no workflows yet. A workflow is a team and the order it works in, set up once to follow in any feature.</p>
+                <Button
+                  small
+                  icon={<Workflow size={12} />}
+                  onClick={() => {
+                    close();
+                    useStore.getState().open({ kind: 'workflow', id: null });
+                  }}
+                >
+                  Make a workflow
+                </Button>
+              </>
+            ) : (
+              <>
+                <select aria-label="Which workflow" value={flow === 'choose' || !followed ? 'choose' : flow} onChange={(e) => setFlow(e.target.value === 'choose' ? 'choose' : Number(e.target.value))}>
+                  <option value="choose">Let the architect choose</option>
+                  {workflows.map((workflow) => (
+                    <option key={workflow.id} value={workflow.id}>
+                      {workflow.name}
+                    </option>
+                  ))}
+                </select>
+                {followed ? (
+                  <>
+                    <p className="suggestion-why">{followed.description}</p>
+                    <p className="field-hint">
+                      {workersLine(followed.team, library)}. Order of work: {planLine(followed.team.stages)}
+                    </p>
+                  </>
+                ) : (
+                  <p className="field-hint">
+                    When the feature starts, the architect reads what you wrote and chooses which of your {workflows.length === 1 ? 'workflow' : `${workflows.length} workflows`} it follows:{' '}
+                    {workflows.map((workflow) => workflow.name).join(', ')}. It says which and why in the feature’s terminal. If none fits, it decides for itself what help to bring in.
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        )}
         {team === 'suggested' && (
           <div className="suggestion" aria-live="polite">
             {suggesting ? (

@@ -4,9 +4,16 @@ import { create } from 'zustand';
 import { type Backend, connect } from './api';
 import { useDictation } from './dictation';
 import { projectOf, rememberProject, rememberProjects, rememberedProject, rememberedProjects } from './projects';
-import type { Card, Column, Command, Disk, Entry, FoundServer, Level, LibraryAgent, LocalView, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamSuggestion, Update } from './types';
+import type { Card, Column, Command, Disk, Entry, FoundServer, Level, LibraryAgent, LocalView, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamDesign, TeamSuggestion, Update, Workflow } from './types';
 
-export type View = { kind: 'board' } | { kind: 'schedules' } | { kind: 'agents' } | { kind: 'feature'; card: number };
+export type View =
+  | { kind: 'board' }
+  | { kind: 'schedules' }
+  | { kind: 'agents' }
+  | { kind: 'workflows' }
+  /** One workflow being changed, or with no id a new one being made: from `from` if a team is given, such as a feature's. */
+  | { kind: 'workflow'; id: number | null; from?: TeamDesign }
+  | { kind: 'feature'; card: number };
 
 export interface Toast {
   id: number;
@@ -73,6 +80,12 @@ interface State {
   agents: LibraryAgent[];
   /** Whether each library agent a form sent was saved, by the form's own number: null, or why not. */
   agentSaved: Record<number, string | null>;
+  /** The ways of laying work out kept to follow in any feature. */
+  workflows: Workflow[];
+  /** Whether each workflow a form sent was saved, by the form's own number: null, or why not. */
+  workflowSaved: Record<number, string | null>;
+  /** The features about to start, their architects choosing a workflow first. */
+  choosing: number[];
   /** The models on this computer that are given small tasks, and the servers found here. */
   local: LocalView;
   /** Whether each local model a form sent was saved, by the form's own number: null, or why not. */
@@ -157,6 +170,9 @@ export const useStore = create<State>()((set, get) => ({
   serverSaved: {},
   agents: [],
   agentSaved: {},
+  workflows: [],
+  workflowSaved: {},
+  choosing: [],
   local: { models: [], found: [], finding: false, brief: null },
   localSaved: {},
   localListed: {},
@@ -296,6 +312,9 @@ function fromSnapshot(snapshot: Snapshot): Partial<State> {
     servers: snapshot.servers,
     ownServer: snapshot.own_server,
     agents: snapshot.agents,
+    // A copy of Arbor from before there were workflows says nothing of them.
+    workflows: snapshot.workflows ?? [],
+    choosing: snapshot.choosing ?? [],
     // A copy of Arbor from before there were local models says nothing of them.
     local: snapshot.local ?? { models: [], found: [], finding: false, brief: null },
   };
@@ -357,6 +376,12 @@ function applyUpdate(state: State, update: Update): Partial<State> {
       return { seq, agents: update.agents };
     case 'agent_saved':
       return { seq, agentSaved: { ...state.agentSaved, [update.request]: update.problem } };
+    case 'workflows':
+      return { seq, workflows: update.workflows };
+    case 'workflow_saved':
+      return { seq, workflowSaved: { ...state.workflowSaved, [update.request]: update.problem } };
+    case 'choosing':
+      return { seq, choosing: update.cards };
     case 'local':
       return { seq, local: update.local };
     case 'local_saved':

@@ -1,8 +1,8 @@
 // One feature: its agents as a tree with the selected agent's terminal under it, what it has
 // changed in its folder, or its brief and team design.
 
-import { ArrowDown, ArrowLeft, ArrowUp, Bot, CircleCheck, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowDown, ArrowLeft, ArrowUp, Bot, CircleCheck, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus, Workflow } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ago, count, duration, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
 import { projectOf } from '../projects';
@@ -27,10 +27,12 @@ type Tab = 'activity' | 'changes' | 'notes' | 'design';
  * The part of a team being edited: the architect, a worker by position, a stage by position,
  * or an agent it uses from the library, by that agent's id.
  */
-type Part = 'architect' | number | { stage: number } | { agent: number };
+export type Part = 'architect' | number | { stage: number } | { agent: number };
 
 export function Feature({ card }: { card: Card }) {
   const run = useStore((s) => s.runs[card.id]);
+  /** About to start: its architect is choosing which workflow it follows. */
+  const choosing = useStore((s) => s.choosing.includes(card.id));
   const send = useStore((s) => s.send);
   const open = useStore((s) => s.open);
   const project = useStore((s) => s.project);
@@ -152,6 +154,10 @@ export function Feature({ card }: { card: Card }) {
             <Button icon={<Square size={12} fill="currentColor" />} onClick={() => send({ type: 'stop_card', id: card.id })}>
               Stop agents
             </Button>
+          ) : choosing ? (
+            <Button icon={<Square size={12} fill="currentColor" />} onClick={() => send({ type: 'stop_card', id: card.id })} title="Stop the architect choosing. Nothing is started.">
+              Cancel
+            </Button>
           ) : card.session ? (
             <>
               {/* It has a conversation: pick that up, or throw it away and begin from the brief. */}
@@ -193,6 +199,14 @@ export function Feature({ card }: { card: Card }) {
         </div>
       </header>
 
+      {choosing && (
+        <div className="notice-strip" role="status">
+          <span className="notice-strip-busy">
+            <Spinner size={13} />
+            The architect is choosing which of your workflows this feature follows. Its team starts as soon as it has.
+          </span>
+        </div>
+      )}
       {run?.interrupted && (
         <div className="notice-strip" role="status">
           <span>
@@ -248,7 +262,20 @@ export function Feature({ card }: { card: Card }) {
       ) : tab === 'notes' ? (
         <NotesTab card={card} />
       ) : (
-        <Design card={card} draft={draft} change={change} selected={designing} select={setDesigning} />
+        <TeamDesigner
+          team={draft.team}
+          setTeam={(team) => change({ team })}
+          selected={designing}
+          select={setDesigning}
+          providerNote={
+            card.session &&
+            draft.team.provider !== card.team.provider && (
+              <span className="field-problem">This feature’s conversation so far belongs to the provider it was on. On its new one it starts a new conversation.</span>
+            )
+          }
+        >
+          <Brief card={card} draft={draft} change={change} />
+        </TeamDesigner>
       )}
       {toldOpen && run && <SessionToldDialog card={card} run={run} onClose={() => setToldOpen(false)} />}
     </div>
@@ -564,22 +591,99 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
 // ---------------------------------------------------------------------------------------------
 // Brief and team
 
-interface DesignProps {
-  draft: CardDraft;
-  change(patch: Partial<CardDraft>): void;
-  selected: Part;
-  select(part: Part): void;
-  /** The feature as saved, for what changing its provider would leave behind. */
-  card: Card;
-}
-
-function Design({ card, draft, change, selected, select }: DesignProps) {
+/** A feature's brief, beside its team: what to build, where, and what its agents may do. */
+function Brief({ card, draft, change }: { card: Card; draft: CardDraft; change(patch: Partial<CardDraft>): void }) {
   const backend = useStore((s) => s.backend);
   const run = useStore((s) => s.runs[card.id]);
   const providers = useStore((s) => s.providers);
-  const library = useStore((s) => s.agents);
+  const workflows = useStore((s) => s.workflows);
   const open = useStore((s) => s.open);
   const { team } = draft;
+  const from = workflows.find((workflow) => workflow.id === team.workflow);
+  const laidOut = team.workers.length + team.stages.length + (team.library ?? []).length > 0;
+  return (
+    <>
+          <h2>Brief</h2>
+          <Field label="Title">
+            <input value={draft.title} onChange={(e) => change({ title: e.target.value })} />
+          </Field>
+          <Field label="What should be built" hint="Sent to the architect when the feature starts.">
+            <SpeechArea rows={6} value={draft.description} onValue={(description) => change({ description })} />
+          </Field>
+          <Field label="Folder">
+            <div className="row">
+              <input className="mono" spellCheck={false} value={draft.cwd} onChange={(e) => change({ cwd: e.target.value })} />
+              {backend?.pickFolder && (
+                <Button
+                  icon={<FolderOpen size={14} />}
+                  onClick={async () => {
+                    const picked = await backend.pickFolder!();
+                    if (picked) change({ cwd: picked });
+                  }}
+                >
+                  Browse
+                </Button>
+              )}
+            </div>
+            {card.copy && (
+              <span className="check-note">
+                Its agents work in a copy of their own at <span className="mono">{card.copy.root}</span>, on the branch <span className="mono">{card.copy.branch}</span>.
+              </span>
+            )}
+          </Field>
+          <Field label="Ticket" hint="The ticket this is for in a tracker such as Linear, by its web address. Agents with that tracker’s tools use it to keep the two in step.">
+            <input className="mono" spellCheck={false} placeholder="https://linear.app/…" value={draft.ticket ?? ''} onChange={(e) => change({ ticket: e.target.value.trim() || null })} />
+          </Field>
+          <Field label="Permissions" hint={run?.live ? 'A change here applies the next time this feature is stopped and continued.' : undefined}>
+            <select value={draft.permission_mode} onChange={(e) => change({ permission_mode: e.target.value as CardDraft['permission_mode'] })}>
+              {permissionChoices(kindOf(providers, team.provider)).map((choice) => (
+                <option key={choice.mode} value={choice.mode}>
+                  {choice.line}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <div className="field">
+            <span className="field-label">Workflow</span>
+            <span className="field-hint">
+              {team.choose_workflow
+                ? 'When this feature is started, its architect chooses which of your workflows it follows, and says which and why. The team here is then replaced by that workflow’s.'
+                : from
+                  ? `This team was laid out by your workflow “${from.name}”. It is this feature’s own now: changing it here does not change the workflow.`
+                  : 'A team that works well can be kept as a workflow, to follow in other features.'}
+            </span>
+            <span>
+              <Button small icon={<Workflow size={13} />} disabled={!laidOut} title={laidOut ? undefined : 'There is nothing to keep yet: add workers or stages first.'} onClick={() => open({ kind: 'workflow', id: null, from: team })}>
+                Save this team as a workflow
+              </Button>
+            </span>
+          </div>
+    </>
+  );
+}
+
+interface TeamDesignerProps {
+  team: TeamDesign;
+  setTeam(team: TeamDesign): void;
+  selected: Part;
+  select(part: Part): void;
+  /** What stands beside the team: a feature's brief, or what a workflow is called and is for. */
+  children: ReactNode;
+  /** Said under the choice of provider, such as what changing it would leave behind. */
+  providerNote?: ReactNode;
+  /** What the architect's extra instructions are added to. */
+  instructionsHint?: string;
+}
+
+/**
+ * A team drawn as a tree and edited part by part: the architect, its workers, the stages they
+ * work in, and the agents it uses from the library. A feature's team and a workflow's are both
+ * designed here.
+ */
+export function TeamDesigner({ team, setTeam, selected, select, children, providerNote, instructionsHint }: TeamDesignerProps) {
+  const providers = useStore((s) => s.providers);
+  const library = useStore((s) => s.agents);
+  const open = useStore((s) => s.open);
   const workers = team.workers;
   // The agents this team uses from the library, and the ones of them that wrap the work up.
   const used = usedAgents(team, library);
@@ -664,7 +768,6 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
           { id: 'loose', title: 'Any time', note: 'not in a stage', members: [...inStage(null), 'add'], loose: true },
         ];
 
-  const setTeam = (next: typeof team) => change({ team: next });
   const setWorkers = (next: Role[]) => setTeam({ ...team, workers: next });
   const onSelect = (id: string) => {
     if (id === 'add') {
@@ -699,48 +802,7 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
       </section>
 
       <section className="design-pane">
-        <div className="design-col">
-          <h2>Brief</h2>
-          <Field label="Title">
-            <input value={draft.title} onChange={(e) => change({ title: e.target.value })} />
-          </Field>
-          <Field label="What should be built" hint="Sent to the architect when the feature starts.">
-            <SpeechArea rows={6} value={draft.description} onValue={(description) => change({ description })} />
-          </Field>
-          <Field label="Folder">
-            <div className="row">
-              <input className="mono" spellCheck={false} value={draft.cwd} onChange={(e) => change({ cwd: e.target.value })} />
-              {backend?.pickFolder && (
-                <Button
-                  icon={<FolderOpen size={14} />}
-                  onClick={async () => {
-                    const picked = await backend.pickFolder!();
-                    if (picked) change({ cwd: picked });
-                  }}
-                >
-                  Browse
-                </Button>
-              )}
-            </div>
-            {card.copy && (
-              <span className="check-note">
-                Its agents work in a copy of their own at <span className="mono">{card.copy.root}</span>, on the branch <span className="mono">{card.copy.branch}</span>.
-              </span>
-            )}
-          </Field>
-          <Field label="Ticket" hint="The ticket this is for in a tracker such as Linear, by its web address. Agents with that tracker’s tools use it to keep the two in step.">
-            <input className="mono" spellCheck={false} placeholder="https://linear.app/…" value={draft.ticket ?? ''} onChange={(e) => change({ ticket: e.target.value.trim() || null })} />
-          </Field>
-          <Field label="Permissions" hint={run?.live ? 'A change here applies the next time this feature is stopped and continued.' : undefined}>
-            <select value={draft.permission_mode} onChange={(e) => change({ permission_mode: e.target.value as CardDraft['permission_mode'] })}>
-              {permissionChoices(kindOf(providers, team.provider)).map((choice) => (
-                <option key={choice.mode} value={choice.mode}>
-                  {choice.line}
-                </option>
-              ))}
-            </select>
-          </Field>
-        </div>
+        <div className="design-col">{children}</div>
 
         <div className="design-col">
           {editing ? (
@@ -976,7 +1038,7 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                     <span className="field-label">Runs on</span>
                     <select
                       value={team.provider}
-                      onChange={(e) => change({ team: moveTeam(team, e.target.value, kindOf(providers, e.target.value) === kindOf(providers, team.provider)) })}
+                      onChange={(e) => setTeam(moveTeam(team, e.target.value, kindOf(providers, e.target.value) === kindOf(providers, team.provider)))}
                     >
                       {inOrder(providers).map((p) => (
                         <option key={p.id} value={p.id}>
@@ -989,11 +1051,7 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                     <span className="field-hint">The whole team runs on this account: the workers are its own sub-agents.</span>
                   </label>
                   <ProviderProblem provider={provider} />
-                  {card.session && team.provider !== card.team.provider && (
-                    <span className="field-problem">
-                      This feature’s conversation so far belongs to the provider it was on. On {provider?.label ?? team.provider} it starts a new one.
-                    </span>
-                  )}
+                  {providerNote}
                 </div>
               )}
               <div className="row row-top">
@@ -1002,9 +1060,7 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                     models={models}
                     value={team.architect_model}
                     unset={defaultLine(usual)}
-                    onChange={(model) =>
-                      change({ team: { ...team, architect_model: model, architect_effort: effortOn(models, model, team.architect_effort, usual) } })
-                    }
+                    onChange={(model) => setTeam({ ...team, architect_model: model, architect_effort: effortOn(models, model, team.architect_effort, usual) })}
                   />
                 </Field>
                 <Field label="Effort" hint="How hard it thinks. More is slower and uses more of your limits.">
@@ -1013,7 +1069,7 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                     model={team.architect_model}
                     inherited={usual}
                     value={team.architect_effort}
-                    onChange={(effort) => change({ team: { ...team, architect_effort: effort } })}
+                    onChange={(effort) => setTeam({ ...team, architect_effort: effort })}
                   />
                 </Field>
               </div>
@@ -1023,11 +1079,11 @@ function Design({ card, draft, change, selected, select }: DesignProps) {
                   {leading.label} cannot start workers, so on it the architect would do everything itself. Pick another model for the architect, or remove the workers.
                 </p>
               )}
-              <Field label="Extra instructions" hint="Optional. Added to this feature's system prompt, after what every session is told and what the architect is told about leading its team.">
+              <Field label="Extra instructions" hint={instructionsHint ?? "Optional. Added to this feature's system prompt, after what every session is told and what the architect is told about leading its team."}>
                 <SpeechArea
                   rows={5}
                   value={team.architect_instructions ?? ''}
-                  onValue={(instructions) => change({ team: { ...team, architect_instructions: instructions || null } })}
+                  onValue={(instructions) => setTeam({ ...team, architect_instructions: instructions || null })}
                 />
               </Field>
             </>

@@ -125,7 +125,8 @@ and `--provider gemini` on Gemini.
   unless you type your own), the folder to work in (it starts on the one the last feature was
   given), which CLI it runs on, a team, and what the agents may do without asking. Under the
   team is a line for each agent with the model it runs on and how much effort it puts in. The
-  team can be the starter one, left for the architect to decide as it goes, or one the
+  team can be the starter one, left for the architect to decide as it goes, one of your
+  [workflows](#workflows) (picked by you, or by the architect when the feature starts), or one the
   architect proposes there and then: *Architect suggests* has it read what you wrote and look
   at the folder, changing nothing, and answer with the workers it wants, a model for each, the
   order they work in, and why. You look the proposal over, change the models if you like, or
@@ -233,7 +234,7 @@ Where things are kept, all in the app's data folder beside each other (or beside
 
 | What | Where |
 | --- | --- |
-| Features, teams, stages, the agent library, schedules, added accounts, progress notes, shipped links, tool servers, local models | `board.json`, rewritten whole on each change. Only you can read it |
+| Features, teams, stages, the agent library, workflows, schedules, added accounts, progress notes, shipped links, tool servers, local models | `board.json`, rewritten whole on each change. Only you can read it |
 | What your tool servers were given: keys, the values of headers and variables, and sign-ins; and the key of a local model's server, if it wants one | `board.secrets.json`. Only you can read it |
 | What every session's agents did | `arbor.db`, an SQLite database: one row per thing that happened. Only you can read it |
 | The architect's conversation itself | the CLI's own files; Arbor keeps its id |
@@ -311,6 +312,41 @@ The library has been run for real with a Claude architect: an agent set to Codex
 task at the end of a feature, an agent set to Claude run as one of the architect's own workers,
 and an architect asked to suggest a team choosing agents from the library. With a Codex or
 Gemini architect it is covered by tests with stand-in agents only.
+
+### Workflows
+
+A team designed for one feature belongs to that feature. A way of laying work out that you want
+followed again and again goes under **Workflows**, in the sidebar: a team and the order it
+works in, kept under a name. *New workflow* opens the same designer a feature's *Brief and
+team* has, starting from the starter team: workers, each with its model and instructions; the
+stages they work in; where a stage sends the work back to; agents from your
+[library](#the-agent-library). It takes a name and a line saying what kind of work it is for.
+A team that worked well on a feature can be kept too: *Save this team as a workflow*, under
+that feature's *Brief and team*.
+
+- **Picking one.** *New feature* has a fourth choice of team, *A workflow*. Pick one by name
+  and the feature starts out with that workflow's team, shown under it for you to change the
+  models. The feature has a copy: changing its team afterwards does not change the workflow,
+  and changing the workflow does not reach features already made.
+- **Letting the architect choose.** The same choice starts on *Let the architect choose*. When
+  the feature is started, its architect is first asked, where it can change nothing, which of
+  your workflows fits what you wrote; it reads each one's name, what it is for, and its order
+  of work. The card says *Architect is choosing a workflow* meanwhile, which takes some
+  seconds. Then the feature starts with the team of the one it chose, and the first line in
+  its terminal says which and why. If it judges that none fits, such as a one-line fix when
+  every workflow is a full build and review, it says so and decides for itself what help to
+  bring in, as under *Architect decides*. *Cancel* on the feature calls the choosing off.
+- **On another provider.** A workflow's model names belong to the CLI it was designed on. In
+  a feature on another, its workers start on the architect's model, for you to choose theirs;
+  a worker set to run on a provider of its own keeps its model everywhere.
+- **From an agent.** `add_feature` takes a `workflow`: a workflow's name, or `choose` to leave
+  it to the new feature's architect.
+- Deleting a workflow leaves the features laid out by it as they are.
+
+Both ways have been run for real with a Claude architect: asked to choose between a build and
+review workflow and a documentation one, it took the documentation one for a change to a
+README and none for a two-line function, each time saying why. With a Codex or Gemini
+architect it is covered by tests with stand-in agents only.
 
 ### A copy of the project for each feature
 
@@ -452,7 +488,7 @@ these tools, with nothing to set up, and uses them without asking:
 | Tool | What it does |
 | --- | --- |
 | `list_features`, `get_feature` | Read the board: each feature's column, what its agents are doing, its folder, its ticket, where its work stands, what it shipped. |
-| `add_feature` | Put a feature on the board, in the backlog, or started straight away when asked to. |
+| `add_feature` | Put a feature on the board, in the backlog, or started straight away when asked to. It can name the [workflow](#workflows) the feature follows. |
 | `update_feature` | Change a feature's title, description or ticket. |
 | `move_feature` | Move a feature between columns, as dragging does: out of the backlog starts its agents, to done stops them. |
 | `message_feature` | Say something to another feature's architect, in its own conversation. |
@@ -821,11 +857,13 @@ crates/arbor-core      Everything the app does, with no interface.
                          the worker that does one task with one.
   src/tools.rs           The tool server agents use to reach the application.
   src/plan.rs            The stages a team works in, and following a team through them.
+  src/workflow.rs        Workflows: teams kept under a name, and asking an architect to choose one.
   src/history.rs         What every session did, kept in SQLite as it happens.
   src/document.rs        Reading a Markdown file an agent wrote, to be shown formatted.
   src/hub.rs             All of it as one running application: commands in, updates out.
   src/hub/local.rs       The hub's part in local models: setting them up, handing them tasks.
   src/hub/jobs.rs        The hub's part in schedules that run an agent: starting it, keeping its report.
+  src/hub/workflows.rs   The hub's part in workflows: keeping them, and the choosing before a start.
   examples/drive.rs      Runs one agent from the command line and prints its events.
   examples/local.rs      Finds model servers, tries a model, or hands one a task.
 crates/arbor-voice     Dictation, with no interface: commands in, updates out.

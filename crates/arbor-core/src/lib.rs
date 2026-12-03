@@ -58,6 +58,7 @@ mod tools;
 pub mod transcript;
 pub mod tree;
 mod wire;
+pub mod workflow;
 
 pub use agent::{
     AgentCommand, AgentController, AgentHandle, AgentSpec, ModelChoice, PermissionMode, Provider,

@@ -12,6 +12,7 @@ use crate::own_copy::OwnCopy;
 use crate::schedule::{Schedule, ScheduleDraft};
 use crate::servers::Server;
 use crate::shipped::Shipped;
+use crate::workflow::Workflow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,6 +53,15 @@ pub struct TeamDesign {
     /// each is and runs on is read from the library when the team is started.
     #[serde(default)]
     pub library: Vec<u64>,
+    /// The workflow this team was laid out by, by its id, if it was: see [`crate::workflow`].
+    /// The team is the feature's own from then on, so this says where it came from and no
+    /// more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<u64>,
+    /// Whether the architect is to choose a workflow for the feature when it is first
+    /// started, before any work begins. It is asked once: what it chooses becomes this team.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub choose_workflow: bool,
 }
 
 /// The provider of boards saved before there was a choice.
@@ -69,6 +79,8 @@ impl Default for TeamDesign {
             workers: Vec::new(),
             stages: Vec::new(),
             library: Vec::new(),
+            workflow: None,
+            choose_workflow: false,
         }
     }
 }
@@ -372,6 +384,10 @@ pub struct Board {
     /// key of one whose server wants a key is kept apart, with the tool servers' secrets.
     #[serde(default)]
     pub local: Vec<LocalModel>,
+    /// The ways of laying work out the person set up to follow in any feature: see
+    /// [`crate::workflow`].
+    #[serde(default)]
+    pub workflows: Vec<Workflow>,
     #[serde(default)]
     next_id: u64,
     #[serde(default)]
@@ -380,6 +396,8 @@ pub struct Board {
     next_server_id: u64,
     #[serde(default)]
     next_agent_id: u64,
+    #[serde(default)]
+    next_workflow_id: u64,
 }
 
 impl Board {
@@ -564,8 +582,8 @@ impl Board {
     }
 
     /// Put `agent` in the library, in place of the one with its id if there is one. The teams
-    /// that use it know it by its id, but their stages by its name: a new name is carried
-    /// over to them.
+    /// that use it, features' and workflows' alike, know it by its id, but their stages by its
+    /// name: a new name is carried over to them.
     pub fn save_agent(&mut self, agent: LibraryAgent) {
         let Some(at) = self.agents.iter().position(|other| other.id == agent.id) else {
             return self.agents.push(agent);
@@ -574,11 +592,12 @@ impl Board {
         if was.name == agent.name {
             return;
         }
-        for card in &mut self.cards {
-            if !card.team.library.contains(&agent.id) {
+        let teams = self.cards.iter_mut().map(|card| &mut card.team);
+        for team in teams.chain(self.workflows.iter_mut().map(|workflow| &mut workflow.team)) {
+            if !team.library.contains(&agent.id) {
                 continue;
             }
-            for name in card.team.stages.iter_mut().flat_map(|stage| &mut stage.workers) {
+            for name in team.stages.iter_mut().flat_map(|stage| &mut stage.workers) {
                 if *name == was.name {
                     name.clone_from(&agent.name);
                 }
@@ -607,7 +626,53 @@ impl Board {
                 }
             }
         }
+        // A workflow that used it goes on without it, as a feature's team does.
+        for workflow in &mut self.workflows {
+            let team = &mut workflow.team;
+            if !team.library.contains(&id) {
+                continue;
+            }
+            team.library.retain(|used| *used != id);
+            if !team.workers.iter().any(|worker| worker.name == gone.name) {
+                for stage in &mut team.stages {
+                    stage.workers.retain(|name| *name != gone.name);
+                }
+            }
+        }
         true
+    }
+
+    pub fn workflow(&self, id: u64) -> Option<&Workflow> {
+        self.workflows.iter().find(|workflow| workflow.id == id)
+    }
+
+    /// An id for a workflow that is about to be added. Ids are never used twice, so a feature
+    /// that says it came from one that was removed cannot seem to have come from another.
+    pub fn new_workflow_id(&mut self) -> u64 {
+        let highest = self.workflows.iter().map(|w| w.id).max().unwrap_or(0);
+        self.next_workflow_id = self.next_workflow_id.max(highest) + 1;
+        self.next_workflow_id
+    }
+
+    /// Keep `workflow`, in place of the one with its id if there is one.
+    pub fn save_workflow(&mut self, workflow: Workflow) {
+        match self.workflows.iter_mut().find(|other| other.id == workflow.id) {
+            Some(kept) => *kept = workflow,
+            None => self.workflows.push(workflow),
+        }
+    }
+
+    /// Forget a workflow. The features laid out by it keep their teams, which are their own,
+    /// and no longer say where those came from. Returns whether there was such a workflow.
+    pub fn remove_workflow(&mut self, id: u64) -> bool {
+        let before = self.workflows.len();
+        self.workflows.retain(|workflow| workflow.id != id);
+        for card in &mut self.cards {
+            if card.team.workflow == Some(id) {
+                card.team.workflow = None;
+            }
+        }
+        self.workflows.len() != before
     }
 
     /// The library agents a new feature is given without anybody asking, by id.

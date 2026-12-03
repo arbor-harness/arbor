@@ -69,7 +69,7 @@ impl Fixture {
     }
 
     /// Create a card whose team is `team`, on the first CLI.
-    async fn create_with(&mut self, title: &str, team: TeamDesign, start: bool) -> u64 {
+    pub(super) async fn create_with(&mut self, title: &str, team: TeamDesign, start: bool) -> u64 {
         self.hub.command(Command::CreateCard {
             draft: CardDraft {
                 team,

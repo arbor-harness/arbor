@@ -3265,3 +3265,19 @@ select:focus {
   color: var(--text-2);
   font-weight: 500;
 }
+
+/* A workflow in the list: the order it works in, under what it is for. */
+.workflow-plan {
+  margin-top: 4px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+/* Something under way said in a strip: a spinner, then the words. */
+.notice-strip-busy {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.notice-strip-busy > :first-child {
+  flex: none;
+}

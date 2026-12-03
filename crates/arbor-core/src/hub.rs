@@ -43,6 +43,7 @@ use crate::oauth::{self, Grant};
 use crate::relay::{Relay, Told, Upstream};
 use crate::signin;
 use crate::suggest::{self, Suggestion};
+use crate::workflow::{self, Workflow, WorkflowDraft};
 use crate::tools::{self, Callers, ToolCall, ToolReply, ToolSpec};
 use crate::transcript::{Answer, Entry};
 use crate::tree::{NodeId, NodeState, ROOT};
@@ -50,6 +51,7 @@ use crate::tree::{NodeId, NodeState, ROOT};
 mod agents;
 mod jobs;
 mod local;
+mod workflows;
 
 pub use local::{LocalModelView, LocalView};
 
@@ -278,6 +280,20 @@ pub enum Command {
     DeleteAgent {
         id: u64,
     },
+    /// Keep a workflow, to follow in any feature, or with `id` change the one there is. The
+    /// features already laid out by it keep the teams they have. With `request`, whether it
+    /// was saved is answered with a [`Change::WorkflowSaved`] carrying it.
+    SaveWorkflow {
+        #[serde(default)]
+        id: Option<u64>,
+        draft: WorkflowDraft,
+        #[serde(default)]
+        request: Option<u64>,
+    },
+    /// Forget a workflow. The features laid out by it keep their teams.
+    DeleteWorkflow {
+        id: u64,
+    },
     /// Set up a model on the person's own computer to be given small tasks, or with `id`
     /// change the one there is. Architects are told of it the next time they are started or
     /// continued. It is tried straight away: see [`Command::TryLocalModel`]. With `request`,
@@ -397,6 +413,19 @@ pub enum Change {
     AgentSaved {
         request: u64,
         problem: Option<String>,
+    },
+    /// The workflows the person keeps changed.
+    Workflows {
+        workflows: Vec<Workflow>,
+    },
+    /// The answer to a [`Command::SaveWorkflow`] that gave a number: saved, or why not.
+    WorkflowSaved {
+        request: u64,
+        problem: Option<String>,
+    },
+    /// Which features are about to start, their architects choosing a workflow first.
+    Choosing {
+        cards: Vec<u64>,
     },
     /// How much room is left on the disk Arbor keeps its work on.
     Disk {
@@ -606,6 +635,10 @@ pub struct Snapshot {
     pub own_server: OwnServerView,
     /// The agents the person designed to use in any feature.
     pub agents: Vec<LibraryAgent>,
+    /// The ways of laying work out the person set up to follow in any feature.
+    pub workflows: Vec<Workflow>,
+    /// The features that are about to start, their architects choosing a workflow first.
+    pub choosing: Vec<u64>,
     /// The models on the person's own computer that are given small tasks.
     pub local: LocalView,
     /// Problems found while starting up, such as a board file that could not be read.
@@ -850,6 +883,11 @@ impl Hub {
             server_sign_ins: HashMap::new(),
             server_sign_in_problems: HashMap::new(),
             agents_dirty: false,
+            workflows_dirty: false,
+            choosing: HashMap::new(),
+            next_choice: 0,
+            choosing_dirty: false,
+            launch_notes: HashMap::new(),
             local: local::Local::new(),
             jobs: HashMap::new(),
         };
@@ -943,7 +981,9 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
                           in the backlog for the person to start, unless start is true. For a \
                           feature that comes from a ticket in a tracker such as Linear, give \
                           the ticket: Arbor then keeps the two tied together and refuses a \
-                          second feature for the same ticket.",
+                          second feature for the same ticket. The person may keep workflows, \
+                          ways of laying work out that they want followed: name one to have \
+                          the feature follow it.",
             input: json!({
                 "type": "object",
                 "properties": {
@@ -951,6 +991,7 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
                     "description": { "type": "string", "description": "What to build, complete in itself." },
                     "folder": { "type": "string", "description": "The folder to build it in, as a full path. Left out, it is the folder you are working in." },
                     "ticket": { "type": "string", "description": "The web address of the ticket it is for, or failing that the ticket's id." },
+                    "workflow": { "type": "string", "description": "The name of one of the person's workflows, for the feature to be laid out by, or \"choose\" to have the feature's own architect choose among them when it starts. Left out, its architect decides for itself what help to bring in." },
                     "start": { "type": "boolean", "description": "Start a team of agents on it straight away. Only when the person asked for the work to begin: it spends their subscription." },
                 },
                 "required": ["title", "description"],
@@ -1235,6 +1276,12 @@ enum Message {
         report: String,
         steps: Vec<String>,
     },
+    /// An architect has chosen the workflow of a feature that is about to start, or failed to.
+    WorkflowChosen {
+        card: u64,
+        token: u64,
+        outcome: Result<workflow::Choice, String>,
+    },
     /// An architect has proposed a team, or failed to.
     Suggested {
         request: u64,
@@ -1450,6 +1497,15 @@ struct State {
     server_sign_in_problems: HashMap<u64, String>,
     /// The library of agents changed since the last flush.
     agents_dirty: bool,
+    /// The workflows changed since the last flush.
+    workflows_dirty: bool,
+    /// The architects choosing a workflow for a feature that is about to start, by its card.
+    choosing: HashMap<u64, workflows::Choosing>,
+    next_choice: u64,
+    choosing_dirty: bool,
+    /// What to say in a card's terminal the next time its agents are started, such as which
+    /// workflow its architect chose.
+    launch_notes: HashMap<u64, Vec<(NoticeLevel, String)>>,
     /// The models on the person's own computer: what is known of each, and the tasks they
     /// are at work on.
     local: local::Local,
@@ -1523,6 +1579,9 @@ impl State {
                     }
                     Some(Message::Suggested { request, provider, outcome }) => {
                         self.suggested(request, provider, outcome);
+                    }
+                    Some(Message::WorkflowChosen { card, token, outcome }) => {
+                        self.workflow_chosen(card, token, outcome);
                     }
                     Some(Message::Described(info)) => self.described(info),
                     Some(Message::UsualEfforts { provider, efforts }) => {
@@ -1904,6 +1963,17 @@ impl State {
                 }
             }
             Command::DeleteAgent { id } => self.delete_agent(id),
+            Command::SaveWorkflow { id, draft, request } => {
+                let refused = self.save_workflow(id, draft).err();
+                match (request, refused) {
+                    (Some(request), problem) => {
+                        self.outbox.push(Change::WorkflowSaved { request, problem });
+                    }
+                    (None, Some(why)) => self.notify(NoticeLevel::Error, &why),
+                    (None, None) => {}
+                }
+            }
+            Command::DeleteWorkflow { id } => self.delete_workflow(id),
             Command::SaveLocalModel { id, draft, request } => {
                 let refused = self.save_local(id, draft).err();
                 match (request, refused) {
@@ -2259,7 +2329,7 @@ impl State {
     }
 
     fn start_card(&mut self, id: u64) {
-        if let Err(why) = self.launch(id, false) {
+        if let Err(why) = self.begin(id) {
             self.notify(NoticeLevel::Error, &why);
         }
     }
@@ -2296,7 +2366,7 @@ impl State {
         // Every feature works in one, its whole team with it. The exception is a feature from
         // before that was so, with a conversation already had in the folder itself: it stays.
         let mut card = card;
-        let mut said = Vec::new();
+        let mut said = self.launch_notes.remove(&id).unwrap_or_default();
         let gone = card
             .copy
             .as_ref()
@@ -2632,6 +2702,7 @@ impl State {
     }
 
     fn stop_card(&mut self, id: u64) {
+        self.call_off_choice(id);
         if let Some(tracked) = self.runs.get_mut(&id) {
             // The person's own doing, so nothing is picked up again unasked: not the work, and
             // not the agents for a change of model, which is saved for when they continue.
@@ -3604,16 +3675,53 @@ impl State {
                 .map(|first| first.id.clone())
                 .unwrap_or_default(),
         };
+        let mut team = TeamDesign {
+            provider,
+            // As a feature made by hand starts out: with the library agents every one gets.
+            library: self.board.agents_for_every_feature(),
+            ..TeamDesign::default()
+        };
+        match text("workflow") {
+            "" => {}
+            _ if self.board.workflows.is_empty() => {
+                return ToolReply::error(
+                    "The person keeps no workflows. Leave \"workflow\" out.",
+                );
+            }
+            choose if choose.eq_ignore_ascii_case("choose") => team.choose_workflow = true,
+            name => match workflow::named(&self.board.workflows, name) {
+                Some(found) => {
+                    let same = self.same_kind(&found.team.provider, &team.provider);
+                    team = found.team_for(&team, same);
+                    if let Some(problem) = team.problem(&self.board.agents) {
+                        return ToolReply::error(format!(
+                            "The workflow \"{}\" cannot be used for this feature. {problem}",
+                            found.name
+                        ));
+                    }
+                }
+                None => {
+                    let names: Vec<String> = self
+                        .board
+                        .workflows
+                        .iter()
+                        .map(|workflow| {
+                            format!("\"{}\" ({})", workflow.name, workflow.description)
+                        })
+                        .collect();
+                    return ToolReply::error(format!(
+                        "There is no workflow named \"{name}\". The person keeps these: {}. \
+                         Or give \"choose\" to leave the choice to the feature's architect.",
+                        names.join("; ")
+                    ));
+                }
+            },
+        }
         let draft = CardDraft {
             title: title.to_owned(),
             description: text("description").to_owned(),
             cwd,
-            team: TeamDesign {
-                provider,
-                // As a feature made by hand starts out: with the library agents every one gets.
-                library: self.board.agents_for_every_feature(),
-                ..TeamDesign::default()
-            },
+            team,
             permission_mode: from.map(|from| from.permission_mode).unwrap_or_default(),
             ticket: ticket.map(str::to_owned),
         };
@@ -3624,8 +3732,12 @@ impl State {
                 "Added as feature {id}, in the backlog. Nobody is working on it until it is started."
             ));
         }
-        match self.launch(id, false) {
-            Ok(()) => ToolReply::ok(format!(
+        match self.begin(id) {
+            Ok(true) => ToolReply::ok(format!(
+                "Added as feature {id}. Its architect is choosing a workflow, and its team \
+                 of agents starts on it straight after."
+            )),
+            Ok(false) => ToolReply::ok(format!(
                 "Added as feature {id}, and a team of agents has started on it."
             )),
             Err(why) => ToolReply::error(format!(
@@ -3693,8 +3805,8 @@ impl State {
         match column {
             // As on the board itself: out of the backlog is how work begins, and done ends it.
             Column::InProgress if from == Column::Backlog && !live => {
-                match self.launch(id, false) {
-                    Ok(()) => ToolReply::ok(format!(
+                match self.begin(id) {
+                    Ok(_) => ToolReply::ok(format!(
                         "Moved \"{title}\" to in progress, and a team of agents has started on it."
                     )),
                     Err(why) => ToolReply::error(format!(
@@ -4665,6 +4777,12 @@ impl State {
                 agents: self.board.agents.clone(),
             });
         }
+        if std::mem::take(&mut self.workflows_dirty) {
+            changes.push(Change::Workflows {
+                workflows: self.board.workflows.clone(),
+            });
+        }
+        changes.extend(self.choosing_changed());
         let mut reported = std::mem::take(&mut self.usage_dirty);
         reported.sort();
         reported.dedup();
@@ -4726,6 +4844,8 @@ impl State {
             servers: self.server_views(),
             own_server: self.own_server_view(),
             agents: self.board.agents.clone(),
+            workflows: self.board.workflows.clone(),
+            choosing: self.choosing_cards(),
             local: self.local_view(),
             warnings: self.warnings.clone(),
             disk: self.disk,
@@ -4969,6 +5089,7 @@ mod tests {
     mod agent_library;
     mod local_models;
     mod scheduled_agents;
+    mod workflows;
 
     /// An agent that takes a moment over every message and then answers it, asks permission
     /// when the message says "approval", and exits when told to. It keeps a note of every
@@ -5146,6 +5267,27 @@ mod tests {
                                     item: "answer".into(),
                                     kind: TextKind::Assistant,
                                     text: format!("As {original} knows it: the endpoint is /v2."),
+                                    parent: None,
+                                });
+                                finish();
+                                continue;
+                            }
+                            if text.contains("choose the workflow") {
+                                // An architect asked which workflow a feature follows.
+                                if text.contains("never chosen") {
+                                    continue;
+                                }
+                                let choice = if text.contains("A typo") {
+                                    r#"{ "workflow": null, "reasoning": "It is one word." }"#
+                                } else if text.contains("Unsure") {
+                                    "Any of them would do."
+                                } else {
+                                    r#"{ "workflow": "build and review", "reasoning": "It wants a second pair of eyes." }"#
+                                };
+                                say(AgentEvent::Text {
+                                    item: "choice".into(),
+                                    kind: TextKind::Assistant,
+                                    text: choice.into(),
                                     parent: None,
                                 });
                                 finish();
