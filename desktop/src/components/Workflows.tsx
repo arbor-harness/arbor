@@ -195,8 +195,8 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
           />
         </Field>
         <p className="design-note">
-          Design its team in the tree: click the architect or a worker to change it, add workers, and add stages to set the order they work in. A feature that follows this workflow starts
-          with a copy of this team, which can then be changed for that feature alone.
+          Design its team in the picture: add stages and workers, drag a worker onto the stage it works in, and pull a line from one stage to the next to set the order. Click anything to
+          change it, and move things to where you want them. A feature that follows this workflow starts with a copy of this team, which can then be changed for that feature alone.
         </p>
         {!existing && !from && <p className="design-note">It starts out as the starter team. Change it into the way you want the work done.</p>}
         {refused && <p className="design-problem">{refused}</p>}

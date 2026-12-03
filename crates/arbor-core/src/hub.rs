@@ -7478,6 +7478,7 @@ mod tests {
             back_to,
             max_rounds: 2,
             closing: false,
+            at: None,
         };
         f.hub.command(Command::CreateCard {
             draft: CardDraft {

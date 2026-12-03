@@ -1,22 +1,32 @@
 // A session's agents as a graph: the architect on top, each agent's workers below it. Clicking
 // an agent selects it. The same component draws the live tree and the team being designed.
+//
+// A team being designed is changed in the picture itself: a stage is joined to the one that
+// follows it by pulling a line from its side, sent back to an earlier one by pulling a line
+// from underneath, and given a worker by dropping the worker on it. Everything can be moved
+// to where the person wants it, and is kept there.
 
 import {
   Background,
   BackgroundVariant,
+  type Connection,
+  Controls,
   type Edge,
+  type FinalConnectionState,
   Handle,
   type Node,
+  type NodeChangeset,
   type NodeProps,
+  Panel,
   Position,
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
 } from '@xyflow/react';
-import { Plus } from 'lucide-react';
-import { memo, useEffect, useMemo, useRef } from 'react';
+import { LayoutGrid, Plus, UserPlus } from 'lucide-react';
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { shortModel } from '../format';
-import { NODE_HEIGHT, NODE_WIDTH, layoutLanes, layoutTree } from '../layout';
+import { type Box, NODE_HEIGHT, NODE_WIDTH, laneSlot, layoutLanes, layoutTree } from '../layout';
 import type { NodeState } from '../types';
 import { NodeMark } from './ui';
 
@@ -52,11 +62,42 @@ export interface TreeLane {
   loose?: boolean;
 }
 
-type AgentNode = Node<{ item: TreeItem; selected: boolean }, 'agent'>;
-type LaneNode = Node<{ lane: TreeLane; selected: boolean }, 'lane'>;
+interface Point {
+  x: number;
+  y: number;
+}
+
+/**
+ * What changing the team in the picture does. With this given, the picture is one to work in:
+ * its boxes can be moved, its stages joined, and its workers dropped into stages.
+ */
+export interface TreeDesign {
+  /** Where the person put the root and the bands, by id. One not in it is laid out. */
+  places: Record<string, Point>;
+  /** Something was moved: where the root and every band now are. */
+  onPlaces(places: Record<string, Point>): void;
+  /** An agent was dropped on a band, or outside them all. */
+  onAssign(agent: string, lane: string | null): void;
+  /** `to` was joined on after `from`, a stage or the root. */
+  onFollow(from: string, to: string): void;
+  /** `from` was told to send the work back to `to`, or with null to stop sending it back. */
+  onBack(from: string, to: string | null): void;
+  /** A stage is wanted: at the end, or after `after` where a line pulled from it was let go. */
+  onAddStage(after?: string, at?: Point): void;
+  /** A worker is wanted: in a stage, or in none. */
+  onAddWorker(lane?: string): void;
+  /** Lay everything out afresh. */
+  onOrganize(): void;
+}
+
+/** What the boxes of a picture being designed need to know. */
+const Designing = createContext<{ addWorker(lane: string): void } | null>(null);
+
+type AgentNode = Node<{ item: TreeItem; selected: boolean; joins?: boolean }, 'agent'>;
+type LaneNode = Node<{ lane: TreeLane; selected: boolean; joins?: boolean; target?: boolean }, 'lane'>;
 
 const AgentBox = memo(function AgentBox({ data }: NodeProps<AgentNode>) {
-  const { item, selected } = data;
+  const { item, selected, joins = false } = data;
   if (item.state === 'add') {
     return (
       <div className="agent agent-add">
@@ -84,25 +125,42 @@ const AgentBox = memo(function AgentBox({ data }: NodeProps<AgentNode>) {
       </div>
       <Handle type="source" position={Position.Bottom} isConnectable={false} />
       {/* Where the line to the first stage leaves from, when the team works in stages. */}
-      <Handle id="side" type="source" position={Position.Right} isConnectable={false} />
+      <Handle id="side" type="source" position={Position.Right} isConnectable={joins} className={joins ? 'joint' : ''} title={joins ? 'Pull to the stage that comes first' : undefined} />
     </div>
   );
 });
 
 const LaneBox = memo(function LaneBox({ data }: NodeProps<LaneNode>) {
-  const { lane, selected } = data;
+  const { lane, selected, joins = false, target = false } = data;
+  const designing = useContext(Designing);
+  const joint = joins ? 'joint' : '';
   return (
-    <div className={`lane ${lane.active ? 'is-active' : ''} ${selected ? 'is-selected' : ''} ${lane.loose ? 'is-loose' : ''}`}>
-      <Handle id="in" type="target" position={Position.Left} isConnectable={false} />
+    <div className={`lane ${lane.active ? 'is-active' : ''} ${selected ? 'is-selected' : ''} ${lane.loose ? 'is-loose' : ''} ${target ? 'is-target' : ''}`}>
+      <Handle id="in" type="target" position={Position.Left} isConnectable={joins} className={joint} />
       <div className="lane-head">
         <span className="lane-title">{lane.title}</span>
         {lane.note && <span className="lane-note">{lane.note}</span>}
+        {joins && designing && (
+          <button
+            type="button"
+            className="lane-add nodrag"
+            title="Add a worker to this stage"
+            aria-label={`Add a worker to ${lane.title}`}
+            onClick={(e) => {
+              // Not also a click on the stage itself.
+              e.stopPropagation();
+              designing.addWorker(lane.id);
+            }}
+          >
+            <Plus size={13} />
+          </button>
+        )}
       </div>
       {lane.members.length === 0 && lane.empty && <div className="lane-empty">{lane.empty}</div>}
-      <Handle id="out" type="source" position={Position.Right} isConnectable={false} />
+      <Handle id="out" type="source" position={Position.Right} isConnectable={joins} className={joint} title={joins ? 'Pull to the stage that comes next, or let go on empty ground for a new one' : undefined} />
       {/* Going back leaves from underneath and arrives underneath an earlier band. */}
-      <Handle id="back-out" type="source" position={Position.Bottom} style={{ left: '35%' }} isConnectable={false} />
-      <Handle id="back-in" type="target" position={Position.Bottom} style={{ left: '65%' }} isConnectable={false} />
+      <Handle id="back-out" type="source" position={Position.Bottom} style={{ left: '35%' }} isConnectable={joins} className={joins ? 'joint joint-back' : ''} title={joins ? 'Pull to an earlier stage, to send the work back there when this one finds problems' : undefined} />
+      <Handle id="back-in" type="target" position={Position.Bottom} style={{ left: '65%' }} isConnectable={joins} className={joins ? 'joint joint-back' : ''} />
     </div>
   );
 });
@@ -116,7 +174,19 @@ interface Props {
   onSelect(id: string): void;
   /** The stages the team works in. With any, agents are drawn in their stages, in order. */
   lanes?: TreeLane[];
+  /** The team is being designed, and the picture is where it is changed. */
+  design?: TreeDesign;
 }
+
+/** Where a mouse or a finger was when something was let go, on the screen. */
+function pointOf(event: MouseEvent | TouchEvent): Point {
+  const at = 'changedTouches' in event ? event.changedTouches[0] : event;
+  return { x: at.clientX, y: at.clientY };
+}
+
+/** Whether a band is a stage of the person's own, which is what can be joined to others. */
+const isStage = (id: string) => id.startsWith('stage:');
+const stageNumber = (id: string) => Number(id.slice(6));
 
 export function AgentTree(props: Props) {
   return (
@@ -126,48 +196,87 @@ export function AgentTree(props: Props) {
   );
 }
 
-function Flow({ items, root, selected, onSelect, lanes = [] }: Props) {
+function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
   const staged = lanes.length > 0;
   // The picture only needs laying out again when agents come or go, not when one changes state.
   const shape = staged
     ? lanes.map((lane) => `${lane.id}:${lane.members.join(',')}>${lane.backTo ?? ''}`).join('|')
     : items.map((item) => `${item.id}>${item.children.join(',')}`).join('|');
   const placed = useMemo(
-    () => (staged ? layoutLanes(root, lanes) : { nodes: layoutTree(items, root), lanes: {} }),
+    () => (staged ? layoutLanes(root, lanes) : { nodes: layoutTree(items, root), lanes: {} as Record<string, Box> }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [shape, root, staged],
   );
+  const flow = useReactFlow();
+
+  // Only a team in stages has anything to arrange: without them the tree arranges itself.
+  const arranging = design !== undefined && staged;
+  const places = arranging ? design.places : {};
+  /** What is being dragged just now, and where it has got to. */
+  const [moving, setMoving] = useState<Record<string, Point>>({});
+  /** The band a dragged agent would land in if let go. */
+  const [over, setOver] = useState<string | null>(null);
+
+  /** Where the root and each band is: where it was put, or else where it was laid out. */
+  const rootAt = places[root] ?? placed.nodes[root] ?? { x: 0, y: 0 };
+  const boxOf = (id: string): Box => {
+    const box = placed.lanes[id] ?? { x: 0, y: 0, width: NODE_WIDTH, height: NODE_HEIGHT };
+    return { ...box, ...(places[id] ?? {}) };
+  };
+  /** The band under a point of the screen. */
+  const laneUnder = (screen: Point): string | null => {
+    const at = flow.screenToFlowPosition(screen);
+    // The last drawn is on top.
+    for (const lane of [...lanes].reverse()) {
+      const box = boxOf(lane.id);
+      if (at.x >= box.x && at.x <= box.x + box.width && at.y >= box.y && at.y <= box.y + box.height) return lane.id;
+    }
+    return null;
+  };
+  const laneOf = (agent: string) => lanes.find((lane) => lane.members.includes(agent))?.id ?? null;
+
+  /** The way back that has been picked, by the id of its line. */
+  const [picked, setPicked] = useState<string | null>(null);
 
   const bands: LaneNode[] = lanes.map((lane) => {
-    const box = placed.lanes[lane.id] ?? { x: 0, y: 0, width: NODE_WIDTH, height: NODE_HEIGHT };
+    const box = boxOf(lane.id);
     return {
       id: lane.id,
       type: 'lane',
-      position: { x: box.x, y: box.y },
-      data: { lane, selected: lane.id === selected },
+      position: moving[lane.id] ?? { x: box.x, y: box.y },
+      data: { lane, selected: lane.id === selected, joins: arranging && isStage(lane.id), target: over === lane.id },
       width: box.width,
       height: box.height,
       style: { width: box.width, height: box.height },
       // Behind the agents it holds.
       zIndex: 0,
-      draggable: false,
+      draggable: arranging,
       selectable: false,
+      deletable: false,
     };
   });
   const agents: AgentNode[] = items
     // In stages, only what has a place is drawn: every agent is in a band, or is the root.
     .filter((item) => !staged || placed.nodes[item.id])
-    .map((item) => ({
-      id: item.id,
-      type: 'agent',
-      position: placed.nodes[item.id] ?? { x: 0, y: 0 },
-      data: { item, selected: item.id === selected },
-      width: NODE_WIDTH,
-      height: NODE_HEIGHT,
-      zIndex: 1,
-      draggable: false,
-      selectable: false,
-    }));
+    .map((item) => {
+      // An agent in a band is placed from the band's corner, and so goes where the band goes.
+      const lane = staged ? lanes.find((l) => l.members.includes(item.id)) : undefined;
+      const at = lane ? laneSlot(lane.members.indexOf(item.id)) : item.id === root && staged ? rootAt : (placed.nodes[item.id] ?? { x: 0, y: 0 });
+      return {
+        id: item.id,
+        type: 'agent',
+        parentId: lane?.id,
+        position: moving[item.id] ?? at,
+        data: { item, selected: item.id === selected, joins: arranging && item.id === root },
+        width: NODE_WIDTH,
+        height: NODE_HEIGHT,
+        // The one being carried goes over everything it passes.
+        zIndex: moving[item.id] ? 1000 : 1,
+        draggable: arranging && item.state !== 'add',
+        selectable: false,
+        deletable: false,
+      };
+    });
 
   const steps = lanes.filter((lane) => !lane.loose);
   const edges: Edge[] = staged
@@ -183,6 +292,8 @@ function Flow({ items, root, selected, onSelect, lanes = [] }: Props) {
           animated: lane.active === true,
           className: `link ${lane.active ? 'link-working' : 'link-step'}`,
           focusable: false,
+          selectable: false,
+          deletable: false,
         })),
         // …and back from a stage that sends the work back, underneath the others.
         ...steps
@@ -201,7 +312,11 @@ function Flow({ items, root, selected, onSelect, lanes = [] }: Props) {
             labelBgPadding: [6, 3] as [number, number],
             labelBgBorderRadius: 6,
             className: 'link link-back',
-            focusable: false,
+            // While designing, the way back is taken away by picking it and pressing Delete.
+            focusable: arranging,
+            selectable: arranging,
+            deletable: arranging,
+            selected: arranging && picked === `back>${lane.id}`,
           })),
       ]
     : items
@@ -215,12 +330,65 @@ function Flow({ items, root, selected, onSelect, lanes = [] }: Props) {
           animated: item.state === 'working',
           className: `link link-${item.state}`,
           focusable: false,
+          selectable: false,
+          deletable: false,
         }));
 
-  const flow = useReactFlow();
+  // Where a drag has got to is shown at once, and only becomes the team's when it is let go.
+  const onNodesChange = (changes: NodeChangeset<AgentNode | LaneNode>) => {
+    const moved = changes.getByType('position').flatMap((change) => (change.dragging && change.position ? [[change.id, change.position] as const] : []));
+    if (moved.length > 0) setMoving((was) => ({ ...was, ...Object.fromEntries(moved) }));
+  };
+  const onNodeDrag = (event: MouseEvent | TouchEvent, node: Node) => {
+    if (node.type === 'agent' && node.id !== root) setOver(laneUnder(pointOf(event)));
+  };
+  const onNodeDragStop = (event: MouseEvent | TouchEvent, node: Node) => {
+    setMoving({});
+    setOver(null);
+    if (!design) return;
+    if (node.type === 'agent' && node.id !== root) {
+      const lane = laneUnder(pointOf(event));
+      if (lane !== laneOf(node.id)) design.onAssign(node.id, lane);
+      return;
+    }
+    // Moving one thing fixes everything where it is: the rest must not jump when it is next laid out.
+    const all: Record<string, Point> = { [root]: rootAt };
+    for (const lane of lanes) all[lane.id] = { x: boxOf(lane.id).x, y: boxOf(lane.id).y };
+    all[node.id] = node.position;
+    design.onPlaces(all);
+  };
+
+  /** Which stage joins to which, and how: forward from its side, back from underneath. */
+  const joining = (line: Connection | Edge): { back: boolean } | null => {
+    if (!isStage(line.target) || line.source === line.target) return null;
+    if (line.sourceHandle === 'back-out') return isStage(line.source) && stageNumber(line.target) < stageNumber(line.source) ? { back: true } : null;
+    return line.source === root || isStage(line.source) ? { back: false } : null;
+  };
+  const onConnect = (line: Connection) => {
+    const how = joining(line);
+    if (!design || !how) return;
+    if (how.back) design.onBack(line.source, line.target);
+    else design.onFollow(line.source, line.target);
+  };
+  // A line pulled from a stage's side and let go on empty ground makes the stage that follows it.
+  const onConnectEnd = (event: MouseEvent | TouchEvent, state: FinalConnectionState) => {
+    if (!design || state.isValid || !state.fromNode || state.toNode) return;
+    const from = state.fromHandle?.id;
+    if (from !== 'out' && from !== 'side') return;
+    const at = flow.screenToFlowPosition(pointOf(event));
+    // Only a picture the person has arranged has places to keep: otherwise it is laid out.
+    design.onAddStage(state.fromNode.id, Object.keys(places).length > 0 ? { x: at.x, y: at.y - 40 } : undefined);
+  };
+  const designing = useMemo(() => (design ? { addWorker: (lane: string) => design.onAddWorker(lane) } : null), [design]);
+  const fit = { padding: staged ? 0.22 : 0.14, maxZoom: 1 };
+  const arranged = useRef(false);
+  arranged.current = Object.keys(places).length > 0;
+
   useEffect(() => {
     // After the new boxes are on screen, bring the whole tree back into view.
     // Stages need more room around them: the line that leads back runs underneath.
+    // Not in a picture the person has arranged: there it stays where they are looking.
+    if (arranged.current) return;
     const frame = requestAnimationFrame(() => void flow.fitView({ padding: staged ? 0.22 : 0.14, maxZoom: 1, duration: 250 }));
     return () => cancelAnimationFrame(frame);
   }, [shape, flow, staged]);
@@ -244,24 +412,68 @@ function Flow({ items, root, selected, onSelect, lanes = [] }: Props) {
   }, [flow, staged]);
 
   return (
-    <div ref={pane} className="tree-fit">
+    <Designing.Provider value={designing}>
+    <div ref={pane} className={`tree-fit ${arranging ? 'is-designing' : ''}`}>
     <ReactFlow
       nodes={[...bands, ...agents]}
       edges={edges}
       nodeTypes={nodeTypes}
       onNodeClick={(_, node) => onSelect(node.id)}
+      // The way back belongs to the stage it leaves from.
+      onEdgeClick={(_, edge) => arranging && edge.id.startsWith('back>') && onSelect(edge.source)}
       fitView
-      fitViewOptions={{ padding: staged ? 0.22 : 0.14, maxZoom: 1 }}
+      fitViewOptions={fit}
       minZoom={0.3}
       maxZoom={1.25}
-      nodesDraggable={false}
-      nodesConnectable={false}
-      elementsSelectable={false}
+      nodesDraggable={arranging}
+      nodesConnectable={arranging}
+      elementsSelectable={arranging}
+      onNodesChange={arranging ? onNodesChange : undefined}
+      onEdgesChange={(changes) => {
+        for (const change of changes.getByType('select')) setPicked((was) => (change.selected ? change.id : was === change.id ? null : was));
+      }}
+      onNodeDrag={arranging ? onNodeDrag : undefined}
+      onNodeDragStop={arranging ? onNodeDragStop : undefined}
+      onConnect={arranging ? onConnect : undefined}
+      onConnectEnd={arranging ? onConnectEnd : undefined}
+      isValidConnection={(line) => joining(line) !== null}
+      onEdgesDelete={(gone) => gone.forEach((edge) => edge.id.startsWith('back>') && design?.onBack(edge.source, null))}
+      deleteKeyCode={['Backspace', 'Delete']}
+      connectionRadius={36}
       zoomOnDoubleClick={false}
       forceColorMode="dark"
     >
       <Background variant={BackgroundVariant.Dots} gap={22} size={1} />
+      {arranging && <Controls showInteractive={false} position="bottom-left" />}
+      {design && (
+        <Panel position="top-left" className="tree-tools">
+          <button type="button" className="tree-tool" title="Add a stage after the last" onClick={() => design.onAddStage()}>
+            <Plus size={13} />
+            Stage
+          </button>
+          <button type="button" className="tree-tool" title="Add a worker, in no stage until it is dropped on one" onClick={() => design.onAddWorker()}>
+            <UserPlus size={13} />
+            Worker
+          </button>
+          {arranging && (
+            <button
+              type="button"
+              className="tree-tool"
+              title="Lay everything out afresh, in the order the stages run"
+              onClick={() => {
+                design.onOrganize();
+                // Once it has been laid out, bring it all back into view.
+                setTimeout(() => void flow.fitView({ ...fit, duration: 250 }), 60);
+              }}
+            >
+              <LayoutGrid size={13} />
+              Tidy up
+            </button>
+          )}
+        </Panel>
+      )}
     </ReactFlow>
     </div>
+    </Designing.Provider>
   );
 }

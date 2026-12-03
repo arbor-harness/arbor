@@ -1,5 +1,6 @@
 //! The Kanban board: features to build, each with the team that will build it.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
@@ -62,6 +63,11 @@ pub struct TeamDesign {
     /// started, before any work begins. It is asked once: what it chooses becomes this team.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub choose_workflow: bool,
+    /// Where the person put what is not a stage in the picture of the team, as (x, y) by what
+    /// it is: "architect", and "loose" for the workers in no stage. A stage keeps its own
+    /// place. It says nothing about the work.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub places: BTreeMap<String, [i32; 2]>,
 }
 
 /// The provider of boards saved before there was a choice.
@@ -81,6 +87,7 @@ impl Default for TeamDesign {
             library: Vec::new(),
             workflow: None,
             choose_workflow: false,
+            places: BTreeMap::new(),
         }
     }
 }

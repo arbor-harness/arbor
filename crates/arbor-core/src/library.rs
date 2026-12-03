@@ -219,6 +219,7 @@ pub fn staffed(team: &TeamDesign, library: &[LibraryAgent]) -> TeamDesign {
             back_to: None,
             max_rounds: Stage::usual_rounds(),
             closing: true,
+            at: None,
         });
     }
     staffed
@@ -289,6 +290,7 @@ mod tests {
             back_to: None,
             max_rounds: 3,
             closing: false,
+            at: None,
         }
     }
 
@@ -386,6 +388,7 @@ mod tests {
         let library = [closer(1, "pr-merger"), closer(2, "changelog")];
         let wrap_up = |workers: &[&str]| Stage {
             closing: true,
+            at: None,
             ..stage(CLOSING_STAGE, workers)
         };
 

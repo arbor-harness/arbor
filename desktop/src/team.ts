@@ -1,3 +1,4 @@
+import { LANE_STEP } from './layout';
 import type { LibraryAgent, PermissionMode, ProviderInfo, Role, Stage, TeamDesign, Workflow } from './types';
 
 /** A team of one: the architect decides for itself what help to bring in. */
@@ -107,11 +108,52 @@ export function starterTeam(provider: string, kind: string = provider): TeamDesi
 /** How many times a stage may send the work back unless told otherwise. */
 export const USUAL_ROUNDS = 3;
 
-/** A fresh stage at the end, with a name no other stage has. */
-export function addStage(team: TeamDesign): TeamDesign {
+/**
+ * A fresh stage at the end, with a name no other stage has. `at` is where it was put in the
+ * picture; without it, in a picture the person has arranged, it goes beside the stage furthest
+ * to the right, so that it never lands on top of another.
+ */
+export function addStage(team: TeamDesign, at?: [number, number]): TeamDesign {
   let n = team.stages.length + 1;
   while (team.stages.some((stage) => stage.name === `Stage ${n}`)) n++;
-  return { ...team, stages: [...team.stages, { name: `Stage ${n}`, workers: [], back_to: null, max_rounds: USUAL_ROUNDS }] };
+  const placed = team.stages.flatMap((stage) => (stage.at ? [stage.at] : []));
+  const last = placed.reduce<[number, number] | null>((far, here) => (far === null || here[0] > far[0] ? here : far), null);
+  const where = at ?? (last ? ([last[0] + LANE_STEP, last[1]] as [number, number]) : null);
+  return { ...team, stages: [...team.stages, { name: `Stage ${n}`, workers: [], back_to: null, max_rounds: USUAL_ROUNDS, at: where }] };
+}
+
+/**
+ * The stage at `at` moved to come straight after the stage at `after`, or first of all when
+ * `after` is null: what joining one stage to another in the picture means. Says where the
+ * stage is now.
+ */
+export function stageAfter(team: TeamDesign, at: number, after: number | null): { team: TeamDesign; at: number } {
+  if (at === after || !team.stages[at]) return { team, at };
+  const order = team.stages.map((_, i) => i).filter((i) => i !== at);
+  const to = after === null ? 0 : order.indexOf(after) + 1;
+  order.splice(to, 0, at);
+  return { team: reordered(team, order), at: to };
+}
+
+/** Where everything in the picture was put, by what it is: "architect", "stage:0", "loose", "closing". */
+export function placesOf(team: TeamDesign): Record<string, { x: number; y: number }> {
+  const places: Record<string, { x: number; y: number }> = {};
+  for (const [id, [x, y]] of Object.entries(team.places ?? {})) places[id] = { x, y };
+  team.stages.forEach((stage, i) => {
+    if (stage.at) places[`stage:${i}`] = { x: stage.at[0], y: stage.at[1] };
+  });
+  return places;
+}
+
+/** The team with everything in its picture put where `places` says, and anything not in it left to be laid out. */
+export function withPlaces(team: TeamDesign, places: Record<string, { x: number; y: number }>): TeamDesign {
+  const whole = (id: string): [number, number] | null => (places[id] ? [Math.round(places[id].x), Math.round(places[id].y)] : null);
+  const others: Record<string, [number, number]> = {};
+  for (const id of Object.keys(places)) {
+    const at = whole(id);
+    if (at && !id.startsWith('stage:')) others[id] = at;
+  }
+  return { ...team, places: others, stages: team.stages.map((stage, i) => ({ ...stage, at: whole(`stage:${i}`) })) };
 }
 
 /**

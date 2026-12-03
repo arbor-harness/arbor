@@ -80,19 +80,33 @@ const LANE_GAP_X = 56;
 export function layoutLanes(root: string, lanes: Lane[]): { nodes: Record<string, { x: number; y: number }>; lanes: Record<string, Box> } {
   const nodes: Record<string, { x: number; y: number }> = { [root]: { x: 0, y: -NODE_HEIGHT / 2 } };
   const boxes: Record<string, Box> = {};
-  const width = NODE_WIDTH + 2 * LANE_PAD_X;
   let x = NODE_WIDTH + LANE_GAP_X;
   for (const lane of lanes) {
-    const count = lane.members.length;
-    const inner = count ? count * NODE_HEIGHT + (count - 1) * LANE_GAP_Y : LANE_EMPTY;
-    const height = LANE_PAD_TOP + inner + LANE_PAD_BOTTOM;
+    const height = laneHeight(lane.members.length);
     // Every band is centred on the same line as the root, so the joining lines run straight.
     const y = -height / 2;
-    boxes[lane.id] = { x, y, width, height };
+    boxes[lane.id] = { x, y, width: LANE_WIDTH, height };
     lane.members.forEach((member, i) => {
-      nodes[member] = { x: x + LANE_PAD_X, y: y + LANE_PAD_TOP + i * (NODE_HEIGHT + LANE_GAP_Y) };
+      const slot = laneSlot(i);
+      nodes[member] = { x: x + slot.x, y: y + slot.y };
     });
-    x += width + LANE_GAP_X;
+    x += LANE_WIDTH + LANE_GAP_X;
   }
   return { nodes, lanes: boxes };
+}
+
+/** How wide every band is. */
+export const LANE_WIDTH = NODE_WIDTH + 2 * LANE_PAD_X;
+/** How far a band put down beside another is put from it. */
+export const LANE_STEP = LANE_WIDTH + LANE_GAP_X;
+
+/** How tall a band with this many agents stacked in it is. */
+export function laneHeight(count: number): number {
+  const inner = count ? count * NODE_HEIGHT + (count - 1) * LANE_GAP_Y : LANE_EMPTY;
+  return LANE_PAD_TOP + inner + LANE_PAD_BOTTOM;
+}
+
+/** Where the agent at `i` in a band goes, from the band's top left corner. */
+export function laneSlot(i: number): { x: number; y: number } {
+  return { x: LANE_PAD_X, y: LANE_PAD_TOP + i * (NODE_HEIGHT + LANE_GAP_Y) };
 }

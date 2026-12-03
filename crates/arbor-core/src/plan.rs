@@ -414,6 +414,7 @@ mod tests {
             back_to: None,
             max_rounds: 3,
             closing: false,
+            at: None,
         }
     }
 
@@ -591,6 +592,7 @@ mod tests {
         let mut stages = plan();
         stages.push(Stage {
             closing: true,
+            at: None,
             ..stage("Wrap up", &["pr-merger"])
         });
         stages
@@ -648,6 +650,7 @@ mod tests {
     fn with_nothing_laid_out_but_the_wrapping_up_the_order_stays_the_architects() {
         let stages = vec![Stage {
             closing: true,
+            at: None,
             ..stage("Wrap up", &["pr-merger"])
         }];
         let team = [role("builder"), role("pr-merger")];

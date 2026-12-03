@@ -7,12 +7,12 @@ import { ago, count, duration, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
 import { projectOf } from '../projects';
 import { useStore } from '../store';
-import { CLOSING_STAGE, USUAL_ROUNDS, addStage, agentRunsOn, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, removeStage, renameInStages, runByArbor, shortProvider, stageOf, teamProblem, times, usedAgents, withAgent, wrapsUp } from '../team';
+import { CLOSING_STAGE, USUAL_ROUNDS, addStage, agentRunsOn, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, placesOf, removeStage, renameInStages, runByArbor, shortProvider, stageAfter, stageOf, teamProblem, times, usedAgents, withAgent, withPlaces, wrapsUp } from '../team';
 import { COLUMNS, type ApprovalView, type Card, type CardDraft, type NodeView, type Role, type RunView, type TeamDesign } from '../types';
 import { openExternal } from '../api';
 import { ProviderProblem } from './Accounts';
 import { Changes } from './Changes';
-import { AgentTree, type TreeItem, type TreeLane } from './AgentTree';
+import { AgentTree, type TreeDesign, type TreeItem, type TreeLane } from './AgentTree';
 import { SpeechArea, useAfterSpeech } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
 import { ModelSwitch, modelOf } from './ModelSwitch';
@@ -768,11 +768,9 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
           { id: 'loose', title: 'Any time', note: 'not in a stage', members: [...inStage(null), 'add'], loose: true },
         ];
 
-  const setWorkers = (next: Role[]) => setTeam({ ...team, workers: next });
   const onSelect = (id: string) => {
     if (id === 'add') {
-      setWorkers([...workers, newWorker(workers, kindOf(providers, team.provider))]);
-      select(workers.length);
+      addWorker();
     } else if (id.startsWith('stage:')) {
       select({ stage: Number(id.slice(6)) });
     } else if (/^l\d+$/.test(id)) {
@@ -789,8 +787,43 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
   };
   const problem = teamProblem(team, library);
 
+  /** The stage a band of the picture is, or null for one that is not a stage of the team's own. */
+  const stageIn = (lane: string | null | undefined) => (lane?.startsWith('stage:') ? Number(lane.slice(6)) : null);
+  const addWorker = (lane?: string) => {
+    const worker = newWorker(workers, kindOf(providers, team.provider));
+    setTeam(placeWorker({ ...team, workers: [...workers, worker] }, worker.name, stageIn(lane)));
+    select(workers.length);
+  };
+  // What changing the team in the picture itself does.
+  const design: TreeDesign = {
+    places: placesOf(team),
+    onPlaces: (places) => setTeam(withPlaces(team, places)),
+    onAssign: (id, lane) => {
+      const name = id.startsWith('w') ? workers[Number(id.slice(1))]?.name : used.find((agent) => `l${agent.id}` === id)?.name;
+      if (name !== undefined && stageOf(team, name) !== stageIn(lane)) setTeam(placeWorker(team, name, stageIn(lane)));
+    },
+    onFollow: (from, to) => {
+      const moved = stageAfter(team, stageIn(to)!, stageIn(from));
+      setTeam(moved.team);
+      select({ stage: moved.at });
+    },
+    onBack: (from, to) => {
+      setTeam(editStage(team, stageIn(from)!, { back_to: stageIn(to) }));
+      select({ stage: stageIn(from)! });
+    },
+    onAddStage: (after, at) => {
+      const added = addStage(team, at ? [Math.round(at.x), Math.round(at.y)] : undefined);
+      // One pulled out of a stage comes straight after it.
+      const moved = after === undefined ? { team: added, at: team.stages.length } : stageAfter(added, team.stages.length, stageIn(after));
+      setTeam(moved.team);
+      select({ stage: moved.at });
+    },
+    onAddWorker: addWorker,
+    onOrganize: () => setTeam(withPlaces(team, {})),
+  };
+
   return (
-    <div className="feature-body">
+    <div className="feature-body is-designing">
       <section className="tree-pane" aria-label="Team">
         <AgentTree
           items={items}
@@ -798,6 +831,7 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
           lanes={lanes}
           selected={editing ? `w${selected}` : borrowed ? `l${borrowed.id}` : staging ? `stage:${stageAt}` : 'architect'}
           onSelect={onSelect}
+          design={design}
         />
       </section>
 
@@ -969,36 +1003,11 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
               </Field>
               <div className="field">
                 <span className="field-label">Workers in this stage</span>
-                {workers.length + used.length === 0 && <span className="field-hint">The team has no workers yet. Add one from the tree above.</span>}
-                <div className="checks">
-                  {workers.map((worker) => {
-                    const where = stageOf(team, worker.name);
-                    return (
-                      <label key={worker.name} className="check">
-                        <input type="checkbox" checked={where === stageAt} onChange={(e) => setTeam(placeWorker(team, worker.name, e.target.checked ? stageAt : null))} />
-                        <span className="mono">{worker.name || 'unnamed'}</span>
-                        {where !== null && where !== stageAt && <span className="check-note">now in {team.stages[where].name}</span>}
-                      </label>
-                    );
-                  })}
-                  {used.map((agent) => {
-                    const where = stageOf(team, agent.name);
-                    return (
-                      <label key={agent.id} className="check">
-                        <input type="checkbox" checked={where === stageAt} onChange={(e) => setTeam(placeWorker(team, agent.name, e.target.checked ? stageAt : null))} />
-                        <span className="mono">{agent.name}</span>
-                        <span className="check-note">
-                          from your library
-                          {where !== null && where !== stageAt ? ` · now in ${team.stages[where].name}` : where === null && agent.place === 'at_end' ? ' · at the end unless ticked' : ''}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-                <span className="field-hint">They work side by side. With none ticked, the architect does this stage itself.</span>
+                <span className="design-note mono">{staging.workers.join(', ') || 'None: the architect does this stage itself.'}</span>
+                <span className="field-hint">Drag a worker onto the stage in the picture to put it here, or press + on the stage for a new one. Drag it out again to take it off. They work side by side.</span>
               </div>
               <div className="row row-top">
-                <Field label="If it finds problems" hint="Going back is how a team improves its own work: review, fix, review again.">
+                <Field label="If it finds problems" hint="Going back is how a team improves its own work: review, fix, review again. In the picture: pull a line from underneath this stage to an earlier one.">
                   <select
                     value={staging.back_to ?? ''}
                     disabled={stageAt === 0}
@@ -1125,7 +1134,7 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
               </span>
               <span className="field-hint">
                 {team.stages.length > 0
-                  ? 'Stages run in this order, and the workers in a stage run side by side. A stage can send the work back to an earlier one. Arbor holds the feature back from Review until the last stage has seen the finished work.'
+                  ? 'Stages run in this order, and the workers in a stage run side by side. In the picture, pull a line from the side of a stage to the one that comes next, and from underneath it to an earlier one it sends the work back to. Arbor holds the feature back from Review until the last stage has seen the finished work.'
                   : 'Without stages the architect decides who works when. Add stages to set the order yourself, such as build, then review, then back to build while the review finds problems.'}
               </span>
             </div>

@@ -70,6 +70,10 @@ pub struct Stage {
     /// see the finished work, as it would if this one were not there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closing: bool,
+    /// Where the person put the stage in the picture of the team, as (x, y). `None`: wherever
+    /// the picture lays it out. It says nothing about the work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[i32; 2]>,
 }
 
 impl Stage {

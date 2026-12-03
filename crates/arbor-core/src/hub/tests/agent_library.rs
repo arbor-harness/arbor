@@ -148,6 +148,7 @@ async fn the_library_is_kept_and_a_change_to_it_reaches_the_teams_that_use_it() 
             back_to: None,
             max_rounds: 3,
             closing: false,
+            at: None,
         }],
         library: vec![id],
         ..TeamDesign::default()
@@ -226,6 +227,7 @@ async fn a_feature_is_started_with_the_library_agents_its_team_uses() {
             back_to: None,
             max_rounds: 3,
             closing: true,
+            at: None,
         }]
     );
     // All of them are in the tree before any has been given work.

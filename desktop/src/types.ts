@@ -34,6 +34,8 @@ export interface Stage {
   max_rounds: number;
   /** A stage Arbor added after the team's own, for the library agents that wrap the work up. */
   closing?: boolean;
+  /** Where it was put in the picture of the team, as [x, y]. Unset: wherever the picture lays it out. */
+  at?: [number, number] | null;
 }
 
 /** When in a feature's work a library agent is used: whenever it suits, or to wrap the work up. */
@@ -77,6 +79,8 @@ export interface TeamDesign {
   workflow?: number | null;
   /** Whether the architect is to choose a workflow for the feature when it is first started. */
   choose_workflow?: boolean;
+  /** Where what is not a stage was put in the picture, as [x, y]: "architect", "loose", "closing". */
+  places?: Record<string, [number, number]>;
 }
 
 /** What a workflow is made of, as it is sent to be saved. */

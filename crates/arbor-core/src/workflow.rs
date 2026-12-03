@@ -150,6 +150,8 @@ impl Workflow {
             library,
             workflow: Some(self.id),
             choose_workflow: false,
+            // The picture is laid out as the workflow's is.
+            places: own.places.clone(),
         }
     }
 
@@ -310,6 +312,7 @@ mod tests {
             back_to,
             max_rounds: 2,
             closing: false,
+            at: None,
         }
     }
 

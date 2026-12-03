@@ -3209,6 +3209,7 @@ select:focus {
 }
 .chip-link:hover .chip {
   border-color: var(--accent);
+}
 
 /* ---------------------------------------------------------------- local models */
 
@@ -3280,4 +3281,131 @@ select:focus {
 }
 .notice-strip-busy > :first-child {
   flex: none;
+}
+
+/* ------------------------------------------------------ a team changed in its own picture */
+
+/* Designing wants more of the page for the picture than watching does. */
+.feature-body.is-designing {
+  grid-template-rows: minmax(260px, 50%) minmax(0, 1fr);
+}
+.tree-fit.is-designing .react-flow__node {
+  cursor: grab;
+}
+.tree-fit.is-designing .react-flow__node.dragging {
+  cursor: grabbing;
+}
+.tree-fit.is-designing .react-flow__node:has(.agent-add) {
+  cursor: pointer;
+}
+
+/* Where a line can be pulled from, or let go. */
+.react-flow__handle.joint {
+  opacity: 1;
+  pointer-events: all;
+  width: 11px;
+  height: 11px;
+  border: 2px solid #5a6475;
+  background: var(--bg);
+  cursor: crosshair;
+  transition:
+    border-color 0.12s,
+    background 0.12s;
+}
+.react-flow__handle.joint:hover,
+.react-flow__handle.joint.connectingto,
+.react-flow__handle.joint.connectingfrom {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.react-flow__handle.joint.valid {
+  border-color: var(--green);
+  background: var(--green);
+}
+.react-flow__handle.joint-back {
+  border-color: #8a7440;
+}
+.react-flow__handle.joint-back:hover,
+.react-flow__handle.joint-back.connectingfrom {
+  border-color: var(--yellow);
+  background: var(--yellow);
+}
+.tree-fit.is-designing .react-flow__connection-path {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+/* A way back that has been picked, to be taken away with Delete. */
+.react-flow__edge.link-back.selected .react-flow__edge-path {
+  stroke: var(--yellow);
+  stroke-width: 2.5;
+}
+.tree-fit.is-designing .react-flow__edge.link-back {
+  cursor: pointer;
+}
+
+/* The band a carried worker would land in. */
+.lane.is-target {
+  border-style: solid;
+  border-color: var(--green);
+  background: rgba(76, 195, 138, 0.09);
+}
+.lane-add {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  align-self: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.lane-add:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.tree-tools {
+  display: flex;
+  gap: 6px;
+  margin: 10px;
+}
+.tree-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg-raised);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.tree-tool:hover {
+  border-color: #46505f;
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+/* Zooming in and out, and bringing the whole picture back into view. */
+.react-flow__controls {
+  box-shadow: none;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.react-flow__controls-button {
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+  fill: currentColor;
+}
+.react-flow__controls-button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }

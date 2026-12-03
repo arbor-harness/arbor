@@ -615,6 +615,7 @@ mod tests {
             back_to: None,
             max_rounds: 3,
             closing: false,
+            at: None,
         }]
     }
 

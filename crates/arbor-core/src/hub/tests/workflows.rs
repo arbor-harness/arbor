@@ -23,6 +23,7 @@ fn build_and_review() -> WorkflowDraft {
         back_to,
         max_rounds: 2,
         closing: false,
+        at: None,
     };
     WorkflowDraft {
         name: "Build and review".into(),
