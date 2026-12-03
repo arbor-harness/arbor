@@ -13,6 +13,17 @@ const WINDOWS: Record<string, string> = {
   seven_day_overage_included: 'Fable limit',
 };
 
+// What a window is called. One that is not among those above is named by how long it runs,
+// as Codex reports it: a free plan there has a single window of thirty days.
+function windowLabel(name: string): string | null {
+  if (WINDOWS[name]) return WINDOWS[name];
+  const minutes = Number(/^(\d+)_minutes$/.exec(name)?.[1]);
+  if (!minutes) return null;
+  if (minutes % 1440 === 0) return `${minutes / 1440}-day limit`;
+  if (minutes % 60 === 0) return `${minutes / 60}-hour limit`;
+  return `${minutes}-minute limit`;
+}
+
 // Where a session sits in the list, by the column its card is in. A card moves to Review by
 // itself once its agents hand the work back.
 const SESSION_ORDER: Record<Column, number> = { review: 0, in_progress: 1, backlog: 2, done: 3 };
@@ -268,7 +279,14 @@ function DictationRow() {
 }
 
 function Usage({ usage }: { usage: RateLimit }) {
-  const windows = Object.keys(WINDOWS).flatMap((name) => usage.windows.filter((w) => w.name === name && w.utilization !== null));
+  const known = Object.keys(WINDOWS);
+  const place = (name: string) => (known.includes(name) ? known.indexOf(name) : known.length);
+  const windows = usage.windows
+    .flatMap((w) => {
+      const label = windowLabel(w.name);
+      return label && w.utilization !== null ? [{ ...w, label }] : [];
+    })
+    .sort((a, b) => place(a.name) - place(b.name));
   if (windows.length === 0) return null;
   return (
     <div className="usage">
@@ -276,8 +294,8 @@ function Usage({ usage }: { usage: RateLimit }) {
         const used = Math.round((w.utilization ?? 0) * 100);
         const tone = used >= 90 ? 'red' : used >= 70 ? 'yellow' : 'accent';
         return (
-          <div key={w.name} className="usage-row" title={`${used}% of your ${WINDOWS[w.name]} is used`}>
-            <span className="usage-label">{WINDOWS[w.name]}</span>
+          <div key={w.name} className="usage-row" title={`${used}% of your ${w.label} is used`}>
+            <span className="usage-label">{w.label}</span>
             <span className="usage-bar">
               <span className={`usage-fill fill-${tone}`} style={{ width: `${Math.min(used, 100)}%` }} />
             </span>
