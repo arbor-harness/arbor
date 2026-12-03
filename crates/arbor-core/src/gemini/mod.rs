@@ -15,7 +15,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -114,11 +114,18 @@ impl Gemini {
     }
 
     fn opening(&self, spec: &AgentSpec) -> Opening {
-        Opening::new(
+        let mut opening = Opening::new(
             spec,
             architect_brief(&spec.team, &spec.stages, spec.instructions.as_deref()),
             self.subscription_only,
-        )
+        );
+        // When this process began, which no other process of the same conversation shares.
+        let began = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|since| since.as_micros())
+            .unwrap_or_default();
+        opening.run = format!("{began:x}");
+        opening
     }
 }
 

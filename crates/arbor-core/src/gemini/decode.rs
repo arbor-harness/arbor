@@ -137,6 +137,12 @@ pub(crate) struct Opening {
     pub subscription_only: bool,
     /// The team's workers, by name, for telling which of them a sub-agent is.
     pub roles: Vec<String>,
+    /// What tells this process's blocks of text from those of the processes before it in the
+    /// same conversation. Antigravity does not name its blocks, so they are counted, and every
+    /// process counts from one: without this, the first thing an agent says after it is
+    /// started again takes the place of the first thing it ever said, far up the terminal,
+    /// and the turn seems to end without a word.
+    pub run: String,
 }
 
 impl Opening {
@@ -159,6 +165,7 @@ impl Opening {
             servers: spec.tool_servers.iter().map(GivenServer::of).collect(),
             addresses: Addresses::of(&spec.tool_servers),
             subscription_only,
+            run: String::new(),
         }
     }
 }
@@ -891,9 +898,14 @@ impl Decoder {
             self.streaming = Some(kind);
             self.block += 1;
         }
-        // A message that says which it is keeps to that; otherwise one block runs until
-        // something else is reported.
-        let item = owned(&update["messageId"]).unwrap_or_else(|| format!("block-{}", self.block));
+        // One block runs until something else is reported, or until the message says it is
+        // another one. The count is in the name either way: a message that goes on after a
+        // tool call is a new block, below the call, not more of the one above it.
+        let item = match (str_of(&update["messageId"]), self.opening.run.as_str()) {
+            ("", "") => format!("block-{}", self.block),
+            ("", run) => format!("{run}/block-{}", self.block),
+            (message, _) => format!("{message}/block-{}", self.block),
+        };
         if self.open.as_ref().is_some_and(|(open, _, _)| *open != item) {
             self.close(out);
         }

@@ -946,3 +946,61 @@ fn images_go_in_the_message_to_a_cli_that_takes_them_and_stay_out_of_one_that_do
         json!([{ "type": "text", "text": "What is wrong here?" }])
     );
 }
+
+/// The names an agent gives the blocks of text in `messages`, one after another.
+fn blocks_named(decoder: &mut Decoder, messages: &[Value]) -> Vec<String> {
+    let mut out = Output::default();
+    for message in messages {
+        feed(decoder, &mut out, update(message.clone()));
+    }
+    out.events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::TextDelta { item, .. } => Some(item.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_agent_started_again_does_not_reuse_the_names_of_the_blocks_before_it() {
+    // Antigravity does not name its blocks, so they are counted, from one in every process.
+    // The terminal a conversation is shown in outlives the process, and puts text where its
+    // block already is: a name used twice buries what was just said under what was said first.
+    let said = [json!({ "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Done." } })];
+    let mut names = Vec::new();
+    for run in ["18f3a", "18f3b"] {
+        let spec = spec();
+        let mut opening = Opening::new(&spec, None, true);
+        opening.run = run.to_owned();
+        let mut decoder = Decoder::new(opening);
+        let mut out = Output::default();
+        decoder.start(&mut out);
+        feed(&mut decoder, &mut out, hello());
+        feed(&mut decoder, &mut out, session());
+        decoder.command(AgentCommand::Prompt("Go on".into()), &mut out);
+        names.extend(blocks_named(&mut decoder, &said));
+    }
+    assert_eq!(names, ["18f3a/block-1", "18f3b/block-1"]);
+}
+
+#[test]
+fn a_message_that_goes_on_after_a_tool_call_is_a_block_below_it() {
+    let (mut decoder, _) = working();
+    let chunk = |text: &str| {
+        json!({ "sessionUpdate": "agent_message_chunk", "messageId": "m1",
+                "content": { "type": "text", "text": text } })
+    };
+    let names = blocks_named(
+        &mut decoder,
+        &[
+            chunk("Looking."),
+            json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "ls",
+                    "kind": "execute", "status": "completed" }),
+            chunk("One "),
+            chunk("file."),
+        ],
+    );
+    assert_eq!(names, ["m1/block-1", "m1/block-2", "m1/block-2"]);
+}

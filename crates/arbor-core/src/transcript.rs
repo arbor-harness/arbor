@@ -91,6 +91,9 @@ pub struct Item {
 pub struct Transcript {
     items: Vec<Item>,
     revision: u64,
+    /// Where each block of text of the turn under way is. A block is over with its turn, and
+    /// with its agent: a name that comes again after either is a new block, at the end, even
+    /// from an agent that counts its blocks from one each time it is started.
     text_items: HashMap<String, usize>,
     tools: HashMap<String, usize>,
     /// Permission request id -> the tool entry it is about.
@@ -220,12 +223,14 @@ impl Transcript {
             AgentEvent::Notice { level, text } => self.push_notice(*level, text.clone()),
             AgentEvent::TurnFinished(summary) => {
                 self.settle();
+                self.text_items.clear();
                 if let TurnOutcome::Failed(reason) = &summary.outcome {
                     self.push_notice(NoticeLevel::Error, reason.clone());
                 }
                 self.push(Entry::TurnEnd(summary.clone()));
             }
             AgentEvent::Exited { code } => {
+                self.text_items.clear();
                 let (level, text) = match code {
                     Some(0) => (NoticeLevel::Info, "Agent exited.".to_owned()),
                     Some(code) => (
@@ -435,6 +440,34 @@ mod tests {
         ));
         assert_eq!(tool_state(&transcript, 1), &ToolState::Abandoned);
         assert!(matches!(transcript.items()[2].entry, Entry::TurnEnd(_)));
+    }
+
+    #[test]
+    fn a_name_used_again_after_its_turn_is_a_new_block_at_the_end() {
+        // An agent that counts its blocks counts from one each time it is started. What it
+        // says then must not take the place of what it said first.
+        let said = |text: &str| AgentEvent::Text {
+            item: "block-1".into(),
+            kind: TextKind::Assistant,
+            text: text.into(),
+            parent: None,
+        };
+        let text_at = |transcript: &Transcript, at: usize| match &transcript.items()[at].entry {
+            Entry::Text { text, .. } => text.clone(),
+            other => panic!("not text: {other:?}"),
+        };
+        let mut transcript = Transcript::default();
+        transcript.apply(&said("The first answer."));
+        transcript.apply(&finished(TurnOutcome::Completed));
+        transcript.push_user("And then?");
+        transcript.apply(&tool_call("t1"));
+        transcript.apply(&said("The second answer."));
+        transcript.apply(&AgentEvent::Exited { code: Some(0) });
+        transcript.apply(&said("The third answer."));
+
+        assert_eq!(text_at(&transcript, 0), "The first answer.");
+        assert_eq!(text_at(&transcript, 4), "The second answer.");
+        assert_eq!(text_at(&transcript, 6), "The third answer.");
     }
 
     #[test]
