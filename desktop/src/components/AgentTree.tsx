@@ -294,6 +294,10 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
       data: { lane, selected: lane.id === selected, joins: arranging && isStage(lane.id), target: over === lane.id || aim === lane.id },
       width: box.width,
       height: box.height,
+      // Its size is known, and saying so is what lets the picture keep where its lines join
+      // from one drawing to the next. Without it every drawing forgets them and measures them
+      // again, and when drawings come quickly it never does: the lines are gone for good.
+      measured: { width: box.width, height: box.height },
       style: { width: box.width, height: box.height },
       // Behind the agents it holds.
       zIndex: 0,
@@ -317,6 +321,8 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
         data: { item, selected: item.id === selected, joins: arranging && item.id === root, target: aim === item.id },
         width: NODE_WIDTH,
         height: NODE_HEIGHT,
+        // As for the bands: so that where its lines join is kept.
+        measured: { width: NODE_WIDTH, height: NODE_HEIGHT },
         // The one being carried goes over everything it passes.
         zIndex: moving[item.id] || (carried?.id === item.id && shifted === null) ? 1000 : 1,
         draggable: arranging && item.state !== 'add',
