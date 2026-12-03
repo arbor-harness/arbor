@@ -291,6 +291,11 @@ function Flow({ items, root, selected, onSelect, lanes = [], design }: Props) {
           type: 'smoothstep',
           animated: lane.active === true,
           className: `link ${lane.active ? 'link-working' : 'link-step'}`,
+          // Out of a stage that can send the work back there are two ways, and this is the
+          // other one. Said while designing, where the choice is being drawn.
+          ...(arranging && at > 0 && steps[at - 1].backTo
+            ? { label: 'passes', labelStyle: { fill: '#7fb99a', fontSize: 11.5 }, labelBgStyle: { fill: '#0f1115' }, labelBgPadding: [6, 3] as [number, number], labelBgBorderRadius: 6 }
+            : {}),
           focusable: false,
           selectable: false,
           deletable: false,

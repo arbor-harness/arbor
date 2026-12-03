@@ -70,7 +70,7 @@ const LANE_EMPTY = 34;
 /** Between the agents stacked in one band. */
 const LANE_GAP_Y = 12;
 /** Between one band and the next, with room for the line that joins them. */
-const LANE_GAP_X = 56;
+const LANE_GAP_X = 76;
 
 /**
  * Where everything goes when a team works in stages: the root on the left, then one band per
