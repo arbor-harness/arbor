@@ -516,6 +516,7 @@ mod tests {
         let long = "word ".repeat(40) + &"x".repeat(100);
         let entries = [
             Entry::User {
+                images: Vec::new(),
                 text: long.clone(),
                 from: Sender::Person,
             },
@@ -554,6 +555,7 @@ mod tests {
     fn consecutive_tool_calls_form_one_block() {
         let first = tool(ToolState::Running);
         let user = Entry::User {
+            images: Vec::new(),
             text: "hi".into(),
             from: Sender::Person,
         };

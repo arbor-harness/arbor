@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::event::AgentEvent;
+pub use crate::images::Attached;
 
 /// Everything needed to start an agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -339,10 +340,32 @@ pub enum PermissionMode {
     Bypass,
 }
 
+/// A message to an agent: what is said, and any images shown along with it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Prompt {
+    pub text: String,
+    pub images: Vec<Attached>,
+}
+
+impl From<String> for Prompt {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            images: Vec::new(),
+        }
+    }
+}
+
+impl From<&str> for Prompt {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentCommand {
     /// Send a user message. Sent mid-turn, the provider queues it.
-    Prompt(String),
+    Prompt(Prompt),
     /// Stop the current turn; the session stays alive.
     Interrupt,
     /// Answer an `AgentEvent::PermissionRequest`.
@@ -403,8 +426,8 @@ impl AgentController {
         let _ = self.commands.send(command);
     }
 
-    pub fn prompt(&self, text: impl Into<String>) {
-        self.send(AgentCommand::Prompt(text.into()));
+    pub fn prompt(&self, prompt: impl Into<Prompt>) {
+        self.send(AgentCommand::Prompt(prompt.into()));
     }
 
     pub fn interrupt(&self) {

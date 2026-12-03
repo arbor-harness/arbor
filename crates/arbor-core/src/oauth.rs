@@ -808,7 +808,7 @@ fn random(bytes: usize) -> Result<String, String> {
     Ok(base64(&buffer, URL_SAFE))
 }
 
-const STANDARD: (&[u8; 64], bool) = (
+pub(crate) const STANDARD: (&[u8; 64], bool) = (
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
     true,
 );
@@ -818,7 +818,7 @@ const URL_SAFE: (&[u8; 64], bool) = (
 );
 
 /// Base64 of `bytes`, in the given alphabet, padded or not.
-fn base64(bytes: &[u8], (alphabet, padded): (&[u8; 64], bool)) -> String {
+pub(crate) fn base64(bytes: &[u8], (alphabet, padded): (&[u8; 64], bool)) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let group = [

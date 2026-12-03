@@ -5,7 +5,7 @@
 //! native window, a browser tab and a test all drive exactly the same thing. Agents reach it
 //! too, through a small set of tools for finding out what other sessions know.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,7 +25,8 @@ use crate::agent::{
 use crate::board::{Account, Board, Card, CardDraft, Column, OwnServer, ProgressNote, TeamDesign};
 use crate::changes;
 use crate::shipped::{self, Shipped};
-use crate::history::History;
+use crate::history::{History, Record};
+use crate::images::{self, Image};
 use crate::library::{AgentDraft, LibraryAgent};
 use crate::outside;
 use crate::local::LocalDraft;
@@ -126,6 +127,10 @@ pub enum Command {
     SendMessage {
         id: u64,
         text: String,
+        /// Images to show the architect along with it, each kept already: see
+        /// [`crate::images::keep`].
+        #[serde(default)]
+        images: Vec<Image>,
     },
     Interrupt {
         id: u64,
@@ -702,6 +707,8 @@ pub struct HubConfig {
 pub struct Hub {
     messages: mpsc::UnboundedSender<Message>,
     updates: broadcast::Sender<Update>,
+    /// Where the images the person puts in are kept.
+    images: Arc<PathBuf>,
 }
 
 impl Hub {
@@ -712,6 +719,7 @@ impl Hub {
         let mut warnings = Vec::new();
         let board = load_board(&config.store, &mut warnings);
         let board_set_aside = !warnings.is_empty();
+        let kept_images = Arc::new(images::folder(&config.store));
 
         // The accounts added last time, each the same CLI in a home of its own.
         let homes = config
@@ -805,6 +813,13 @@ impl Hub {
                     }
                 });
             }
+            // The images still referred to: by a feature's brief, or by something said in a
+            // conversation that is kept.
+            let mut shown: HashSet<String> = board
+                .cards
+                .iter()
+                .flat_map(|card| card.images.iter().map(|image| image.id.clone()))
+                .collect();
             for card in history.cards() {
                 let Some(saved) = board.card(card) else {
                     // The feature is gone, and what its agents did goes with it.
@@ -813,7 +828,13 @@ impl Hub {
                 };
                 // Before it is read back: nothing older than it needs to be is kept in full.
                 history.compact(card);
-                if let Some(run) = Run::restored(ROOT_TITLE, history.of(card)) {
+                let records = history.of(card);
+                for record in &records {
+                    if let Record::Said { images, .. } = record {
+                        shown.extend(images.iter().map(|image| image.id.clone()));
+                    }
+                }
+                if let Some(run) = Run::restored(ROOT_TITLE, records) {
                     generation += 1;
                     runs.insert(
                         card,
@@ -821,6 +842,9 @@ impl Hub {
                     );
                 }
             }
+            // The images nothing refers to any more go. Off this thread: it reads a folder.
+            let folder = images::folder(&config.store);
+            std::thread::spawn(move || images::sweep(&folder, &shown));
         }
         // Signing in to tool servers, and the way agents reach the ones signed in to.
         let http = oauth::client().ok();
@@ -908,7 +932,23 @@ impl Hub {
         // Whether the local models are there today, before a feature is told of them.
         state.check_local_models();
         tokio::spawn(state.run(inbox, tool_inbox));
-        Self { messages, updates }
+        Self {
+            messages,
+            updates,
+            images: kept_images,
+        }
+    }
+
+    /// Keep an image the person put in, given in base64 with what their file was called. What
+    /// comes back is what a message or a brief then carries. The error is a sentence for the
+    /// person.
+    pub async fn keep_image(&self, name: &str, data: &str) -> Result<Image, String> {
+        images::keep(&self.images, name, data).await
+    }
+
+    /// A kept image as a `data:` address, to be shown.
+    pub async fn read_image(&self, id: &str) -> Result<String, String> {
+        images::read(&self.images, id).await
     }
 
     pub fn command(&self, command: Command) {
@@ -1356,7 +1396,7 @@ struct Tracked {
     /// Since when they have had nothing under way with that still to do.
     quiet_since: Option<Instant>,
     /// What the person said while they were being started again, for when they are back.
-    held: Vec<String>,
+    held: Vec<(String, Vec<Image>)>,
     /// The workers at work outside the architect's CLI, each with the way to reach its agent.
     outside: HashMap<String, AgentController>,
     /// How many such workers this run has started, for naming the next.
@@ -1685,11 +1725,13 @@ impl State {
                 }
             }
             Command::StopCard { id } => self.stop_card(id),
-            Command::SendMessage { id, text } => {
+            Command::SendMessage { id, text, images } => {
                 let text = text.trim();
-                if text.is_empty() {
+                let images = images::checked(images);
+                if text.is_empty() && images.is_empty() {
                     return;
                 }
+                let folder = images::folder(&self.config.store);
                 let sent = self.runs.get_mut(&id).is_some_and(|tracked| {
                     tracked.dirty = true;
                     // It has something to do again before it is started again.
@@ -1697,7 +1739,7 @@ impl State {
                     if tracked.switch == Switch::Stopping {
                         // The process is on its way out and may never read this: the one that
                         // takes its place is given it first thing.
-                        tracked.held.push(text.to_owned());
+                        tracked.held.push((text.to_owned(), images));
                         tracked.run.notice(
                             NoticeLevel::Info,
                             "Your message is being held while the agents start again, and is \
@@ -1705,7 +1747,7 @@ impl State {
                         );
                         return true;
                     }
-                    tracked.run.send(text)
+                    tracked.run.send_shown(text, &images, &folder)
                 });
                 if !sent {
                     return self.notify(
@@ -2536,8 +2578,8 @@ impl State {
                     None => run.notice(NoticeLevel::Info, "Continuing this conversation."),
                 }
                 // What the person said while the agents were away.
-                for text in held {
-                    run.send(&text);
+                for (text, images) in held {
+                    run.send_shown(&text, &images, &images::folder(&self.config.store));
                 }
             }
             (resumed, previous) => {
@@ -2568,7 +2610,11 @@ impl State {
                     if let Some((level, said)) = self.note_local(&local_models) {
                         run.notice(level, &said);
                     }
-                    run.send(&card.brief());
+                    run.send_shown(
+                        &card.brief(),
+                        &card.images,
+                        &images::folder(&self.config.store),
+                    );
                 }
             }
         }
@@ -2849,10 +2895,15 @@ impl State {
                          not be started: {why} Continue this feature to try again."
                     ),
                 );
-                for text in std::mem::take(&mut tracked.held) {
+                for (text, images) in std::mem::take(&mut tracked.held) {
+                    let with = match images.len() {
+                        0 => "",
+                        1 => " (with an image)",
+                        _ => " (with images)",
+                    };
                     tracked.run.notice(
                         NoticeLevel::Warn,
-                        &format!("This message was not delivered: {text}"),
+                        &format!("This message{with} was not delivered: {text}"),
                     );
                 }
             }
@@ -3718,6 +3769,7 @@ impl State {
             },
         }
         let draft = CardDraft {
+            images: Vec::new(),
             title: title.to_owned(),
             description: text("description").to_owned(),
             cwd,
@@ -3764,6 +3816,8 @@ impl State {
         }
         let rebriefed = description.is_some_and(|new| new != card.description.trim());
         let draft = CardDraft {
+            // Only the person puts images in, so the ones there stay.
+            images: card.images,
             title: title.unwrap_or(&card.title).to_owned(),
             description: description.unwrap_or(&card.description).to_owned(),
             cwd: card.cwd,
@@ -5075,7 +5129,8 @@ fn run_view(tracked: &Tracked) -> RunView {
 mod tests {
     use super::*;
     use crate::agent::{
-        AgentCommand, AgentHandle, AgentSpec, PermissionMode, Role, SpawnError, Transport,
+        AgentCommand, AgentHandle, AgentSpec, PermissionMode, Prompt, Role, SpawnError,
+        Transport,
     };
     use crate::board::TeamDesign;
     use crate::event::{Auth, PermissionRequest, TextKind};
@@ -5087,6 +5142,7 @@ mod tests {
     use tempfile::TempDir;
 
     mod agent_library;
+    mod images;
     mod local_models;
     mod scheduled_agents;
     mod workflows;
@@ -5257,7 +5313,7 @@ mod tests {
                 let mut turn = 0;
                 while let Some(command) = inbox.recv().await {
                     match command {
-                        AgentCommand::Prompt(text) => {
+                        AgentCommand::Prompt(Prompt { text, images }) => {
                             turn += 1;
                             say(AgentEvent::TurnStarted);
                             tokio::time::sleep(THINKING).await;
@@ -5417,10 +5473,22 @@ mod tests {
                                 }));
                                 continue;
                             }
+                            let shown: Vec<String> = images
+                                .iter()
+                                .filter(|image| image.path.is_file())
+                                .map(|image| image.media_type.to_owned())
+                                .collect();
+                            let seen = match shown.len() {
+                                0 => String::new(),
+                                _ => format!(" Shown: {}.", shown.join(", ")),
+                            };
                             say(AgentEvent::Text {
                                 item: format!("m{turn}"),
                                 kind: TextKind::Assistant,
-                                text: format!("Done: {}", text.lines().next().unwrap_or_default()),
+                                text: format!(
+                                    "Done: {}{seen}",
+                                    text.lines().next().unwrap_or_default()
+                                ),
                                 parent: None,
                             });
                             finish();
@@ -5542,6 +5610,7 @@ mod tests {
 
     fn draft(title: &str) -> CardDraft {
         CardDraft {
+            images: Vec::new(),
             title: title.into(),
             description: "The details.".into(),
             cwd: String::new(),
@@ -5658,6 +5727,7 @@ mod tests {
         assert_eq!(
             said[0],
             Entry::User {
+                images: Vec::new(),
                 text: "Add search\n\nThe details.".into(),
                 from: Sender::Person,
             }
@@ -5667,6 +5737,7 @@ mod tests {
 
         // Replying puts it back in progress, and the reply finishing returns it to review.
         f.hub.command(Command::SendMessage {
+            images: Vec::new(),
             id: card.id,
             text: "Also add filters".into(),
         });
@@ -5927,6 +5998,7 @@ mod tests {
         assert!(snapshot.runs.is_empty());
 
         f.hub.command(Command::SendMessage {
+            images: Vec::new(),
             id: snapshot.cards[0].id,
             text: "hello?".into(),
         });
@@ -6164,7 +6236,7 @@ mod tests {
         assert!(
             said.iter().any(|entry| matches!(
                 entry,
-                Entry::User { text, from: Sender::Tools }
+                Entry::User { text, from: Sender::Tools, .. }
                     if text.contains("Checkout page") && text.ends_with("Use /v2.")
             )),
             "{said:?}"
@@ -6289,7 +6361,7 @@ mod tests {
         assert!(
             said.iter().any(|entry| matches!(
                 entry,
-                Entry::User { text, from: Sender::Tools } if text.contains("outside Arbor")
+                Entry::User { text, from: Sender::Tools, .. } if text.contains("outside Arbor")
             )),
             "{said:?}"
         );
@@ -6442,6 +6514,7 @@ mod tests {
 
         // It answers messages again.
         f.hub.command(Command::SendMessage {
+            images: Vec::new(),
             id: card.id,
             text: "And filters".into(),
         });
@@ -6489,7 +6562,7 @@ mod tests {
         let said = f.root_entries(card.id).await;
         assert!(said.iter().any(|entry| matches!(
             entry,
-            Entry::User { text, from: Sender::Schedule } if text == "Any failing tests?"
+            Entry::User { text, from: Sender::Schedule, .. } if text == "Any failing tests?"
         )));
         assert!(
             said.iter().any(|entry| matches!(entry, Entry::Text { text, .. } if text.contains("Scheduled question"))),
@@ -6633,6 +6706,7 @@ mod tests {
 
         // Asked for in the middle of a turn, it waits for the turn to end.
         f.hub.command(Command::SendMessage {
+            images: Vec::new(),
             id: card.id,
             text: "Also add filters".into(),
         });
@@ -6652,6 +6726,7 @@ mod tests {
         f.run_where(|run| run.status == RunStatus::Idle).await;
         tokio::time::sleep(SETTLED + LEAVING / 2).await;
         f.hub.command(Command::SendMessage {
+            images: Vec::new(),
             id: card.id,
             text: "And sorting".into(),
         });
@@ -7236,6 +7311,7 @@ mod tests {
         f.hub.command(Command::ContinueCard { id });
         f.run_where(|run| run.live).await;
         f.hub.command(Command::SendMessage {
+            images: Vec::new(),
             id,
             text: "This never finishes either.".into(),
         });

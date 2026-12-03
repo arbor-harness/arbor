@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{AgentSpec, PermissionMode, Role, Stage};
+use crate::images::{self, Image};
 use crate::library::{self, LibraryAgent};
 use crate::local::LocalModel;
 use crate::own_copy::OwnCopy;
@@ -143,6 +144,9 @@ pub struct Card {
     pub title: String,
     /// The feature, in the person's words. This is what the architect is asked to build.
     pub description: String,
+    /// The images that go with the description, shown to the architect along with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
     pub column: Column,
     /// Directory the agents work in.
     pub cwd: String,
@@ -320,6 +324,9 @@ pub struct CardDraft {
     pub title: String,
     #[serde(default)]
     pub description: String,
+    /// The images that go with the description: see [`Card::images`].
+    #[serde(default)]
+    pub images: Vec<Image>,
     pub cwd: String,
     #[serde(default)]
     pub team: TeamDesign,
@@ -447,6 +454,7 @@ impl Board {
             id,
             title: draft.title,
             description: draft.description,
+            images: images::checked(draft.images),
             column: Column::Backlog,
             cwd: draft.cwd,
             team: draft.team,
@@ -478,6 +486,7 @@ impl Board {
         }
         card.title = draft.title;
         card.description = draft.description;
+        card.images = images::checked(draft.images);
         card.cwd = draft.cwd;
         card.team = draft.team;
         card.permission_mode = draft.permission_mode;
@@ -715,6 +724,7 @@ mod tests {
 
     fn draft(title: &str) -> CardDraft {
         CardDraft {
+            images: Vec::new(),
             title: title.into(),
             description: String::new(),
             cwd: "/work".into(),

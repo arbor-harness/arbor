@@ -16,7 +16,9 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use crate::agent::{Addresses, AgentCommand, AgentSpec, PermissionMode, ToolServer, Transport};
+use crate::agent::{
+    Addresses, AgentCommand, AgentSpec, PermissionMode, Prompt, ToolServer, Transport,
+};
 use crate::event::{
     AgentEvent, Auth, NoticeLevel, PermissionRequest, RateLimit, RateWindow, SessionInfo,
     SubagentOutcome, TextKind, TurnOutcome, TurnSummary,
@@ -238,7 +240,7 @@ pub(crate) struct Decoder {
     root: Option<String>,
     threads: HashMap<String, Thread>,
     /// Messages that arrived before the conversation was open.
-    queued: Vec<String>,
+    queued: Vec<Prompt>,
     /// A turn has been asked for or is under way, and `TurnStarted` has been said.
     running: bool,
     /// An interrupt arrived before the turn it was meant for was known.
@@ -329,14 +331,14 @@ impl Decoder {
             return;
         }
         match command {
-            AgentCommand::Prompt(text) => {
+            AgentCommand::Prompt(prompt) => {
                 if !self.running {
                     self.running = true;
                     out.events.push(AgentEvent::TurnStarted);
                 }
                 match self.root.clone() {
-                    Some(root) => self.send_message(&root, &text, out),
-                    None => self.queued.push(text),
+                    Some(root) => self.send_message(&root, &prompt, out),
+                    None => self.queued.push(prompt),
                 }
             }
             AgentCommand::Interrupt => {
@@ -393,11 +395,19 @@ impl Decoder {
 
     /// A message for the agent. While a turn is under way Codex adds it to that turn; otherwise
     /// it begins one.
-    fn send_message(&mut self, thread: &str, text: &str, out: &mut Output) {
+    fn send_message(&mut self, thread: &str, prompt: &Prompt, out: &mut Output) {
+        let mut input = vec![json!({ "type": "text", "text": prompt.text })];
+        // Codex reads an image from its file itself.
+        input.extend(
+            prompt
+                .images
+                .iter()
+                .map(|image| json!({ "type": "localImage", "path": image.path })),
+        );
         self.request(
             Sent::Turn,
             "turn/start",
-            json!({ "threadId": thread, "input": [{ "type": "text", "text": text }] }),
+            json!({ "threadId": thread, "input": input }),
             out,
         );
     }
@@ -622,8 +632,8 @@ impl Decoder {
             auth: self.auth.clone(),
             provider_version: self.version.clone(),
         }));
-        for text in std::mem::take(&mut self.queued) {
-            self.send_message(&thread, &text, out);
+        for prompt in std::mem::take(&mut self.queued) {
+            self.send_message(&thread, &prompt, out);
         }
     }
 

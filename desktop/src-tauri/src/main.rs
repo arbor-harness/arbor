@@ -42,6 +42,23 @@ async fn read_document(
     arbor_core::document::read(&folder, &path).await
 }
 
+/// Keep an image the person put in with what they said: `data` is it in base64, `name` what
+/// their file was called.
+#[tauri::command]
+async fn keep_image(
+    hub: tauri::State<'_, Hub>,
+    name: String,
+    data: String,
+) -> Result<arbor_core::images::Image, String> {
+    hub.keep_image(&name, &data).await
+}
+
+/// A kept image as a `data:` address, to be shown.
+#[tauri::command]
+async fn read_image(hub: tauri::State<'_, Hub>, image: String) -> Result<String, String> {
+    hub.read_image(&image).await
+}
+
 /// What changed in the repository `folder` is in, to be reviewed.
 #[tauri::command]
 async fn read_changes(
@@ -225,6 +242,8 @@ fn main() {
             command,
             read_document,
             read_changes,
+            keep_image,
+            read_image,
             voice_status,
             voice
         ])

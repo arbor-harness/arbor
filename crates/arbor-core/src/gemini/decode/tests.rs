@@ -676,3 +676,39 @@ fn what_the_cli_asks_for_that_was_never_offered_is_refused() {
     assert_eq!(out.replies[0]["error"]["code"], -32601);
     assert!(out.events.is_empty());
 }
+
+#[test]
+fn images_go_in_the_message_to_a_cli_that_takes_them_and_stay_out_of_one_that_does_not() {
+    use crate::images::tests::{PIXEL, pixel};
+    let dir = tempfile::tempdir().unwrap();
+    let prompt = AgentCommand::Prompt(Prompt {
+        text: "What is wrong here?".into(),
+        images: vec![pixel(dir.path())],
+    });
+
+    let (mut sighted, _) = open(&spec());
+    let mut out = Output::default();
+    sighted.command(prompt.clone(), &mut out);
+    assert_eq!(
+        out.replies[0]["params"]["prompt"],
+        json!([
+            { "type": "text", "text": "What is wrong here?" },
+            { "type": "image", "mimeType": "image/png", "data": PIXEL },
+        ])
+    );
+
+    // One that never said it takes images is sent the words alone: they say where the file is.
+    let mut blind = hello();
+    blind["result"]["agentCapabilities"]["promptCapabilities"]["image"] = json!(false);
+    let mut decoder = decoder(&spec());
+    let mut out = Output::default();
+    decoder.start(&mut out);
+    feed(&mut decoder, &mut out, blind);
+    feed(&mut decoder, &mut out, session());
+    let mut out = Output::default();
+    decoder.command(prompt, &mut out);
+    assert_eq!(
+        out.replies[0]["params"]["prompt"],
+        json!([{ "type": "text", "text": "What is wrong here?" }])
+    );
+}

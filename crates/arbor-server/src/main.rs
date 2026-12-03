@@ -325,6 +325,8 @@ fn voice_command(app: &App, command: Value) -> Result<Value, String> {
 /// the same pair for dictation, `voice_status` and `voice`, and
 /// `{"id": n, "method": "read_document", "folder": …, "path": …}` for a Markdown file, and
 /// `{"id": n, "method": "read_changes", "folder": …, "scope": …}` for what changed in a folder.
+/// An image goes in with `{"id": n, "method": "keep_image", "name": …, "data": …}`, in base64,
+/// and is read back with `{"id": n, "method": "read_image", "image": …}`.
 async fn request(app: &App, text: &str) -> Option<Value> {
     let hub = &app.hub;
     let request: Value = serde_json::from_str(text).ok()?;
@@ -350,6 +352,16 @@ async fn request(app: &App, text: &str) -> Option<Value> {
             arbor_core::document::read(field("folder"), field("path"))
                 .await
                 .map(|document| serde_json::to_value(document).unwrap_or(Value::Null))
+        }
+        Some("keep_image") => {
+            let field = |name| request.get(name).and_then(Value::as_str).unwrap_or_default();
+            hub.keep_image(field("name"), field("data"))
+                .await
+                .map(|image| serde_json::to_value(image).unwrap_or(Value::Null))
+        }
+        Some("read_image") => {
+            let image = request.get("image").and_then(Value::as_str).unwrap_or_default();
+            hub.read_image(image).await.map(Value::String)
         }
         Some("read_changes") => {
             let folder = request.get("folder").and_then(Value::as_str).unwrap_or_default();

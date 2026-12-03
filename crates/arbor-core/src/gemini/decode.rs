@@ -17,12 +17,12 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use crate::agent::{AgentCommand, AgentSpec, PermissionMode, Transport};
+use crate::agent::{AgentCommand, AgentSpec, PermissionMode, Prompt, Transport};
 use crate::event::{
     AgentEvent, Auth, NoticeLevel, PermissionRequest, SessionInfo, SubagentOutcome, TextKind,
     TurnOutcome, TurnSummary,
 };
-use crate::wire::{MAX_SUMMARY_CHARS, clip, notice, owned, str_of, truncate_chars};
+use crate::wire::{MAX_SUMMARY_CHARS, clip, encoded, notice, owned, str_of, truncate_chars};
 
 /// The version of the protocol spoken here.
 const PROTOCOL: u64 = 1;
@@ -140,7 +140,9 @@ pub(crate) struct Decoder {
     /// Instructions the CLI could not be given that way, to go in front of the first message.
     preface: Option<String>,
     /// Messages sent before the session was open.
-    queued: Vec<String>,
+    /// Whether the CLI takes images in a message.
+    takes_images: bool,
+    queued: Vec<Prompt>,
     /// A turn is under way, as far as the person is concerned.
     running: bool,
     /// How many `session/prompt` requests are unanswered. The turn ends with the last of them.
@@ -176,6 +178,7 @@ impl Decoder {
             version: None,
             takes_instructions: false,
             preface: None,
+            takes_images: false,
             queued: Vec::new(),
             running: false,
             prompts: 0,
@@ -237,16 +240,16 @@ impl Decoder {
             return;
         }
         match command {
-            AgentCommand::Prompt(text) => {
+            AgentCommand::Prompt(prompt) => {
                 if !self.running {
                     self.running = true;
                     self.stopped = false;
                     out.events.push(AgentEvent::TurnStarted);
                 }
                 if self.session.is_some() {
-                    self.send_message(&text, out);
+                    self.send_message(&prompt, out);
                 } else {
-                    self.queued.push(text);
+                    self.queued.push(prompt);
                 }
             }
             AgentCommand::Interrupt => {
@@ -305,19 +308,28 @@ impl Decoder {
 
     /// A message for the agent. Sent while a turn is under way, Antigravity takes it into that
     /// turn; otherwise it begins one.
-    fn send_message(&mut self, text: &str, out: &mut Output) {
+    fn send_message(&mut self, prompt: &Prompt, out: &mut Output) {
         let Some(session) = self.session.clone() else {
             return;
         };
         let text = match self.preface.take() {
-            Some(preface) => format!("{preface}\n\n{text}"),
-            None => text.to_owned(),
+            Some(preface) => format!("{preface}\n\n{}", prompt.text),
+            None => prompt.text.clone(),
         };
+        let mut blocks = vec![json!({ "type": "text", "text": text })];
+        // A CLI that takes none is still told where each image is, in the text.
+        if self.takes_images {
+            blocks.extend(
+                encoded(&prompt.images, &mut out.events)
+                    .into_iter()
+                    .map(|(kind, data)| json!({ "type": "image", "mimeType": kind, "data": data })),
+            );
+        }
         self.prompts += 1;
         self.request(
             Sent::Prompt,
             "session/prompt",
-            json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] }),
+            json!({ "sessionId": session, "prompt": blocks }),
             out,
         );
     }
@@ -476,6 +488,9 @@ impl Decoder {
         self.version = owned(&result["agentInfo"]["version"]);
         let can = &result["agentCapabilities"];
         self.takes_instructions = can["_meta"]["antigravity"]["systemPrompt"]["append"]
+            .as_bool()
+            .unwrap_or(false);
+        self.takes_images = can["promptCapabilities"]["image"]
             .as_bool()
             .unwrap_or(false);
 
@@ -719,8 +734,8 @@ impl Decoder {
             provider_version: self.version.clone(),
         }));
 
-        for text in std::mem::take(&mut self.queued) {
-            self.send_message(&text, out);
+        for prompt in std::mem::take(&mut self.queued) {
+            self.send_message(&prompt, out);
         }
     }
 

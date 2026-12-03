@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::event::{AgentEvent, NoticeLevel, TextKind, TurnOutcome, TurnSummary};
+use crate::images::Image;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -16,6 +17,9 @@ pub enum Entry {
     User {
         text: String,
         from: Sender,
+        /// The images sent along with it.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
     },
     /// Another session's agent asked this one a question. It was answered from a copy of this
     /// conversation, so this agent was not interrupted and does not know it was asked.
@@ -103,9 +107,15 @@ impl Transcript {
     }
 
     pub fn push_message(&mut self, text: impl Into<String>, from: Sender) {
+        self.push_shown(text, from, Vec::new());
+    }
+
+    /// A message, with the images that went along with it.
+    pub fn push_shown(&mut self, text: impl Into<String>, from: Sender, images: Vec<Image>) {
         self.push(Entry::User {
             text: text.into(),
             from,
+            images,
         });
     }
 

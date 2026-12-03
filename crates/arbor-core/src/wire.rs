@@ -88,3 +88,27 @@ pub(crate) fn str_of(v: &Value) -> &str {
 pub(crate) fn owned(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
 }
+
+/// Each of `images` as its kind and its base64, for a CLI that is handed an image that way.
+/// One that cannot be read is left out, and said.
+pub(crate) fn encoded(
+    images: &[crate::images::Attached],
+    events: &mut Vec<AgentEvent>,
+) -> Vec<(&'static str, String)> {
+    images
+        .iter()
+        .filter_map(|image| match image.encoded() {
+            Ok(data) => Some((image.media_type, data)),
+            Err(error) => {
+                events.push(notice(
+                    NoticeLevel::Warn,
+                    &format!(
+                        "An image was not shown to the agent: {} could not be read ({error}).",
+                        image.path.display()
+                    ),
+                ));
+                None
+            }
+        })
+        .collect()
+}

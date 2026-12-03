@@ -18,7 +18,7 @@ use crate::event::{
     SubagentOutcome, TextKind, TurnOutcome, TurnSummary,
 };
 use crate::wire::{
-    MAX_SUMMARY_CHARS, clip, display_name, notice, owned, prefixed, relative, str_of,
+    MAX_SUMMARY_CHARS, clip, display_name, encoded, notice, owned, prefixed, relative, str_of,
     truncate_chars,
 };
 
@@ -149,10 +149,24 @@ impl Decoder {
 
     pub fn command(&mut self, command: AgentCommand, out: &mut Output) {
         match command {
-            AgentCommand::Prompt(text) => {
+            AgentCommand::Prompt(prompt) => {
+                // Images first, then what is said of them.
+                let mut content: Vec<Value> = encoded(&prompt.images, &mut out.events)
+                    .into_iter()
+                    .map(|(kind, data)| {
+                        json!({
+                            "type": "image",
+                            "source": { "type": "base64", "media_type": kind, "data": data },
+                        })
+                    })
+                    .collect();
+                // A block of text with nothing in it is refused.
+                if content.is_empty() || !prompt.text.is_empty() {
+                    content.push(json!({ "type": "text", "text": prompt.text }));
+                }
                 out.replies.push(json!({
                     "type": "user",
-                    "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+                    "message": { "role": "user", "content": content },
                 }));
                 self.mark_running(out);
             }
@@ -1802,6 +1816,46 @@ mod tests {
         assert_eq!(
             out.events,
             [notice(NoticeLevel::Error, "The model was not changed: Model 'x' not found.")]
+        );
+    }
+
+    #[test]
+    fn images_go_to_the_cli_in_the_message_ahead_of_what_is_said() {
+        use crate::images::tests::{PIXEL, pixel};
+        let dir = tempfile::tempdir().unwrap();
+        let shown = pixel(dir.path());
+        let gone = crate::agent::Attached {
+            path: dir.path().join("gone.png"),
+            media_type: "image/png",
+        };
+        let mut decoder = Decoder::default();
+        let mut out = Output::default();
+        decoder.command(
+            AgentCommand::Prompt(crate::agent::Prompt {
+                text: "What is wrong here?".into(),
+                images: vec![shown, gone],
+            }),
+            &mut out,
+        );
+        assert_eq!(
+            out.replies[0]["message"]["content"],
+            json!([
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": PIXEL } },
+                { "type": "text", "text": "What is wrong here?" },
+            ])
+        );
+        // The one that could not be read is said, not sent.
+        assert!(matches!(
+            &out.events[0],
+            AgentEvent::Notice { level: NoticeLevel::Warn, text } if text.contains("gone.png")
+        ));
+
+        // Nothing but text is sent as it always was.
+        let mut out = Output::default();
+        decoder.command(AgentCommand::Prompt("And now?".into()), &mut out);
+        assert_eq!(
+            out.replies[0]["message"]["content"],
+            json!([{ "type": "text", "text": "And now?" }])
         );
     }
 

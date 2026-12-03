@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{Role, Stage};
 use crate::event::{AgentEvent, NoticeLevel, TextKind};
+use crate::images::Image;
 use crate::transcript::{Answer, Sender};
 
 /// One thing that happened in a feature's session.
@@ -37,7 +38,13 @@ pub enum Record {
     /// Something an agent reported.
     Event(AgentEvent),
     /// Something said to the architect.
-    Said { text: String, from: Sender },
+    Said {
+        text: String,
+        from: Sender,
+        /// The images that went along with it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
+    },
     /// Something the application noted in the architect's terminal.
     Notice { level: NoticeLevel, text: String },
     /// Another session asked this one a question.
@@ -506,6 +513,7 @@ mod tests {
         Record::Said {
             text: text.into(),
             from: Sender::Person,
+            images: Vec::new(),
         }
     }
 

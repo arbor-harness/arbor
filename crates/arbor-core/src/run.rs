@@ -2,16 +2,18 @@
 //! working, and what it is blocked on. Independent of any particular interface.
 
 use std::collections::VecDeque;
+use std::path::Path;
 use std::time::Instant;
 
 use serde::Serialize;
 use tokio::sync::mpsc;
 
-use crate::agent::{AgentController, AgentSpec, Provider, Role, Stage};
+use crate::agent::{AgentController, AgentSpec, Attached, Prompt, Provider, Role, Stage};
 use crate::event::{
     AgentEvent, NoticeLevel, PermissionRequest, RateLimit, SessionInfo, TurnSummary,
 };
 use crate::history::Record;
+use crate::images::{self, Image};
 use crate::plan::{self, Progress};
 use crate::transcript::{Answer, Entry, Sender};
 use crate::tree::{AgentTree, NodeId, NodeState, ROOT};
@@ -187,8 +189,9 @@ impl Run {
         match record {
             Record::Launched { .. } => {}
             Record::Event(event) => self.apply(event),
-            Record::Said { text, from: Sender::Person } => self.tree.push_user(text),
-            Record::Said { text, from } => self.tree.root_transcript().push_message(text, from),
+            Record::Said { text, from, images } => {
+                self.tree.root_transcript().push_shown(text, from, images);
+            }
             Record::Notice { level, text } => self.tree.push_notice(level, text),
             Record::Asked { by, question } => {
                 let at = self.tree.root_transcript().push_asked(by, question);
@@ -456,14 +459,35 @@ impl Run {
 
     /// Send a message to the root agent. Returns whether there was an agent to send it to.
     pub fn send(&mut self, text: &str) -> bool {
+        self.send_shown(text, &[], Path::new(""))
+    }
+
+    /// Send a message to the root agent with `images`, which are kept in `folder`. The agent
+    /// is shown them, and told where each is as a file.
+    pub fn send_shown(&mut self, text: &str, images: &[Image], folder: &Path) -> bool {
         let Some(control) = &self.control else {
             return false;
         };
-        control.prompt(text);
-        self.tree.push_user(text);
+        let attached: Vec<Attached> = images
+            .iter()
+            .filter_map(|image| images::attached(folder, &image.id))
+            .collect();
+        if attached.is_empty() {
+            control.prompt(text);
+        } else {
+            let told = images::told(&attached);
+            control.prompt(Prompt {
+                text: format!("{text}\n\n{told}").trim().to_owned(),
+                images: attached,
+            });
+        }
+        self.tree
+            .root_transcript()
+            .push_shown(text, Sender::Person, images.to_vec());
         self.unkept.push(Record::Said {
             text: text.to_owned(),
             from: Sender::Person,
+            images: images.to_vec(),
         });
         self.plan.person_spoke();
         true
@@ -496,6 +520,7 @@ impl Run {
         self.unkept.push(Record::Said {
             text: question.to_owned(),
             from: Sender::Schedule,
+            images: Vec::new(),
         });
         true
     }
@@ -517,6 +542,7 @@ impl Run {
         self.unkept.push(Record::Said {
             text: shown,
             from: Sender::Tools,
+            images: Vec::new(),
         });
         true
     }
@@ -653,6 +679,7 @@ mod tests {
         run.unkept.push(Record::Said {
             text: "Build the parser.".into(),
             from: Sender::Person,
+            images: Vec::new(),
         });
         for event in [
             AgentEvent::TurnStarted,

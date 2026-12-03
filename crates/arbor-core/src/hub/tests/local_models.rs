@@ -245,6 +245,7 @@ async fn an_architect_hands_a_task_to_a_local_model_and_gets_its_report() {
     assert_eq!(
         said[0],
         Entry::User {
+            images: Vec::new(),
             text: "Make made.txt.".into(),
             from: Sender::Person,
         }

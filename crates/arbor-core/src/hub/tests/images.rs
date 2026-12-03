@@ -1,0 +1,78 @@
+//! Images put in with a brief or a message: kept, shown to the architect, and still in its
+//! terminal after the application has been closed.
+
+use super::*;
+use crate::images::tests::PIXEL;
+
+fn images_of(entries: &[Entry], said: &str) -> Vec<Image> {
+    entries
+        .iter()
+        .find_map(|entry| match entry {
+            Entry::User { text, images, .. } if text.starts_with(said) => Some(images.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{said:?} was never said: {entries:#?}"))
+}
+
+#[tokio::test(start_paused = true)]
+async fn images_go_to_the_architect_with_the_brief_and_with_a_message() {
+    let mut f = fixture();
+    let sketch = f.hub.keep_image("sketch.png", PIXEL).await.unwrap();
+    assert!(f.dir.path().join("images").join(&sketch.id).is_file());
+    assert!(f.hub.read_image(&sketch.id).await.unwrap().starts_with("data:image/png;base64,"));
+
+    f.hub.command(Command::CreateCard {
+        draft: CardDraft {
+            images: vec![
+                sketch.clone(),
+                // Not something that was ever kept: an interface is not taken at its word.
+                Image {
+                    id: "../board.json".into(),
+                    name: "board".into(),
+                },
+            ],
+            ..draft("Build the page")
+        },
+        start: true,
+    });
+    let card = f.card_in(Column::Review).await;
+    assert_eq!(card.images, vec![sketch.clone()]);
+
+    // The brief is in the terminal with its image, and the architect was shown it: the
+    // pretend one says what it was shown, and repeats the first line of what it was told.
+    let said = f.root_entries(card.id).await;
+    assert_eq!(images_of(&said, "Build the page"), vec![sketch.clone()]);
+    assert!(
+        said.iter().any(|entry| matches!(
+            entry,
+            Entry::Text { text, .. } if text == "Done: Build the page Shown: image/png."
+        )),
+        "{said:#?}"
+    );
+
+    // A message of nothing but an image is still a message.
+    f.hub.command(Command::SendMessage {
+        id: card.id,
+        text: "  ".into(),
+        images: vec![sketch.clone()],
+    });
+    f.run_where(|run| run.status == RunStatus::Working).await;
+    f.run_where(|run| run.status == RunStatus::Idle).await;
+    let said = f.root_entries(card.id).await;
+    assert_eq!(images_of(&said[2..], ""), vec![sketch.clone()]);
+    // It was told where the file is, for a sub-agent to look at.
+    assert!(
+        said.iter().any(|entry| matches!(
+            entry,
+            Entry::Text { text, .. } if text == "Done: [An image is attached to this message. It is also kept as a file, for when a sub-agent needs to look, since a sub-agent sees only what you hand it, and in case you were not shown one yourself: Shown: image/png."
+        )),
+        "{said:#?}"
+    );
+
+    // Closed and opened again: the terminal still has them, and the file is still kept.
+    f.hub.shutdown().await;
+    let f = reopened(f);
+    let said = f.root_entries(card.id).await;
+    assert_eq!(images_of(&said, "Build the page"), vec![sketch.clone()]);
+    assert!(f.dir.path().join("images").join(&sketch.id).is_file());
+}

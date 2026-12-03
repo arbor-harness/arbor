@@ -2021,3 +2021,37 @@ fn output_that_is_not_the_protocol_is_surfaced_not_dropped() {
         [(NoticeLevel::Warn, "thread 'main' panicked at src/main.rs")]
     );
 }
+
+#[test]
+fn images_go_to_codex_as_the_files_they_are() {
+    let image = crate::agent::Attached {
+        path: PathBuf::from("/kept/images/0123456789abcdef0123456789abcdef.png"),
+        media_type: "image/png",
+    };
+    let prompt = || {
+        AgentCommand::Prompt(Prompt {
+            text: "What is wrong here?".into(),
+            images: vec![image.clone()],
+        })
+    };
+    let input = json!([
+        { "type": "text", "text": "What is wrong here?" },
+        { "type": "localImage", "path": "/kept/images/0123456789abcdef0123456789abcdef.png" },
+    ]);
+
+    // Said before the conversation is open, it is sent with its images once it is.
+    let mut decoder = decoder(&spec());
+    let mut out = Output::default();
+    decoder.command(prompt(), &mut out);
+    open(
+        &mut decoder,
+        &mut out,
+        json!({ "type": "chatgpt", "email": null, "planType": "plus" }),
+    );
+    let turn = out.replies.iter().find(|sent| sent["method"] == "turn/start").unwrap();
+    assert_eq!(turn["params"]["input"], input);
+
+    let mut out = Output::default();
+    decoder.command(prompt(), &mut out);
+    assert_eq!(out.replies[0]["params"]["input"], input);
+}
