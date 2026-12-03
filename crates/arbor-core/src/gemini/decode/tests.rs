@@ -379,70 +379,166 @@ fn a_turn_streams_text_runs_a_tool_and_ends_with_the_answer_to_its_prompt() {
 
 #[test]
 fn a_task_handed_to_a_sub_agent_is_an_agent_of_its_own() {
-    use crate::event::SubagentOutcome;
     let (mut decoder, prompt) = working();
     let mut out = Output::default();
-    // As Antigravity 1.5.22 reports it: the call names the worker, and nothing is said of what
-    // the sub-agent does until the call is over.
+    // As Antigravity 1.5.23 reports it: the call names the worker and is over as soon as the
+    // sub-agent exists, and nothing is said of what the sub-agent goes on to do.
+    let brief = |role: &str| {
+        format!("{role}\nYou only read.\n\nList the folder and report what is in it.\nBe exact.\n\nIf a task turns out to be more than you can do well, stop.")
+    };
     let hand_off = |id: &str, role: &str, status: &str| {
         update(json!({
             "sessionUpdate": if status == "in_progress" { "tool_call" } else { "tool_call_update" },
             "toolCallId": id, "name": "invoke_subagent", "kind": "other",
             "title": "Run invoke_subagent", "status": status,
-            "args": {
-                "Prompt": format!("{role}\n\nYou only read.\n\nList the folder and report what is in it.\nBe exact.\n\nIf a task turns out to be more than you can do well, stop."),
-                "Role": role, "TypeName": "self",
-            },
+            "args": { "Prompt": brief(role), "Role": role, "TypeName": "self" },
         }))
     };
+    let workers = |out: &Output| -> Vec<String> {
+        out.events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::SubagentStarted { id, role, title, task, model, parent: None } => Some(format!(
+                    "{id} started as {} on {title:?} with {}, briefed: {}",
+                    role.as_deref().unwrap_or("nobody"),
+                    model.as_deref().unwrap_or("no model"),
+                    task.is_some()
+                )),
+                AgentEvent::SubagentFinished { id, outcome } => Some(format!("{id} {outcome:?}")),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(!decoder.has_workers());
     for message in [
         hand_off("s1", "explorer", "in_progress"),
         hand_off("s1", "explorer", "completed"),
         hand_off("s2", "implementer", "in_progress"),
+        // Nobody was started.
         hand_off("s2", "implementer", "failed"),
-        // Still at work when the turn ends: it does not outlive it.
         hand_off("s3", "reviewer", "in_progress"),
-        json!({ "jsonrpc": "2.0", "id": prompt, "result": { "stopReason": "end_turn" } }),
+        hand_off("s3", "reviewer", "completed"),
     ] {
         feed(&mut decoder, &mut out, message);
     }
-    let workers: Vec<String> = out
-        .events
-        .iter()
-        .filter_map(|event| match event {
-            AgentEvent::SubagentStarted { id, role, title, task, parent: None, .. } => Some(format!(
-                "{id} started as {} on {title:?}, briefed: {}",
-                role.as_deref().unwrap_or("nobody"),
-                task.is_some()
-            )),
-            AgentEvent::SubagentFinished { id, outcome } => Some(format!("{id} {outcome:?}")),
-            _ => None,
-        })
-        .collect();
+    // A sub-agent runs on the model the agent runs on, and a hand-off made is not a task done.
     assert_eq!(
-        workers,
+        workers(&out),
         [
-            "s1 started as explorer on \"List the folder and report what is in it.\", briefed: true",
-            "s1 Completed",
-            "s2 started as implementer on \"List the folder and report what is in it.\", briefed: true",
+            "s1 started as explorer on \"List the folder and report what is in it.\" with gemini-4-hydrogen, briefed: true",
+            "s2 started as implementer on \"List the folder and report what is in it.\" with gemini-4-hydrogen, briefed: true",
             "s2 Failed",
-            "s3 started as reviewer on \"List the folder and report what is in it.\", briefed: true",
-            "s3 Stopped",
+            "s3 started as reviewer on \"List the folder and report what is in it.\" with gemini-4-hydrogen, briefed: true",
         ]
     );
-    assert_eq!(SubagentOutcome::Stopped, SubagentOutcome::Stopped);
-    // Each hand-off still shows in the architect's own terminal as the call it was.
+    // Each hand-off still shows in the architect's own terminal as the call it was, and that
+    // call is over.
     let calls = out
         .events
         .iter()
         .filter(|event| matches!(event, AgentEvent::ToolCall { summary, .. } if summary == "Run invoke_subagent"))
         .count();
-    assert_eq!(calls, 3);
+    let over = out
+        .events
+        .iter()
+        .filter(|event| matches!(event, AgentEvent::ToolResult { .. }))
+        .count();
+    assert_eq!((calls, over), (3, 3));
+
+    // Which conversations they are is for whoever reads the CLI's notes to find.
+    assert!(decoder.has_workers());
+    assert_eq!(decoder.session(), Some(SESSION));
+    assert_eq!(
+        decoder.unfound_workers(),
+        [
+            ("s1".to_owned(), brief("explorer")),
+            ("s2".to_owned(), brief("implementer")),
+            ("s3".to_owned(), brief("reviewer")),
+        ]
+    );
+    let mut out = Output::default();
+    decoder.seen(Seen::Found { worker: "s1".into(), conversation: "conv-s1".into() }, &mut out);
+    assert_eq!(decoder.unfound_workers().len(), 2);
+
+    // What a followed sub-agent needs leave for is asked here, and is not shown a second time
+    // as a call of the agent's own.
+    let leave = json!({ "jsonrpc": "2.0", "id": 9, "method": "session/request_permission", "params": {
+        "sessionId": SESSION,
+        "toolCall": { "toolCallId": "conv-s1:call_7", "kind": "execute", "title": "ls", "status": "pending",
+            "rawInput": { "command": "ls" } },
+        "options": [{ "optionId": "yes", "kind": "allow_once" }, { "optionId": "no", "kind": "reject_once" }],
+    } });
+    feed(&mut decoder, &mut out, leave);
+    feed(&mut decoder, &mut out, update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "conv-s1:call_7", "kind": "execute",
+        "title": "ls", "status": "completed",
+    })));
+    assert!(matches!(
+        &out.events[..],
+        [AgentEvent::PermissionRequest(request)] if request.detail == "ls"
+    ), "{:?}", out.events);
+
+    // Seen to have reported, a worker is done; written back to, it is at work again; and
+    // neither is said twice.
+    let mut out = Output::default();
+    for seen in [
+        Seen::Done { worker: "s1".into() },
+        Seen::Done { worker: "s1".into() },
+        Seen::Done { worker: "s2".into() },
+        Seen::Resumed { worker: "s3".into() },
+        Seen::Resumed { worker: "s1".into() },
+        Seen::Done { worker: "s1".into() },
+        Seen::Event(AgentEvent::Activity(Some("as it was seen".into()))),
+    ] {
+        decoder.seen(seen, &mut out);
+    }
+    assert_eq!(
+        workers(&out),
+        [
+            "s1 Completed",
+            "s1 started as explorer on \"List the folder and report what is in it.\" with no model, briefed: false",
+            "s1 Completed",
+        ]
+    );
+    assert!(out.events.contains(&AgentEvent::Activity(Some("as it was seen".into()))));
+
+    // One that was never seen to end did not outlive the turn: the agent waits to hear from
+    // each before it ends one, so a turn that ended well is a worker that finished.
+    let mut out = after(
+        &mut decoder,
+        json!({ "jsonrpc": "2.0", "id": prompt, "result": { "stopReason": "end_turn" } }),
+    );
+    assert_eq!(workers(&out), ["s3 Completed"]);
+    assert!(!decoder.has_workers());
+    decoder.seen(Seen::Resumed { worker: "s3".into() }, &mut out);
+    assert_eq!(workers(&out), ["s3 Completed"]);
+
+    // A turn that was stopped is a worker that was stopped.
+    let (mut decoder, prompt) = working();
+    let mut out = Output::default();
+    feed(&mut decoder, &mut out, hand_off("s1", "explorer", "in_progress"));
+    feed(&mut decoder, &mut out, hand_off("s1", "explorer", "completed"));
+    decoder.command(AgentCommand::Interrupt, &mut out);
+    let out = after(
+        &mut decoder,
+        json!({ "jsonrpc": "2.0", "id": prompt, "result": { "stopReason": "cancelled" } }),
+    );
+    assert_eq!(workers(&out), ["s1 Stopped"]);
 
     // A brief that does not begin with the worker's name still gets a title, and one with no
     // brief at all is called by its role.
     assert_eq!(task_title(Some("Fix the parser.\nCarefully."), Some("builder")), "Fix the parser.");
     assert_eq!(task_title(None, Some("builder")), "builder");
+    // Its name may stand apart from its standing instructions or run into them.
+    assert_eq!(
+        task_title(Some("builder\n\nBuild small.\n\nFix the parser.\n\nIf stuck, stop."), Some("builder")),
+        "Fix the parser."
+    );
+    assert_eq!(
+        task_title(Some("builder\nBuild small.\n\nFix the parser.\n\nIf stuck, stop."), Some("builder")),
+        "Fix the parser."
+    );
+    assert_eq!(task_title(Some("builder\nBuild small."), Some("builder")), "builder");
     assert_eq!(task_title(Some("  "), None), "sub-agent");
 
     // Which worker it is goes by the team's own names, whatever title the model gave it.

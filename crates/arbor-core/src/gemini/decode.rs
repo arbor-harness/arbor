@@ -173,6 +173,33 @@ enum Sent {
     Setting(&'static str),
 }
 
+/// A task the agent handed to a sub-agent.
+#[derive(Debug)]
+struct Worker {
+    /// The call that started it, which is what it goes by here.
+    id: String,
+    role: Option<String>,
+    title: String,
+    /// The brief it was given.
+    task: String,
+    /// Not yet known to have finished.
+    open: bool,
+}
+
+/// What a sub-agent was seen to do, by whoever reads the notes the CLI keeps of it. The
+/// protocol itself says nothing of a sub-agent once it has been started.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Seen {
+    /// The conversation that is the sub-agent started by the call `worker`.
+    Found { worker: String, conversation: String },
+    /// Something it did, already made out as its own.
+    Event(AgentEvent),
+    /// It has told the agent what came of its task, and stopped.
+    Done { worker: String },
+    /// It was done, and is at work again: the agent wrote back to it.
+    Resumed { worker: String },
+}
+
 /// A permission request the person has yet to answer.
 #[derive(Debug)]
 struct Asked {
@@ -209,9 +236,13 @@ pub(crate) struct Decoder {
     /// Tool calls that were announced, and those that have not finished.
     tools: HashSet<String>,
     open_tools: HashSet<String>,
-    /// The workers the agent has handed tasks to and not heard back from, by the call that
-    /// started each.
-    workers: HashSet<String>,
+    /// The workers the agent has handed tasks to in this conversation, in that order.
+    workers: Vec<Worker>,
+    /// The conversations of Antigravity's that are those workers, each with the call that
+    /// started it.
+    conversations: HashMap<String, String>,
+    /// The model the session runs on, which is the one its sub-agents run on too.
+    model: Option<String>,
     /// Which block of text a chunk belongs to: one more each time the kind of output changes.
     block: u64,
     streaming: Option<TextKind>,
@@ -246,7 +277,9 @@ impl Decoder {
             requests: HashMap::new(),
             tools: HashSet::new(),
             open_tools: HashSet::new(),
-            workers: HashSet::new(),
+            workers: Vec::new(),
+            conversations: HashMap::new(),
+            model: None,
             block: 0,
             streaming: None,
             open: None,
@@ -427,16 +460,24 @@ impl Decoder {
         self.streaming = None;
         self.close(out);
         self.withdraw_requests(false, out);
+        // A worker does not outlive the turn it was started in. The agent waits to hear from
+        // each before it ends a turn, so one still open when a turn ends as it should has
+        // finished without that being seen.
+        for worker in self.workers.iter_mut().filter(|worker| worker.open) {
+            worker.open = false;
+            out.events.push(AgentEvent::SubagentFinished {
+                id: worker.id.clone(),
+                outcome: if matches!(outcome, TurnOutcome::Completed) {
+                    SubagentOutcome::Completed
+                } else {
+                    SubagentOutcome::Stopped
+                },
+            });
+        }
         // A tool whose end was never reported did not outlive the turn.
         let mut unfinished: Vec<String> = self.open_tools.drain().collect();
         unfinished.sort();
         for id in unfinished {
-            if self.workers.remove(&id) {
-                out.events.push(AgentEvent::SubagentFinished {
-                    id: id.clone(),
-                    outcome: SubagentOutcome::Stopped,
-                });
-            }
             out.events.push(AgentEvent::ToolResult {
                 id,
                 output: String::new(),
@@ -641,6 +682,7 @@ impl Decoder {
         };
         let mut model = owned(&result["models"]["currentModelId"]);
         let mut effort = self.opening.effort.clone();
+        let usual = model.clone();
 
         if let Some(wanted) = self.opening.model.clone() {
             // Antigravity names some models with the effort in them ("gemini-4-neon-high") and
@@ -771,6 +813,8 @@ impl Decoder {
             }
         }
 
+        // A conversation taken up again does not say what it runs on.
+        self.model = model.clone().or(usual);
         out.events.push(AgentEvent::SessionStarted(SessionInfo {
             session_id: session,
             model,
@@ -880,11 +924,24 @@ impl Decoder {
 
     /// A tool call, or news of one. Antigravity may send the news without the call.
     ///
-    /// [`SUBAGENT`] calls are also the beginning and end of a worker.
+    /// A [`SUBAGENT`] call is also the beginning of a worker, and not its end: the call is
+    /// over as soon as the sub-agent exists, and the sub-agent works on by itself in a
+    /// conversation of its own. It tells the agent what came of the task in a message the
+    /// protocol does not show, so its end is either seen in the notes the CLI keeps
+    /// ([`Decoder::seen`]) or taken from the turn ending.
     fn tool(&mut self, update: &Value, out: &mut Output) {
         let Some(id) = owned(&update["toolCallId"]) else {
             return;
         };
+        // What a sub-agent does is not reported here, except what it needs leave for, which
+        // goes by its conversation and then the call. A sub-agent that is being followed has
+        // every call it makes shown as its own already.
+        if id
+            .split_once(':')
+            .is_some_and(|(conversation, _)| self.conversations.contains_key(conversation))
+        {
+            return;
+        }
         self.streaming = None;
         self.close(out);
         if self.tools.insert(id.clone()) {
@@ -902,8 +959,8 @@ impl Decoder {
             }
             // Handing a task to a sub-agent is a tool call like any other to Antigravity. It
             // says which worker it is for, which makes it an agent of its own here: a place
-            // in the tree, and a step along the stages the team works in. What the sub-agent
-            // does in between is not reported, only that it began and how it ended.
+            // in the tree, and a step along the stages the team works in. It runs on the
+            // model the agent itself runs on: Antigravity has no other to give it.
             if str_of(&update["name"]) == SUBAGENT {
                 let args = &update["args"];
                 let task = owned(&args["Prompt"]);
@@ -912,14 +969,21 @@ impl Decoder {
                     str_of(&args["Role"]),
                     task.as_deref().unwrap_or_default(),
                 );
-                self.workers.insert(id.clone());
+                let title = task_title(task.as_deref(), role.as_deref());
+                self.workers.push(Worker {
+                    id: id.clone(),
+                    role: role.clone(),
+                    title: title.clone(),
+                    task: task.clone().unwrap_or_default(),
+                    open: true,
+                });
                 out.events.push(AgentEvent::SubagentStarted {
                     id: id.clone(),
                     parent: None,
-                    title: task_title(task.as_deref(), role.as_deref()),
+                    title,
                     role,
                     task,
-                    model: None,
+                    model: self.model.clone(),
                 });
             }
         }
@@ -928,7 +992,14 @@ impl Decoder {
             "failed" => true,
             _ => return,
         };
-        if self.workers.remove(&id) {
+        // A hand-off that failed started nobody.
+        if failed
+            && let Some(worker) = self
+                .workers
+                .iter_mut()
+                .find(|worker| worker.id == id && worker.open)
+        {
+            worker.open = false;
             let said = tool_output(update);
             if !said.trim().is_empty() {
                 out.events.push(AgentEvent::Text {
@@ -940,11 +1011,7 @@ impl Decoder {
             }
             out.events.push(AgentEvent::SubagentFinished {
                 id: id.clone(),
-                outcome: if failed {
-                    SubagentOutcome::Failed
-                } else {
-                    SubagentOutcome::Completed
-                },
+                outcome: SubagentOutcome::Failed,
             });
         }
         if self.open_tools.remove(&id) {
@@ -953,6 +1020,75 @@ impl Decoder {
                 output: clip(tool_output(update)),
                 is_error: failed,
             });
+        }
+    }
+
+    // ------------------------------------------------------------------ what its sub-agents do
+
+    /// The conversation this is, once it is open.
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+
+    /// Whether any worker is at work, or may be again: only then are the CLI's notes worth
+    /// reading.
+    pub fn has_workers(&self) -> bool {
+        self.running && !self.workers.is_empty()
+    }
+
+    /// The workers whose conversations are not yet known, each as the call that started it
+    /// and the brief it was given.
+    pub fn unfound_workers(&self) -> Vec<(String, String)> {
+        self.workers
+            .iter()
+            .filter(|worker| !self.conversations.values().any(|found| *found == worker.id))
+            .map(|worker| (worker.id.clone(), worker.task.clone()))
+            .collect()
+    }
+
+    /// Something a sub-agent was seen to do.
+    pub fn seen(&mut self, seen: Seen, out: &mut Output) {
+        if self.dead {
+            return;
+        }
+        match seen {
+            Seen::Found { worker, conversation } => {
+                self.conversations.insert(conversation, worker);
+            }
+            Seen::Event(event) => out.events.push(event),
+            Seen::Done { worker } => {
+                if let Some(worker) = self
+                    .workers
+                    .iter_mut()
+                    .find(|known| known.id == worker && known.open)
+                {
+                    worker.open = false;
+                    out.events.push(AgentEvent::SubagentFinished {
+                        id: worker.id.clone(),
+                        outcome: SubagentOutcome::Completed,
+                    });
+                }
+            }
+            Seen::Resumed { worker } => {
+                if !self.running {
+                    return;
+                }
+                if let Some(worker) = self
+                    .workers
+                    .iter_mut()
+                    .find(|known| known.id == worker && !known.open)
+                {
+                    worker.open = true;
+                    out.events.push(AgentEvent::SubagentStarted {
+                        id: worker.id.clone(),
+                        parent: None,
+                        title: worker.title.clone(),
+                        role: worker.role.clone(),
+                        task: None,
+                        model: None,
+                    });
+                }
+            }
         }
     }
 
@@ -1188,9 +1324,18 @@ fn task_title(task: Option<&str>, role: Option<&str>) -> String {
         .filter(|paragraph| !paragraph.is_empty())
         .collect();
     let named = role.is_some_and(|role| paragraphs.first() == Some(&role));
+    // Its name and its standing instructions run together, as the model often writes them.
+    let led = role.is_some_and(|role| {
+        paragraphs
+            .first()
+            .and_then(|first| first.split_once('\n'))
+            .is_some_and(|(name, _)| name.trim() == role)
+    });
     // Its name, its standing instructions, then what it is to do.
     let about = if named && paragraphs.len() > 2 {
         paragraphs.get(2)
+    } else if led {
+        paragraphs.get(1)
     } else {
         paragraphs.iter().find(|paragraph| Some(**paragraph) != role)
     };

@@ -271,3 +271,82 @@ async fn describing_reports_the_sign_in_and_the_models() {
     assert!(signed_out.needs_sign_in, "which signing in would fix");
     assert!(signed_out.models.is_empty());
 }
+
+/// Hands a task to a sub-agent the way Antigravity does: the call is over at once, and what
+/// the sub-agent does is only in the notes the CLI keeps, under `$NOTES`.
+const HANDS_OFF: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=${line#*\"id\":}; id=${id%%,*}
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{},\"agentInfo\":{\"version\":\"9.9.9\"}}}" ;;
+    *'"method":"session/new"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"s1\",\"models\":{\"currentModelId\":\"gemini-4-neon-medium\",\"availableModels\":[]}}}" ;;
+    *'"method":"session/prompt"'*)
+      for status in in_progress completed; do
+        echo "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"h1\",\"name\":\"invoke_subagent\",\"kind\":\"other\",\"title\":\"Run invoke_subagent\",\"status\":\"$status\",\"args\":{\"Prompt\":\"Count the files.\",\"Role\":\"counter\",\"TypeName\":\"self\"}}}}"
+      done
+      mkdir -p "$NOTES/brain/s1/.system_generated/subagents" "$NOTES/brain/c1/.system_generated/logs"
+      echo '{}' > "$NOTES/brain/s1/.system_generated/subagents/c1.json"
+      cat > "$NOTES/brain/c1/.system_generated/logs/transcript.jsonl" <<'STEPS'
+{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"[Message] sender=s1 content=Count the files."}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon-medium","input_tokens":900,"output_tokens":100,"tool_calls":[{"name":"run_command","args":{"CommandLine":"\"ls | wc -l\""}}]}
+{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created At: now\nCompleted At: now\nCommand exited with code 0.\n\nCommand output:\n3"}
+{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon-medium","tool_calls":[{"name":"send_message","args":{"Message":"\"There are 3.\"","Recipient":"\"s1\""}}]}
+{"step_index":4,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Message sent to \"s1\"."}
+{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon-medium","content":"Reported."}
+STEPS
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
+      ;;
+  esac
+done
+"#;
+
+#[tokio::test]
+async fn what_a_sub_agent_did_is_read_from_the_notes_the_cli_keeps() {
+    let notes = tempfile::tempdir().unwrap();
+    let (_dir, mut agent) = {
+        let _guard = SPAWN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (dir, mut gemini) = stand_in(HANDS_OFF);
+        gemini.env = vec![("NOTES".to_owned(), notes.path().display().to_string())];
+        gemini.notes_dir = Some(notes.path().to_owned());
+        let handle = gemini.spawn(&AgentSpec::new(dir.path())).unwrap();
+        (dir, handle)
+    };
+    agent.controller().prompt("count them");
+    let events = until(&mut agent, |e| matches!(e, AgentEvent::TurnFinished(_))).await;
+    let worker: Vec<String> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::SubagentStarted { id, role, model, .. } => Some(format!(
+                "{id} started as {} on {}",
+                role.as_deref().unwrap_or("nobody"),
+                model.as_deref().unwrap_or("no model")
+            )),
+            AgentEvent::ToolCall { name, summary, parent: Some(parent), .. } => {
+                Some(format!("{parent} calls {name}: {summary}"))
+            }
+            AgentEvent::ToolResult { id, output, .. } if id.starts_with("c1:") => {
+                Some(format!("which came to {output:?}"))
+            }
+            AgentEvent::Text { text, parent: Some(parent), .. } => Some(format!("{parent} says {text}")),
+            AgentEvent::SubagentFinished { id, outcome } => Some(format!("{id} {outcome:?}")),
+            AgentEvent::TurnFinished(summary) => Some(format!("turn {:?}", summary.outcome)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        worker,
+        [
+            "h1 started as counter on gemini-4-neon-medium",
+            "h1 calls Run: ls | wc -l",
+            "which came to \"Command exited with code 0.\\n\\nCommand output:\\n3\"",
+            "h1 says There are 3.",
+            "h1 says Reported.",
+            "h1 Completed",
+            "turn Completed",
+        ]
+    );
+}

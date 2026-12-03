@@ -8,6 +8,7 @@
 //! out and used anywhere else.
 
 mod decode;
+mod follow;
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -29,6 +30,10 @@ use crate::agent::{
 use crate::event::{AgentEvent, NoticeLevel};
 use crate::process::{Io, pump, remember, terminate, write_line};
 use decode::{Decoder, EFFORTS, Opening, Output};
+use follow::Follower;
+
+/// How often the notes the CLI keeps of its sub-agents are looked at while any is at work.
+const FOLLOW_EVERY: Duration = Duration::from_millis(700);
 
 /// How long the CLI gets to say whether anyone is signed in, and then which models it has.
 const DESCRIBE_DEADLINE: Duration = Duration::from_secs(20);
@@ -45,6 +50,10 @@ pub struct Gemini {
     /// Environment variables for the CLI, on top of this process's own. A desktop app started
     /// from the Dock needs this to hand over the `PATH` a terminal would have had.
     pub env: Vec<(String, String)>,
+    /// The directory the CLI keeps its notes of each conversation in, which is where what its
+    /// sub-agents do is read from. `None` for where it keeps them unless told otherwise,
+    /// `~/.gemini/antigravity-cli`.
+    pub notes_dir: Option<PathBuf>,
 }
 
 impl Default for Gemini {
@@ -54,6 +63,7 @@ impl Default for Gemini {
             subscription_only: true,
             wire_log_dir: None,
             env: Vec::new(),
+            notes_dir: None,
         }
     }
 }
@@ -118,7 +128,8 @@ impl Gemini {
 /// Antigravity's kinds of sub-agent are files in the project, which are the person's and not
 /// for an application to write. So the architect is told each worker's standing instructions
 /// and asked to pass them on itself, to a sub-agent of its own kind. A sub-agent runs on the
-/// architect's model: Antigravity has no way to give one a model of its own.
+/// architect's model: Antigravity has no way to give one a model of its own. What it then does
+/// is not said over the protocol, and is read from the notes the CLI keeps ([`follow`]).
 pub fn architect_brief(workers: &[Role], stages: &[Stage], extra: Option<&str>) -> Option<String> {
     let mut brief = String::new();
     if !workers.is_empty() {
@@ -231,8 +242,15 @@ impl Provider for Gemini {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let decoder = Decoder::new(self.opening(spec));
+        let follower = Follower::new(self.notes_dir.clone().or_else(follow::usual_notes));
         tokio::spawn(run(
-            child, stdin, io_rx, command_rx, event_tx, wire_log, decoder,
+            child,
+            stdin,
+            io_rx,
+            command_rx,
+            event_tx,
+            wire_log,
+            (decoder, follower),
         ));
         Ok(AgentHandle {
             commands: command_tx,
@@ -470,7 +488,8 @@ async fn run(
     mut commands: mpsc::UnboundedReceiver<AgentCommand>,
     events: mpsc::UnboundedSender<AgentEvent>,
     wire_log: Option<PathBuf>,
-    mut decoder: Decoder,
+    // What the CLI says, and what it only writes down.
+    (mut decoder, mut follower): (Decoder, Follower),
 ) {
     let mut wire_log = match wire_log {
         Some(path) => tokio::fs::File::create(path).await.ok(),
@@ -485,6 +504,8 @@ async fn run(
     // What the CLI and its servers say in their own words can quote a server's address, key
     // and all.
     let addresses = decoder.addresses().clone();
+    let mut follow = tokio::time::interval(FOLLOW_EVERY);
+    follow.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     decoder.start(&mut out);
     'session: loop {
@@ -509,6 +530,11 @@ async fn run(
                     if let Some(log) = &mut wire_log {
                         let _ = log.write_all(format!("{line}\n").as_bytes()).await;
                     }
+                    // Anything but news of the turn may be the turn ending, or a sub-agent
+                    // asking leave: what the sub-agents did up to here comes first.
+                    if decoder.has_workers() && !line.contains("\"session/update\"") {
+                        look(&mut follower, &mut decoder, &mut out);
+                    }
                     decoder.line(&line, &mut out);
                 }
                 Some(Io::Stderr(line)) => remember(&mut last_errors, &line),
@@ -522,6 +548,9 @@ async fn run(
                 }
                 Some(command) => decoder.command(command, &mut out),
             },
+            _ = follow.tick(), if decoder.has_workers() => {
+                look(&mut follower, &mut decoder, &mut out);
+            }
         }
     }
 
@@ -549,6 +578,16 @@ async fn run(
         });
     }
     let _ = events.send(AgentEvent::Exited { code });
+}
+
+/// Tell the decoder what its sub-agents have been seen to do since the last look.
+fn look(follower: &mut Follower, decoder: &mut Decoder, out: &mut Output) {
+    let Some(session) = decoder.session().map(str::to_owned) else {
+        return;
+    };
+    for seen in follower.look(&session, &decoder.unfound_workers()) {
+        decoder.seen(seen, out);
+    }
 }
 
 #[cfg(test)]

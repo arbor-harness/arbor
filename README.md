@@ -748,9 +748,13 @@ They are different programs, and some of that shows:
   Antigravity's kinds of sub-agent are files in your project, which Arbor does not write. So on
   Gemini the architect is likewise told each worker's instructions and asked to pass them on to
   a sub-agent of its own kind. Such a worker runs on the architect's model, whatever model its
-  role names. It has a place of its own in the tree and counts towards the stage it belongs to,
-  but Antigravity reports only that it began and how it ended: what it did in between is not
-  shown, and its report reaches the architect without being shown in its own terminal.
+  role names. It has a place of its own in the tree and counts towards the stage it belongs to.
+  Antigravity itself reports only that such a worker was started: the worker then works by
+  itself and writes back to the architect when it is done. What it does in between, the model
+  it runs on, its report and when it finished are read from the notes Antigravity keeps of every
+  conversation, under `~/.gemini/antigravity-cli`. Should those not be found, the worker shows
+  as at work until the architect's turn ends. What a worker needs your leave for is asked in the
+  architect's terminal.
 - **Messages mid-turn.** Codex and Gemini take a message into the turn under way. Claude Code
   holds it until the turn ends.
 - **Stopping a turn.** Codex leaves a stopped turn's command running and its sub-agents working.
