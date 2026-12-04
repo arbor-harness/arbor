@@ -552,8 +552,11 @@ worker, `"runs_on"`) with the local model's name as `"model"`. See
   may do without asking is part of the schedule. Left unsaid, that is what its maker may do
   itself. A schedule that asks for more is still made, but switched off: you are told, it
   shows under *Schedules* with what it would be allowed, and it runs only once you switch it
-  on. Its maker cannot switch it on, run it, change its task, or change the instructions of
-  the agent it runs. A program outside Arbor counts as *Ask first*, the least an agent is
+  on. Its maker cannot switch it on, run it, or change its task. The same holds for any
+  schedule that may do more than the agent calling: it can still change the agent such a
+  schedule runs, but when it changes what that agent is told or runs on, the schedule is
+  switched off and you are told, and it runs again only once you switch it on. A program
+  outside Arbor counts as *Ask first*, the least an agent is
   started with. A schedule made this way says who set it up, on its row and to whoever it
   speaks to: its agent, or the session it asks, is told the words are that agent's and not
   yours.

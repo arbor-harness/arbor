@@ -400,7 +400,11 @@ impl ServerDraft {
                 match words(command) {
                     Err(problem) => return Some(problem),
                     // Nothing at all, or nothing where the program's name goes.
-                    Ok(words) if words.first().is_none_or(|program| program.trim().is_empty()) => {
+                    Ok(words)
+                        if words
+                            .first()
+                            .is_none_or(|program| program.trim().is_empty()) =>
+                    {
                         return Some("Say what command starts the server.".to_owned());
                     }
                     Ok(_) => {}
@@ -627,7 +631,10 @@ impl SignInDraft {
         if client_id.is_none() && (secret.is_some() || self.keep_secret) {
             return Some("A client secret goes with a client ID: enter that too.".to_owned());
         }
-        if secret.as_deref().is_some_and(|secret| secret.chars().any(char::is_control)) {
+        if secret
+            .as_deref()
+            .is_some_and(|secret| secret.chars().any(char::is_control))
+        {
             return Some("The client secret may not run over more than one line.".to_owned());
         }
         if secret.is_none() && self.keep_secret && Kept::of(kept).client_secret.is_none() {
@@ -663,7 +670,12 @@ fn url_problem(url: &str) -> Option<String> {
                 .to_owned(),
         );
     };
-    if rest.split(['/', '?', '#']).next().unwrap_or_default().is_empty() {
+    if rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .is_empty()
+    {
         return Some("The address does not say which site the server is at.".to_owned());
     }
     if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
@@ -835,8 +847,7 @@ pub fn words(line: &str) -> Result<Vec<String>, String> {
             In::Double if c == '"' => within = In::Nothing,
             // Between double quotes a backslash only counts before a quote or another one.
             In::Double if c == '\\' && ESCAPES && matches!(letters.peek(), Some('"' | '\\')) => {
-                word.get_or_insert_default()
-                    .extend(letters.next());
+                word.get_or_insert_default().extend(letters.next());
             }
             _ => word.get_or_insert_default().push(c),
         }
@@ -918,7 +929,10 @@ mod tests {
         assert_eq!(split(r#"a"b c"d'e f'"#), ["ab cde f"]);
         if cfg!(not(windows)) {
             assert_eq!(split(r"one\ word two"), ["one word", "two"]);
-            assert_eq!(split(r#""a \"quoted\" \\ $HOME""#), [r#"a "quoted" \ $HOME"#]);
+            assert_eq!(
+                split(r#""a \"quoted\" \\ $HOME""#),
+                [r#"a "quoted" \ $HOME"#]
+            );
             assert_eq!(split(r#""kept \n as is""#), [r"kept \n as is"]);
         }
         assert_eq!(split(""), Vec::<String>::new());
@@ -947,36 +961,94 @@ mod tests {
             name: name.into(),
             ..ok.clone()
         };
-        assert!(named(" ").problem(&[], None).unwrap().contains("needs a name"));
-        assert!(named("my server").problem(&[], None).unwrap().contains("may only use"));
-        assert!(named("a__b").problem(&[], None).unwrap().contains("two underscores"));
-        assert!(named("notes_").problem(&[], None).unwrap().contains("begin and end"));
-        assert!(named("-notes").problem(&[], None).unwrap().contains("begin and end"));
-        assert!(named("Arbor").problem(&[], None).unwrap().contains("own tools"));
-        assert!(named(&"x".repeat(33)).problem(&[], None).unwrap().contains("too long"));
+        assert!(
+            named(" ")
+                .problem(&[], None)
+                .unwrap()
+                .contains("needs a name")
+        );
+        assert!(
+            named("my server")
+                .problem(&[], None)
+                .unwrap()
+                .contains("may only use")
+        );
+        assert!(
+            named("a__b")
+                .problem(&[], None)
+                .unwrap()
+                .contains("two underscores")
+        );
+        assert!(
+            named("notes_")
+                .problem(&[], None)
+                .unwrap()
+                .contains("begin and end")
+        );
+        assert!(
+            named("-notes")
+                .problem(&[], None)
+                .unwrap()
+                .contains("begin and end")
+        );
+        assert!(
+            named("Arbor")
+                .problem(&[], None)
+                .unwrap()
+                .contains("own tools")
+        );
+        assert!(
+            named(&"x".repeat(33))
+                .problem(&[], None)
+                .unwrap()
+                .contains("too long")
+        );
         assert_eq!(named("my-server_2").problem(&[], None), None);
 
         let address = |url: &str| at(url, vec![]).problem(&[], None);
         assert!(address("mcp.linear.app/mcp").unwrap().contains("https://"));
         assert!(address("ftp://example.com").unwrap().contains("https://"));
         assert!(address("https://").unwrap().contains("which site"));
-        assert!(address("https://a b.example/mcp").unwrap().contains("spaces"));
+        assert!(
+            address("https://a b.example/mcp")
+                .unwrap()
+                .contains("spaces")
+        );
         assert_eq!(address("  HTTP://127.0.0.1:8080/mcp  "), None);
 
         let headers = |headers| at("https://example.com/mcp", headers).problem(&[], None);
-        assert_eq!(headers(vec![secret("Authorization", Some("Bearer k"))]), None);
-        assert!(headers(vec![secret("X Key", Some("k"))]).unwrap().contains("not a name a header"));
+        assert_eq!(
+            headers(vec![secret("Authorization", Some("Bearer k"))]),
+            None
+        );
+        assert!(
+            headers(vec![secret("X Key", Some("k"))])
+                .unwrap()
+                .contains("not a name a header")
+        );
         assert!(
             headers(vec![secret("X-Key", Some("a")), secret("x-key", Some("b"))])
                 .unwrap()
                 .contains("twice")
         );
-        assert!(headers(vec![secret("X-Key", None)]).unwrap().contains("a value"));
-        assert!(headers(vec![secret("X-Key", Some("a\nb"))]).unwrap().contains("one line"));
+        assert!(
+            headers(vec![secret("X-Key", None)])
+                .unwrap()
+                .contains("a value")
+        );
+        assert!(
+            headers(vec![secret("X-Key", Some("a\nb"))])
+                .unwrap()
+                .contains("one line")
+        );
         // A key pasted with its line end is fine: the end is taken off when it is kept.
         assert_eq!(headers(vec![secret("X-Key", Some("abc\n"))]), None);
         // One a CLI would rewrite is not taken; a dollar or a brace by itself is no harm.
-        assert!(headers(vec![secret("X-Key", Some("a${HOME}b"))]).unwrap().contains("Claude Code"));
+        assert!(
+            headers(vec![secret("X-Key", Some("a${HOME}b"))])
+                .unwrap()
+                .contains("Claude Code")
+        );
         assert_eq!(headers(vec![secret("X-Key", Some("a$b{c}"))]), None);
 
         let command = |line: &str| run(line, vec![]).problem(&[], None);
@@ -986,9 +1058,20 @@ mod tests {
         assert!(command("run 'this").unwrap().contains("quote"));
 
         let env = |env| run("server", env).problem(&[], None);
-        assert_eq!(env(vec![secret("API_KEY", Some("k")), secret("_x1", Some(""))]), None);
-        assert!(env(vec![secret("1KEY", Some("k"))]).unwrap().contains("not a name"));
-        assert!(env(vec![secret("MY-KEY", Some("k"))]).unwrap().contains("not a name"));
+        assert_eq!(
+            env(vec![secret("API_KEY", Some("k")), secret("_x1", Some(""))]),
+            None
+        );
+        assert!(
+            env(vec![secret("1KEY", Some("k"))])
+                .unwrap()
+                .contains("not a name")
+        );
+        assert!(
+            env(vec![secret("MY-KEY", Some("k"))])
+                .unwrap()
+                .contains("not a name")
+        );
         assert!(
             env(vec![secret("KEY", Some("a")), secret("KEY", Some("b"))])
                 .unwrap()
@@ -999,7 +1082,10 @@ mod tests {
 
     /// `draft` as one that is signed in to in a browser, as `sign_in` says.
     fn signing_in(mut draft: ServerDraft, sign_in: SignInDraft) -> ServerDraft {
-        if let ReachDraft::Url { sign_in: wanted, .. } = &mut draft.reach {
+        if let ReachDraft::Url {
+            sign_in: wanted, ..
+        } = &mut draft.reach
+        {
             *wanted = Some(sign_in);
         }
         draft
@@ -1020,30 +1106,62 @@ mod tests {
 
     #[test]
     fn a_server_that_is_signed_in_to_is_checked_like_any_other() {
-        let problem = |url: &str, headers, sign_in| {
-            signing_in(at(url, headers), sign_in).problem(&[], None)
-        };
+        let problem =
+            |url: &str, headers, sign_in| signing_in(at(url, headers), sign_in).problem(&[], None);
         let plain = SignInDraft::default;
         assert_eq!(problem("https://example.com/mcp", vec![], plain()), None);
         assert_eq!(problem("http://localhost:8080/mcp", vec![], plain()), None);
-        assert!(problem("http://example.com/mcp", vec![], plain()).unwrap().contains("https://"));
-        assert!(problem("http://localhost.example.com/mcp", vec![], plain()).unwrap().contains("https://"));
+        assert!(
+            problem("http://example.com/mcp", vec![], plain())
+                .unwrap()
+                .contains("https://")
+        );
+        assert!(
+            problem("http://localhost.example.com/mcp", vec![], plain())
+                .unwrap()
+                .contains("https://")
+        );
         // Signing in is what says who is calling: a key as well is one too many.
         let key = vec![secret("authorization", Some("Bearer k"))];
-        assert!(problem("https://example.com/mcp", key, plain()).unwrap().contains("not given a key as well"));
+        assert!(
+            problem("https://example.com/mcp", key, plain())
+                .unwrap()
+                .contains("not given a key as well")
+        );
         let other = vec![secret("X-Team", Some("blue"))];
         assert_eq!(problem("https://example.com/mcp", other, plain()), None);
 
         let with = |sign_in| problem("https://example.com/mcp", vec![], sign_in);
-        let secret_alone = SignInDraft { client_secret: Some("s".into()), ..plain() };
-        assert!(with(secret_alone).unwrap().contains("goes with a client ID"));
-        let spaced = SignInDraft { client_id: Some("my app".into()), ..plain() };
+        let secret_alone = SignInDraft {
+            client_secret: Some("s".into()),
+            ..plain()
+        };
+        assert!(
+            with(secret_alone)
+                .unwrap()
+                .contains("goes with a client ID")
+        );
+        let spaced = SignInDraft {
+            client_id: Some("my app".into()),
+            ..plain()
+        };
         assert!(with(spaced).unwrap().contains("spaces"));
-        let low = SignInDraft { port: Some(80), ..plain() };
+        let low = SignInDraft {
+            port: Some(80),
+            ..plain()
+        };
         assert!(with(low).unwrap().contains("between 1024 and 65535"));
         // A secret to be kept has to be there to keep.
-        let keeping = SignInDraft { client_id: Some("app".into()), keep_secret: true, ..plain() };
-        assert!(with(keeping).unwrap().contains("no longer on this computer"));
+        let keeping = SignInDraft {
+            client_id: Some("app".into()),
+            keep_secret: true,
+            ..plain()
+        };
+        assert!(
+            with(keeping)
+                .unwrap()
+                .contains("no longer on this computer")
+        );
         let whole = SignInDraft {
             client_id: Some(" 123.456 ".into()),
             client_secret: Some("s3cret".into()),
@@ -1062,7 +1180,8 @@ mod tests {
             port: Some(3118),
             ..SignInDraft::default()
         };
-        let draft = |url: &str, sign_in| signing_in(at(url, vec![secret("X-Team", Some("blue"))]), sign_in);
+        let draft =
+            |url: &str, sign_in| signing_in(at(url, vec![secret("X-Team", Some("blue"))]), sign_in);
         let (server, mut values) = draft("https://example.com/mcp", app()).settle(4, None, None);
         assert_eq!(
             server.reach,
@@ -1077,7 +1196,10 @@ mod tests {
                 }),
             }
         );
-        assert_eq!(Kept::of(Some(&values)).client_secret.as_deref(), Some("s3cret"));
+        assert_eq!(
+            Kept::of(Some(&values)).client_secret.as_deref(),
+            Some("s3cret")
+        );
         // Nobody is signed in yet, so agents go without it, and the relay has nothing to pass on.
         assert_eq!(server.tool(Some(&values), None).unwrap_err(), NOT_SIGNED_IN);
         let to = server.signed_in_to(Some(&values)).unwrap();
@@ -1094,7 +1216,10 @@ mod tests {
         assert_eq!(values["X-Team"], "blue");
 
         // An agent's CLI is given the door on this machine, and not the token.
-        let door = ("http://127.0.0.1:9/4/mcp".to_owned(), "Bearer relay".to_owned());
+        let door = (
+            "http://127.0.0.1:9/4/mcp".to_owned(),
+            "Bearer relay".to_owned(),
+        );
         let tool = server.tool(Some(&values), Some(door)).unwrap();
         assert_eq!(
             tool.transport,
@@ -1103,40 +1228,91 @@ mod tests {
                 headers: vec![("Authorization".into(), "Bearer relay".into())],
             }
         );
-        assert!(server.tool(Some(&values), None).unwrap_err().contains("could not open the way"));
+        assert!(
+            server
+                .tool(Some(&values), None)
+                .unwrap_err()
+                .contains("could not open the way")
+        );
 
         // Changed with the secret left alone and another port: still signed in.
-        let kept_secret = || SignInDraft { client_secret: None, keep_secret: true, port: Some(4000), ..app() };
-        let (again, kept) = draft("https://example.com/mcp", kept_secret()).settle(4, Some(&server), Some(&values));
+        let kept_secret = || SignInDraft {
+            client_secret: None,
+            keep_secret: true,
+            port: Some(4000),
+            ..app()
+        };
+        let (again, kept) =
+            draft("https://example.com/mcp", kept_secret()).settle(4, Some(&server), Some(&values));
         assert_eq!(Kept::of(Some(&kept)).grant, Some(grant()));
-        assert_eq!(Kept::of(Some(&kept)).client_secret.as_deref(), Some("s3cret"));
-        assert!(matches!(&again.reach, Reach::Url { sign_in: Some(SignIn { port: Some(4000), secret: true, .. }), .. }));
+        assert_eq!(
+            Kept::of(Some(&kept)).client_secret.as_deref(),
+            Some("s3cret")
+        );
+        assert!(matches!(
+            &again.reach,
+            Reach::Url {
+                sign_in: Some(SignIn {
+                    port: Some(4000),
+                    secret: true,
+                    ..
+                }),
+                ..
+            }
+        ));
 
         // Another address, another application or other things asked for: a new sign-in.
         for changed in [
             draft("https://example.com/v2", kept_secret()),
-            draft("https://example.com/mcp", SignInDraft { client_id: Some("other".into()), ..kept_secret() }),
-            draft("https://example.com/mcp", SignInDraft { client_secret: Some("new".into()), ..kept_secret() }),
-            draft("https://example.com/mcp", SignInDraft { scopes: Some("read".into()), ..kept_secret() }),
+            draft(
+                "https://example.com/mcp",
+                SignInDraft {
+                    client_id: Some("other".into()),
+                    ..kept_secret()
+                },
+            ),
+            draft(
+                "https://example.com/mcp",
+                SignInDraft {
+                    client_secret: Some("new".into()),
+                    ..kept_secret()
+                },
+            ),
+            draft(
+                "https://example.com/mcp",
+                SignInDraft {
+                    scopes: Some("read".into()),
+                    ..kept_secret()
+                },
+            ),
         ] {
             let (_, kept) = changed.settle(4, Some(&server), Some(&values));
             assert_eq!(Kept::of(Some(&kept)).grant, None);
         }
         // No longer signed in to at all: nothing of the sign-in is kept.
-        let (plain, kept) = at("https://example.com/mcp", vec![]).settle(4, Some(&server), Some(&values));
+        let (plain, kept) =
+            at("https://example.com/mcp", vec![]).settle(4, Some(&server), Some(&values));
         assert!(kept.is_empty());
         assert!(plain.signed_in_to(None).is_none());
 
         // Neither the tokens nor the secret are ever printed.
         let printed = format!("{:?} {:?} {:?}", app(), grant(), secrets);
-        assert!(!printed.contains("s3cret") && !printed.contains("acc3ss") && !printed.contains("r3fresh"), "{printed}");
+        assert!(
+            !printed.contains("s3cret")
+                && !printed.contains("acc3ss")
+                && !printed.contains("r3fresh"),
+            "{printed}"
+        );
     }
 
     #[test]
     fn a_secret_left_alone_keeps_its_value_and_one_left_out_goes() {
         let first = run(
             " python3 ~/server.py ",
-            vec![secret(" API_KEY ", Some(" k-1\n")), secret("REGION", Some("eu"))],
+            vec![
+                secret(" API_KEY ", Some(" k-1\n")),
+                secret("REGION", Some("eu")),
+            ],
         );
         assert_eq!(first.problem(&[], None), None);
         let (server, values) = first.settle(7, None, None);
@@ -1154,7 +1330,10 @@ mod tests {
         let again = run("python3 ~/server.py --fast", vec![secret("API_KEY", None)]);
         assert_eq!(again.problem(&[], Some(&values)), None);
         let (server, values) = again.settle(7, Some(&server), Some(&values));
-        assert_eq!(values, Values::from([("API_KEY".to_owned(), "k-1".to_owned())]));
+        assert_eq!(
+            values,
+            Values::from([("API_KEY".to_owned(), "k-1".to_owned())])
+        );
         assert!(matches!(&server.reach, Reach::Command { env, .. } if env == &["API_KEY"]));
     }
 
@@ -1185,7 +1364,8 @@ mod tests {
             vec![secret("TOKEN", Some("t"))],
         )
         .settle(2, None, None);
-        let Transport::Command { program, args, env } = server.tool(Some(&values), None).unwrap().transport
+        let Transport::Command { program, args, env } =
+            server.tool(Some(&values), None).unwrap().transport
         else {
             panic!("a command");
         };
@@ -1216,7 +1396,10 @@ mod tests {
         }
         // Nothing is said of them where a value could be read off a screen or a log.
         assert_eq!(format!("{secrets:?}"), "Secrets(1 servers)");
-        assert_eq!(format!("{:?}", secret("API_KEY", Some("k"))), "API_KEY: given");
+        assert_eq!(
+            format!("{:?}", secret("API_KEY", Some("k"))),
+            "API_KEY: given"
+        );
         // Nor of an address beyond its site, or of a command beyond its program: either can
         // have a key in it.
         let draft = at(
@@ -1228,10 +1411,16 @@ mod tests {
             assert!(!printed.contains(hidden), "{printed}");
         }
         assert!(printed.contains("https://mcp.example.com") && printed.contains("Authorization"));
-        let draft = run("notes-server --token arg-s3cret", vec![secret("KEY", Some("env-s3cret"))]);
+        let draft = run(
+            "notes-server --token arg-s3cret",
+            vec![secret("KEY", Some("env-s3cret"))],
+        );
         let printed = format!("{draft:?} {:?}", draft.clone().settle(1, None, None).0);
         assert!(!printed.contains("s3cret"), "{printed}");
-        assert!(printed.contains("notes-server") && printed.contains("KEY"), "{printed}");
+        assert!(
+            printed.contains("notes-server") && printed.contains("KEY"),
+            "{printed}"
+        );
 
         // The last secret gone, so is the file.
         assert!(secrets.set(3, Values::new()));
@@ -1280,7 +1469,10 @@ mod tests {
         assert_eq!(again, servers);
 
         let mut secrets = Secrets::default();
-        secrets.set(1, Values::from([("Authorization".to_owned(), "k".to_owned())]));
+        secrets.set(
+            1,
+            Values::from([("Authorization".to_owned(), "k".to_owned())]),
+        );
         secrets.set(9, Values::from([("GONE".to_owned(), "k".to_owned())]));
         let ids: Vec<u64> = servers.iter().map(|server| server.id).collect();
         assert!(secrets.keep_only(&ids));

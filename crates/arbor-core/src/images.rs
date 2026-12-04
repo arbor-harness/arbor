@@ -119,7 +119,21 @@ fn kind_of(bytes: &[u8]) -> Option<&'static str> {
         [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] => Some("png"),
         [0xff, 0xd8, 0xff, ..] => Some("jpg"),
         [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("gif"),
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("webp"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => Some("webp"),
         _ => None,
     }
 }
@@ -133,11 +147,15 @@ pub async fn keep(folder: &Path, name: &str, data: &str) -> Result<Image, String
     };
     // Base64 is four letters for every three bytes.
     if data.len() / 4 * 3 > LARGEST + 3 {
-        return Err(format!("{shown} is too large: an image can be 5 MB at most."));
+        return Err(format!(
+            "{shown} is too large: an image can be 5 MB at most."
+        ));
     }
     let bytes = decoded(data).ok_or_else(|| format!("{shown} did not arrive whole."))?;
     if bytes.len() > LARGEST {
-        return Err(format!("{shown} is too large: an image can be 5 MB at most."));
+        return Err(format!(
+            "{shown} is too large: an image can be 5 MB at most."
+        ));
     }
     let Some(ending) = kind_of(&bytes) else {
         return Err(format!(
@@ -147,7 +165,10 @@ pub async fn keep(folder: &Path, name: &str, data: &str) -> Result<Image, String
     let hash = Sha256::digest(&bytes);
     let id = format!(
         "{}.{ending}",
-        hash[..16].iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+        hash[..16]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
     );
     let path = folder.join(&id);
     let cannot = |error: std::io::Error| format!("{shown} could not be kept: {error}.");
@@ -280,7 +301,14 @@ pub(crate) mod tests {
 
     #[test]
     fn base64_is_read_back_to_what_it_was_made_from() {
-        for bytes in [&b""[..], b"f", b"fo", b"foo", b"foobar", &[0xfb, 0xff, 0x00]] {
+        for bytes in [
+            &b""[..],
+            b"f",
+            b"fo",
+            b"foo",
+            b"foobar",
+            &[0xfb, 0xff, 0x00],
+        ] {
             assert_eq!(decoded(&base64(bytes, STANDARD)).as_deref(), Some(bytes));
         }
         assert_eq!(decoded("Zm9v").as_deref(), Some(&b"foo"[..]));
@@ -372,7 +400,8 @@ pub(crate) mod tests {
             let path = dir.path().join(name);
             std::fs::write(&path, "x").unwrap();
             let file = std::fs::File::options().write(true).open(&path).unwrap();
-            file.set_modified(SystemTime::now() - UNUSED_FOR * 2).unwrap();
+            file.set_modified(SystemTime::now() - UNUSED_FOR * 2)
+                .unwrap();
             path
         };
         let unused = old("0123456789abcdef0123456789abcdef.png");
@@ -382,7 +411,11 @@ pub(crate) mod tests {
         let new = dir.path().join("22222222222222222222222222222222.webp");
         std::fs::write(&new, "x").unwrap();
 
-        let refer: HashSet<String> = [used.id.clone(), "11111111111111111111111111111111.gif".into()].into();
+        let refer: HashSet<String> = [
+            used.id.clone(),
+            "11111111111111111111111111111111.gif".into(),
+        ]
+        .into();
         assert_eq!(sweep(dir.path(), &refer), 2);
         assert!(!unused.exists() && !half.exists());
         assert!(other.exists() && used_old.exists() && new.exists());

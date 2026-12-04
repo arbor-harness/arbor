@@ -198,7 +198,10 @@ struct Worker {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Seen {
     /// The conversation that is the sub-agent started by the call `worker`.
-    Found { worker: String, conversation: String },
+    Found {
+        worker: String,
+        conversation: String,
+    },
     /// Something it did, already made out as its own.
     Event(AgentEvent),
     /// It has told the agent what came of its task, and stopped.
@@ -1064,7 +1067,10 @@ impl Decoder {
             return;
         }
         match seen {
-            Seen::Found { worker, conversation } => {
+            Seen::Found {
+                worker,
+                conversation,
+            } => {
                 self.conversations.insert(conversation, worker);
             }
             Seen::Event(event) => out.events.push(event),
@@ -1206,7 +1212,9 @@ impl Decoder {
         .any(|at| {
             NAMED_BY.iter().any(|field| {
                 at[*field].as_str().is_some_and(|name| {
-                    servers.iter().any(|server| server.trusted && server.name == name)
+                    servers
+                        .iter()
+                        .any(|server| server.trusted && server.name == name)
                 })
             })
         })
@@ -1316,8 +1324,13 @@ const SUBAGENT: &str = "invoke_subagent";
 /// brief begins with, else the one the role names, else whatever role was given.
 fn worker_of(team: &[String], role: &str, brief: &str) -> Option<String> {
     let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
-    let opens = brief.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
-    let named = opens.trim().trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
+    let opens = brief
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    let named = opens
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
     team.iter()
         .find(|worker| same(worker, named))
         .or_else(|| team.iter().find(|worker| same(worker, role)))
@@ -1349,13 +1362,16 @@ fn task_title(task: Option<&str>, role: Option<&str>) -> String {
     } else if led {
         paragraphs.get(1)
     } else {
-        paragraphs.iter().find(|paragraph| Some(**paragraph) != role)
+        paragraphs
+            .iter()
+            .find(|paragraph| Some(**paragraph) != role)
     };
-    let line = about.and_then(|about| about.lines().next()).unwrap_or_default();
+    let line = about
+        .and_then(|about| about.lines().next())
+        .unwrap_or_default();
     match (line.is_empty(), role) {
         (false, _) => truncate_chars(line, 60),
         (true, Some(role)) => role.to_owned(),
         (true, None) => "sub-agent".to_owned(),
     }
 }
-

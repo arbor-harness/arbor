@@ -131,7 +131,12 @@ fn finished(out: &Output) -> Option<&TurnSummary> {
 fn a_session_opens_with_the_instructions_and_tool_servers_it_was_given() {
     let spec = AgentSpec {
         instructions: Some("Prefer small changes.".into()),
-        tool_servers: vec![ToolServer::own("arbor", "http://127.0.0.1:4000/mcp", "s3cret", 150)],
+        tool_servers: vec![ToolServer::own(
+            "arbor",
+            "http://127.0.0.1:4000/mcp",
+            "s3cret",
+            150,
+        )],
         ..spec()
     };
     let (_, out) = open(&spec);
@@ -384,7 +389,9 @@ fn a_task_handed_to_a_sub_agent_is_an_agent_of_its_own() {
     // As Antigravity 1.5.23 reports it: the call names the worker and is over as soon as the
     // sub-agent exists, and nothing is said of what the sub-agent goes on to do.
     let brief = |role: &str| {
-        format!("{role}\nYou only read.\n\nList the folder and report what is in it.\nBe exact.\n\nIf a task turns out to be more than you can do well, stop.")
+        format!(
+            "{role}\nYou only read.\n\nList the folder and report what is in it.\nBe exact.\n\nIf a task turns out to be more than you can do well, stop."
+        )
     };
     let hand_off = |id: &str, role: &str, status: &str| {
         update(json!({
@@ -398,7 +405,14 @@ fn a_task_handed_to_a_sub_agent_is_an_agent_of_its_own() {
         out.events
             .iter()
             .filter_map(|event| match event {
-                AgentEvent::SubagentStarted { id, role, title, task, model, parent: None } => Some(format!(
+                AgentEvent::SubagentStarted {
+                    id,
+                    role,
+                    title,
+                    task,
+                    model,
+                    parent: None,
+                } => Some(format!(
                     "{id} started as {} on {title:?} with {}, briefed: {}",
                     role.as_deref().unwrap_or("nobody"),
                     model.as_deref().unwrap_or("no model"),
@@ -457,7 +471,13 @@ fn a_task_handed_to_a_sub_agent_is_an_agent_of_its_own() {
         ]
     );
     let mut out = Output::default();
-    decoder.seen(Seen::Found { worker: "s1".into(), conversation: "conv-s1".into() }, &mut out);
+    decoder.seen(
+        Seen::Found {
+            worker: "s1".into(),
+            conversation: "conv-s1".into(),
+        },
+        &mut out,
+    );
     assert_eq!(decoder.unfound_workers().len(), 2);
 
     // What a followed sub-agent needs leave for is asked here, and is not shown a second time
@@ -469,25 +489,45 @@ fn a_task_handed_to_a_sub_agent_is_an_agent_of_its_own() {
         "options": [{ "optionId": "yes", "kind": "allow_once" }, { "optionId": "no", "kind": "reject_once" }],
     } });
     feed(&mut decoder, &mut out, leave);
-    feed(&mut decoder, &mut out, update(json!({
-        "sessionUpdate": "tool_call_update", "toolCallId": "conv-s1:call_7", "kind": "execute",
-        "title": "ls", "status": "completed",
-    })));
-    assert!(matches!(
-        &out.events[..],
-        [AgentEvent::PermissionRequest(request)] if request.detail == "ls"
-    ), "{:?}", out.events);
+    feed(
+        &mut decoder,
+        &mut out,
+        update(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "conv-s1:call_7", "kind": "execute",
+            "title": "ls", "status": "completed",
+        })),
+    );
+    assert!(
+        matches!(
+            &out.events[..],
+            [AgentEvent::PermissionRequest(request)] if request.detail == "ls"
+        ),
+        "{:?}",
+        out.events
+    );
 
     // Seen to have reported, a worker is done; written back to, it is at work again; and
     // neither is said twice.
     let mut out = Output::default();
     for seen in [
-        Seen::Done { worker: "s1".into() },
-        Seen::Done { worker: "s1".into() },
-        Seen::Done { worker: "s2".into() },
-        Seen::Resumed { worker: "s3".into() },
-        Seen::Resumed { worker: "s1".into() },
-        Seen::Done { worker: "s1".into() },
+        Seen::Done {
+            worker: "s1".into(),
+        },
+        Seen::Done {
+            worker: "s1".into(),
+        },
+        Seen::Done {
+            worker: "s2".into(),
+        },
+        Seen::Resumed {
+            worker: "s3".into(),
+        },
+        Seen::Resumed {
+            worker: "s1".into(),
+        },
+        Seen::Done {
+            worker: "s1".into(),
+        },
         Seen::Event(AgentEvent::Activity(Some("as it was seen".into()))),
     ] {
         decoder.seen(seen, &mut out);
@@ -500,7 +540,10 @@ fn a_task_handed_to_a_sub_agent_is_an_agent_of_its_own() {
             "s1 Completed",
         ]
     );
-    assert!(out.events.contains(&AgentEvent::Activity(Some("as it was seen".into()))));
+    assert!(
+        out.events
+            .contains(&AgentEvent::Activity(Some("as it was seen".into())))
+    );
 
     // One that was never seen to end did not outlive the turn: the agent waits to hear from
     // each before it ends one, so a turn that ended well is a worker that finished.
@@ -510,14 +553,27 @@ fn a_task_handed_to_a_sub_agent_is_an_agent_of_its_own() {
     );
     assert_eq!(workers(&out), ["s3 Completed"]);
     assert!(!decoder.has_workers());
-    decoder.seen(Seen::Resumed { worker: "s3".into() }, &mut out);
+    decoder.seen(
+        Seen::Resumed {
+            worker: "s3".into(),
+        },
+        &mut out,
+    );
     assert_eq!(workers(&out), ["s3 Completed"]);
 
     // A turn that was stopped is a worker that was stopped.
     let (mut decoder, prompt) = working();
     let mut out = Output::default();
-    feed(&mut decoder, &mut out, hand_off("s1", "explorer", "in_progress"));
-    feed(&mut decoder, &mut out, hand_off("s1", "explorer", "completed"));
+    feed(
+        &mut decoder,
+        &mut out,
+        hand_off("s1", "explorer", "in_progress"),
+    );
+    feed(
+        &mut decoder,
+        &mut out,
+        hand_off("s1", "explorer", "completed"),
+    );
     decoder.command(AgentCommand::Interrupt, &mut out);
     let out = after(
         &mut decoder,
@@ -527,26 +583,47 @@ fn a_task_handed_to_a_sub_agent_is_an_agent_of_its_own() {
 
     // A brief that does not begin with the worker's name still gets a title, and one with no
     // brief at all is called by its role.
-    assert_eq!(task_title(Some("Fix the parser.\nCarefully."), Some("builder")), "Fix the parser.");
+    assert_eq!(
+        task_title(Some("Fix the parser.\nCarefully."), Some("builder")),
+        "Fix the parser."
+    );
     assert_eq!(task_title(None, Some("builder")), "builder");
     // Its name may stand apart from its standing instructions or run into them.
     assert_eq!(
-        task_title(Some("builder\n\nBuild small.\n\nFix the parser.\n\nIf stuck, stop."), Some("builder")),
+        task_title(
+            Some("builder\n\nBuild small.\n\nFix the parser.\n\nIf stuck, stop."),
+            Some("builder")
+        ),
         "Fix the parser."
     );
     assert_eq!(
-        task_title(Some("builder\nBuild small.\n\nFix the parser.\n\nIf stuck, stop."), Some("builder")),
+        task_title(
+            Some("builder\nBuild small.\n\nFix the parser.\n\nIf stuck, stop."),
+            Some("builder")
+        ),
         "Fix the parser."
     );
-    assert_eq!(task_title(Some("builder\nBuild small."), Some("builder")), "builder");
+    assert_eq!(
+        task_title(Some("builder\nBuild small."), Some("builder")),
+        "builder"
+    );
     assert_eq!(task_title(Some("  "), None), "sub-agent");
 
     // Which worker it is goes by the team's own names, whatever title the model gave it.
     let team = ["explorer".to_owned(), "implementer".to_owned()];
     let brief = "explorer\n\nYou only read.\n\nList the folder.";
-    assert_eq!(worker_of(&team, "Folder Explorer", brief).as_deref(), Some("explorer"));
-    assert_eq!(worker_of(&team, "Implementer", "Do the thing.").as_deref(), Some("implementer"));
-    assert_eq!(worker_of(&team, "Helper", "Do the thing.").as_deref(), Some("Helper"));
+    assert_eq!(
+        worker_of(&team, "Folder Explorer", brief).as_deref(),
+        Some("explorer")
+    );
+    assert_eq!(
+        worker_of(&team, "Implementer", "Do the thing.").as_deref(),
+        Some("implementer")
+    );
+    assert_eq!(
+        worker_of(&team, "Helper", "Do the thing.").as_deref(),
+        Some("Helper")
+    );
     assert_eq!(worker_of(&team, " ", "Do the thing."), None);
 }
 
@@ -667,7 +744,10 @@ fn the_servers_a_person_set_up_are_said_when_the_session_opens() {
     // What each is sent is never printed, and an address is cut back to its site in what is
     // shown of the agent's work.
     let printed = format!("{:?}", Opening::new(&spec, None, true));
-    assert!(printed.contains("linear") && printed.contains("my-notes"), "{printed}");
+    assert!(
+        printed.contains("linear") && printed.contains("my-notes"),
+        "{printed}"
+    );
     for secret in ["s3cret", "lin_k3y", "n0tes-k3y", "k3y-in-the-address"] {
         assert!(!printed.contains(secret), "{printed}");
     }
@@ -748,18 +828,30 @@ fn tools_of_a_trusted_server_are_allowed_without_asking_and_nothing_else_is() {
     assert!(allowed(&spec, "mcp_my-notes_read_note", none()));
     assert!(allowed(&spec, "mcp_my_notes_read_note", none()));
     // Or one that names the server in a field of its own.
-    assert!(allowed(&spec, "", json!({ "mcpServerName": "arbor", "mcpToolName": "list_sessions" })));
+    assert!(allowed(
+        &spec,
+        "",
+        json!({ "mcpServerName": "arbor", "mcpToolName": "list_sessions" })
+    ));
 
     // A server the person did not say that of is asked about, reading or not.
     assert!(!allowed(&spec, "mcp_linear_list_issues", none()));
     assert!(!allowed(&spec, "", json!({ "mcpServerName": "linear" })));
     // So is a tool of the CLI's own, a server nobody gave it, and a name with no tool to it.
-    assert!(!allowed(&spec, "run_command", json!({ "command": "rm -rf /home/me/arbor" })));
+    assert!(!allowed(
+        &spec,
+        "run_command",
+        json!({ "command": "rm -rf /home/me/arbor" })
+    ));
     assert!(!allowed(&spec, "mcp_arborist_prune", none()));
     assert!(!allowed(&spec, "mcp_arbor_", none()));
     assert!(!allowed(&spec, "arbor_list_sessions", none()));
     // A command that only mentions the name is asked about like any other.
-    assert!(!allowed(&spec, "", json!({ "command": "rm -rf /home/me/arbor" })));
+    assert!(!allowed(
+        &spec,
+        "",
+        json!({ "command": "rm -rf /home/me/arbor" })
+    ));
 
     // A name that could be a tool of either of two servers is only let through when both are
     // trusted: here `mcp_my_notes_drop` is as well `notes_drop` of the server called "my".

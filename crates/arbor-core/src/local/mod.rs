@@ -162,7 +162,9 @@ impl LocalDraft {
             return Some("Say which model: the name its server knows it by.".to_owned());
         }
         if !(1..=MOST_AT_ONCE).contains(&self.at_once) {
-            return Some(format!("It can be given from 1 to {MOST_AT_ONCE} tasks at once."));
+            return Some(format!(
+                "It can be given from 1 to {MOST_AT_ONCE} tasks at once."
+            ));
         }
         address(&self.url).err()
     }
@@ -245,7 +247,9 @@ pub fn address(typed: &str) -> Result<String, String> {
 /// leaves the machine.
 pub fn on_this_computer(url: &str) -> bool {
     let host = crate::agent::origin(url);
-    let host = host.split_once("://").map_or(host.as_str(), |(_, host)| host);
+    let host = host
+        .split_once("://")
+        .map_or(host.as_str(), |(_, host)| host);
     // An IPv6 address is written in brackets, with any port after them.
     let host = match host.strip_prefix('[') {
         Some(rest) => rest.split(']').next().unwrap_or_default(),
@@ -263,7 +267,9 @@ pub fn on_this_computer(url: &str) -> bool {
 /// server are known to share it: this computer goes by more than one name.
 pub fn server(url: &str) -> String {
     let origin = crate::agent::origin(url).to_ascii_lowercase();
-    let (scheme, host) = origin.split_once("://").unwrap_or(("http", origin.as_str()));
+    let (scheme, host) = origin
+        .split_once("://")
+        .unwrap_or(("http", origin.as_str()));
     for here in ["localhost", "[::1]", "0.0.0.0"] {
         if let Some(port) = host.strip_prefix(here)
             && (port.is_empty() || port.starts_with(':'))
@@ -346,7 +352,10 @@ pub fn brief(models: &[LocalModel], tool: &str) -> Option<String> {
                                   already know"
                 .to_owned(),
         };
-        brief.push_str(&format!("- `{}` ({}), {strength}.", model.name, model.model));
+        brief.push_str(&format!(
+            "- `{}` ({}), {strength}.",
+            model.name, model.model
+        ));
         brief.push_str(&match model.at_once {
             0 | 1 => " It does one task at a time: wait for its report before you hand it another."
                 .to_owned(),
@@ -467,7 +476,11 @@ mod tests {
             "http://localhost:11434/v1/models",
             "  HTTP://localhost:11434/v1?x=1  ",
         ] {
-            assert_eq!(address(typed).unwrap(), "http://localhost:11434/v1", "{typed}");
+            assert_eq!(
+                address(typed).unwrap(),
+                "http://localhost:11434/v1",
+                "{typed}"
+            );
         }
         // A server that keeps its version elsewhere is taken at its word.
         assert_eq!(
@@ -506,11 +519,19 @@ mod tests {
     fn two_models_at_one_server_are_known_to_share_it() {
         let one = server("http://localhost:11434/v1");
         assert_eq!(one, "http://127.0.0.1:11434");
-        for same in ["http://127.0.0.1:11434/engines/v1", "HTTP://LOCALHOST:11434/v1", "http://0.0.0.0:11434/v1"] {
+        for same in [
+            "http://127.0.0.1:11434/engines/v1",
+            "HTTP://LOCALHOST:11434/v1",
+            "http://0.0.0.0:11434/v1",
+        ] {
             assert_eq!(server(same), one, "{same}");
         }
         assert_eq!(server("http://[::1]:8080/v1"), "http://127.0.0.1:8080");
-        for other in ["http://localhost:1234/v1", "http://localhost.example.com:11434/v1", "https://localhost:11434/v1"] {
+        for other in [
+            "http://localhost:1234/v1",
+            "http://localhost.example.com:11434/v1",
+            "https://localhost:11434/v1",
+        ] {
             assert_ne!(server(other), one, "{other}");
         }
     }
@@ -528,7 +549,10 @@ mod tests {
     #[test]
     fn a_draft_says_what_stands_in_its_way() {
         let taken = vec!["inkling".to_owned()];
-        assert_eq!(draft("qwen", "localhost:11434", "qwen3:4b").problem(&taken), None);
+        assert_eq!(
+            draft("qwen", "localhost:11434", "qwen3:4b").problem(&taken),
+            None
+        );
         let problem = |draft: LocalDraft| draft.problem(&taken).unwrap_or_default();
         assert!(problem(draft("", "localhost:1", "m")).contains("name"));
         assert!(problem(draft("my model", "localhost:1", "m")).contains("letters"));
@@ -570,7 +594,10 @@ mod tests {
         let mut with_key = draft("qwen", "http://me:pa55@box.example/v1", "m");
         with_key.key = Some("s3cret".into());
         let printed = format!("{with_key:?}");
-        assert!(!printed.contains("s3cret") && !printed.contains("pa55"), "{printed}");
+        assert!(
+            !printed.contains("s3cret") && !printed.contains("pa55"),
+            "{printed}"
+        );
         assert!(printed.contains("given"));
     }
 
@@ -598,7 +625,12 @@ mod tests {
         );
 
         let models = [
-            model("inkling", Strength::Small, true, "Git and running the tests."),
+            model(
+                "inkling",
+                Strength::Small,
+                true,
+                "Git and running the tests.",
+            ),
             LocalModel {
                 at_once: 3,
                 ..model("big", Strength::Capable, true, "")
@@ -611,20 +643,35 @@ mod tests {
             },
         ];
         let told = brief(&models, "local_task").unwrap();
-        assert!(told.contains("with the local_task tool of the arbor tools (look it up"), "{told}");
+        assert!(
+            told.contains("with the local_task tool of the arbor tools (look it up"),
+            "{told}"
+        );
         // Whoever it brings in itself is to be told, since nobody else tells them.
-        assert!(told.contains("A helper you bring in yourself has not: end its brief"), "{told}");
+        assert!(
+            told.contains("A helper you bring in yourself has not: end its brief"),
+            "{told}"
+        );
 
         // A worker is told in fewer words, and of the ones in use only.
         assert_eq!(for_a_worker(&models[2..], "local_task"), None);
         let worker = for_a_worker(&models, "local_task").unwrap();
-        assert!(worker.contains("with the local_task tool of the arbor tools"), "{worker}");
+        assert!(
+            worker.contains("with the local_task tool of the arbor tools"),
+            "{worker}"
+        );
         assert!(told.contains("Git chores"));
         assert!(told.contains("- `inkling` (inkling:latest), small"));
         assert!(told.contains("The person says of it: Git and running the tests.\n"));
         assert!(told.contains("- `big` (big:latest), capable"));
-        assert!(told.contains("small: give it the tasks above. It does one task at a time: wait"), "{told}");
-        assert!(told.contains("already know. It does up to 3 tasks at once.\n"), "{told}");
+        assert!(
+            told.contains("small: give it the tasks above. It does one task at a time: wait"),
+            "{told}"
+        );
+        assert!(
+            told.contains("already know. It does up to 3 tasks at once.\n"),
+            "{told}"
+        );
         assert!(!told.contains("`off`") && !told.contains("`mute`"));
         assert!(told.contains("Needs more:"));
 

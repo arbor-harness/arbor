@@ -108,7 +108,10 @@ async fn main() {
             tools: None,
             at_once: 1,
         };
-        println!("{}", local::brief(&[known], "local_task").unwrap_or_default());
+        println!(
+            "{}",
+            local::brief(&[known], "local_task").unwrap_or_default()
+        );
         return;
     }
     if try_it {
@@ -117,7 +120,10 @@ async fn main() {
             Err(why) => println!("{why}"),
         }
         let tried = find::try_model(&http, &at, effort.as_deref()).await;
-        println!("{}", serde_json::to_string_pretty(&tried).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&tried).unwrap_or_default()
+        );
         return;
     }
     let Some(task) = task else {
@@ -135,7 +141,13 @@ async fn main() {
         id: "local-1".into(),
         at,
         role: Some("local".into()),
-        title: task.lines().next().unwrap_or_default().chars().take(80).collect(),
+        title: task
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(80)
+            .collect(),
         task,
         cwd,
         permission: mode,
@@ -166,7 +178,11 @@ async fn main() {
 fn print_server(server: &find::Found) {
     println!("{} at {}", server.label, server.url);
     for model in &server.models {
-        let note = model.note.as_deref().map(|note| format!("  ({note})")).unwrap_or_default();
+        let note = model
+            .note
+            .as_deref()
+            .map(|note| format!("  ({note})"))
+            .unwrap_or_default();
         let elsewhere = if model.elsewhere {
             "  [runs elsewhere, not on this computer]"
         } else {

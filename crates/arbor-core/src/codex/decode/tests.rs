@@ -712,7 +712,11 @@ fn tool_servers_are_said_however_the_conversation_is_opened() {
         );
     }
     // With none, Codex's own settings are left exactly as they are.
-    assert!(opening_request(None, false, &[])["params"].get("config").is_none());
+    assert!(
+        opening_request(None, false, &[])["params"]
+            .get("config")
+            .is_none()
+    );
 }
 
 #[test]
@@ -1939,7 +1943,10 @@ fn limits_asked_for_are_read_as_those_reported_in_passing() {
             }],
         })
     );
-    assert_eq!(limits_from(&json!({ "primary": null, "secondary": null })), None);
+    assert_eq!(
+        limits_from(&json!({ "primary": null, "secondary": null })),
+        None
+    );
 }
 
 #[test]
@@ -2077,7 +2084,11 @@ fn images_go_to_codex_as_the_files_they_are() {
         &mut out,
         json!({ "type": "chatgpt", "email": null, "planType": "plus" }),
     );
-    let turn = out.replies.iter().find(|sent| sent["method"] == "turn/start").unwrap();
+    let turn = out
+        .replies
+        .iter()
+        .find(|sent| sent["method"] == "turn/start")
+        .unwrap();
     assert_eq!(turn["params"]["input"], input);
 
     let mut out = Output::default();

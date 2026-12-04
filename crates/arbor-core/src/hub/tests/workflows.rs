@@ -30,7 +30,10 @@ fn build_and_review() -> WorkflowDraft {
         description: "For changes that want a second pair of eyes.".into(),
         team: TeamDesign {
             workers: vec![worker("builder"), worker("reviewer")],
-            stages: vec![stage("Build", "builder", None), stage("Review", "reviewer", Some(0))],
+            stages: vec![
+                stage("Build", "builder", None),
+                stage("Review", "reviewer", Some(0)),
+            ],
             ..TeamDesign::default()
         },
     }
@@ -68,7 +71,10 @@ impl Fixture {
             request: Some(7),
         });
         self.next(|change| match change {
-            Change::WorkflowSaved { request: 7, problem } => problem.clone(),
+            Change::WorkflowSaved {
+                request: 7,
+                problem,
+            } => problem.clone(),
             _ => None,
         })
         .await
@@ -127,7 +133,10 @@ async fn workflows_are_kept_and_a_feature_remembers_which_it_came_from() {
     let mut renamed = build_and_review();
     renamed.description = "For anything risky.".into();
     let kept = f.save_workflow(Some(id), renamed).await;
-    assert_eq!((kept.len(), kept[0].description.as_str()), (1, "For anything risky."));
+    assert_eq!(
+        (kept.len(), kept[0].description.as_str()),
+        (1, "For anything risky.")
+    );
 
     // A feature the person laid out by it.
     let team = kept[0].team_for(&TeamDesign::default(), true);
@@ -184,11 +193,17 @@ async fn an_architect_chooses_the_workflow_its_feature_follows() {
     // The feature has that team from now on, and says where it came from.
     let snapshot = f.hub.snapshot().await.unwrap();
     let team = &snapshot.cards[0].team;
-    assert_eq!((team.workflow, team.choose_workflow), (Some(workflow), false));
+    assert_eq!(
+        (team.workflow, team.choose_workflow),
+        (Some(workflow), false)
+    );
     assert_eq!(team.workers.len(), 2);
     let entries = f.root_entries(card).await;
     assert!(
-        told(&entries, "chose your workflow \"Build and review\" for this feature. It wants a second pair of eyes."),
+        told(
+            &entries,
+            "chose your workflow \"Build and review\" for this feature. It wants a second pair of eyes."
+        ),
         "{entries:?}"
     );
 }
@@ -202,7 +217,10 @@ async fn a_feature_no_workflow_fits_starts_without_one() {
     let card = f.create_with("A typo", to_choose(), true).await;
     f.running(card).await;
     let entries = f.root_entries(card).await;
-    assert!(told(&entries, "chose none of your workflows"), "{entries:?}");
+    assert!(
+        told(&entries, "chose none of your workflows"),
+        "{entries:?}"
+    );
     assert!(told(&entries, "It is one word."), "{entries:?}");
     let snapshot = f.hub.snapshot().await.unwrap();
     let team = &snapshot.cards[0].team;
@@ -213,19 +231,31 @@ async fn a_feature_no_workflow_fits_starts_without_one() {
     let card = f.create_with("Unsure", to_choose(), true).await;
     f.running(card).await;
     let entries = f.root_entries(card).await;
-    assert!(told(&entries, "could not choose a workflow: it did not answer with a workflow"), "{entries:?}");
+    assert!(
+        told(
+            &entries,
+            "could not choose a workflow: it did not answer with a workflow"
+        ),
+        "{entries:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_choice_that_is_called_off_starts_nothing() {
     let mut f = fixture();
     f.save_workflow(None, build_and_review()).await;
-    let card = f.create_with("A feature never chosen for", to_choose(), true).await;
+    let card = f
+        .create_with("A feature never chosen for", to_choose(), true)
+        .await;
     assert_eq!(f.choosing().await, [card]);
     f.hub.command(Command::StopCard { id: card });
     assert_eq!(f.choosing().await, Vec::<u64>::new());
     tokio::time::sleep(Duration::from_secs(600)).await;
-    assert_eq!(f.spawned.lock().unwrap().len(), 1, "only the one that was asked");
+    assert_eq!(
+        f.spawned.lock().unwrap().len(),
+        1,
+        "only the one that was asked"
+    );
     assert!(f.hub.snapshot().await.unwrap().runs.is_empty());
 }
 
@@ -246,11 +276,16 @@ async fn an_agent_adds_a_feature_that_follows_a_workflow() {
     f.finished("Checkout page").await;
     let tools = f.tools_of(0);
 
-    let add = json!({ "title": "Add search", "description": "A box.", "workflow": "build and review" });
+    let add =
+        json!({ "title": "Add search", "description": "A box.", "workflow": "build and review" });
     let said = call_tool(&tools, "add_feature", add).await.unwrap();
     assert!(said.contains("in the backlog"), "{said}");
     let snapshot = f.hub.snapshot().await.unwrap();
-    let added = snapshot.cards.iter().find(|c| c.title == "Add search").unwrap();
+    let added = snapshot
+        .cards
+        .iter()
+        .find(|c| c.title == "Add search")
+        .unwrap();
     assert_eq!(added.team.workflow, Some(workflow));
     assert_eq!(added.team.stages.len(), 2);
 
@@ -258,11 +293,19 @@ async fn an_agent_adds_a_feature_that_follows_a_workflow() {
     let add = json!({ "title": "Add sorting", "description": "By date.", "workflow": "choose" });
     call_tool(&tools, "add_feature", add).await.unwrap();
     let snapshot = f.hub.snapshot().await.unwrap();
-    let added = snapshot.cards.iter().find(|c| c.title == "Add sorting").unwrap();
+    let added = snapshot
+        .cards
+        .iter()
+        .find(|c| c.title == "Add sorting")
+        .unwrap();
     assert!(added.team.choose_workflow && added.team.workers.is_empty());
 
     // One there is not: it is told which there are.
-    let add = json!({ "title": "Add paging", "description": "Ten a page.", "workflow": "waterfall" });
+    let add =
+        json!({ "title": "Add paging", "description": "Ten a page.", "workflow": "waterfall" });
     let why = call_tool(&tools, "add_feature", add).await.unwrap_err();
-    assert!(why.contains("\"Build and review\" (For changes that want a second pair of eyes.)"), "{why}");
+    assert!(
+        why.contains("\"Build and review\" (For changes that want a second pair of eyes.)"),
+        "{why}"
+    );
 }

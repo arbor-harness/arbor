@@ -267,7 +267,12 @@ pub fn read(reply: &str, workflows: &[Workflow]) -> Result<Choice, String> {
     let Some(reply) = found else {
         return Err("it did not answer with a workflow".to_owned());
     };
-    let reasoning = reply.reasoning.as_str().unwrap_or_default().trim().to_owned();
+    let reasoning = reply
+        .reasoning
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
     let workflow = match &reply.workflow {
         Value::String(name) if !matches!(name.trim(), "" | "null" | "none") => {
             match named(workflows, name) {
@@ -322,7 +327,10 @@ mod tests {
             architect_model: Some("opus".into()),
             architect_effort: Some("high".into()),
             architect_instructions: Some("Small commits.".into()),
-            workers: vec![worker("builder", Some("sonnet")), worker("reviewer", Some("haiku"))],
+            workers: vec![
+                worker("builder", Some("sonnet")),
+                worker("reviewer", Some("haiku")),
+            ],
             stages: vec![
                 stage("Build", &["builder"], None),
                 stage("Review", &["reviewer"], Some(0)),
@@ -355,16 +363,31 @@ mod tests {
             description: " ".into(),
             ..draft("Build and review")
         };
-        assert!(blank.problem(&[], &[]).unwrap().contains("what kind of work"));
+        assert!(
+            blank
+                .problem(&[], &[])
+                .unwrap()
+                .contains("what kind of work")
+        );
         let empty = WorkflowDraft {
             team: TeamDesign::default(),
             ..draft("Nothing")
         };
-        assert!(empty.problem(&[], &[]).unwrap().contains("lays nothing out"));
+        assert!(
+            empty
+                .problem(&[], &[])
+                .unwrap()
+                .contains("lays nothing out")
+        );
         // Its team is held to what any team is.
         let mut broken = draft("Broken");
         broken.team.stages[1].workers = vec!["nobody".into()];
-        assert!(broken.problem(&[], &[]).unwrap().contains("not in the team"));
+        assert!(
+            broken
+                .problem(&[], &[])
+                .unwrap()
+                .contains("not in the team")
+        );
     }
 
     #[test]
@@ -379,7 +402,10 @@ mod tests {
         }
         .settle(3);
         assert_eq!(saved.name, "Build and review");
-        assert_eq!((saved.team.workflow, saved.team.choose_workflow), (None, false));
+        assert_eq!(
+            (saved.team.workflow, saved.team.choose_workflow),
+            (None, false)
+        );
 
         // The feature's own account of that CLI, and one library agent it was given.
         let onto = TeamDesign {
@@ -392,7 +418,10 @@ mod tests {
         assert_eq!(given.provider, "claude-2");
         assert_eq!(given.architect_model.as_deref(), Some("opus"));
         assert_eq!(given.architect_effort.as_deref(), Some("high"));
-        assert_eq!(given.architect_instructions.as_deref(), Some("Small commits."));
+        assert_eq!(
+            given.architect_instructions.as_deref(),
+            Some("Small commits.")
+        );
         assert_eq!(given.workers, team().workers);
         assert_eq!(given.stages, team().stages);
         assert_eq!(given.library, [4, 7]);
@@ -430,7 +459,10 @@ mod tests {
             ..TeamDesign::default()
         };
         let given = saved.team_for(&onto, false);
-        assert_eq!((&given.architect_model, &given.architect_effort), (&None, &None));
+        assert_eq!(
+            (&given.architect_model, &given.architect_effort),
+            (&None, &None)
+        );
         assert_eq!(given.workers[0].model, None);
         assert_eq!(given.workers[2].model.as_deref(), Some("gpt-big"));
         assert_eq!(given.workers[2].runs_on.as_deref(), Some("codex"));
@@ -443,7 +475,10 @@ mod tests {
             ..TeamDesign::default()
         };
         let given = saved.team_for(&onto, false);
-        assert_eq!((&given.workers[2].runs_on, &given.workers[2].model), (&None, &None));
+        assert_eq!(
+            (&given.workers[2].runs_on, &given.workers[2].model),
+            (&None, &None)
+        );
     }
 
     #[test]
@@ -472,7 +507,10 @@ mod tests {
             &[workflow(1, "Build and review"), loose],
             &[closer],
         );
-        assert!(asked.contains("<feature>\nAdd a dark theme.\n</feature>"), "{asked}");
+        assert!(
+            asked.contains("<feature>\nAdd a dark theme.\n</feature>"),
+            "{asked}"
+        );
         assert!(
             asked.contains(
                 "- \"Build and review\": For changes that want a second pair of eyes. Order of \
@@ -499,12 +537,19 @@ mod tests {
                 reasoning: "It is an experiment.".into()
             })
         );
-        let none = read(r#"{ "workflow": null, "reasoning": "A one-line fix." }"#, &workflows);
+        let none = read(
+            r#"{ "workflow": null, "reasoning": "A one-line fix." }"#,
+            &workflows,
+        );
         assert_eq!(none.unwrap().workflow, None);
         let none = read(r#"{ "workflow": "none" }"#, &workflows).unwrap();
         assert_eq!((none.workflow, none.reasoning.as_str()), (None, ""));
 
-        assert!(read(r#"{ "workflow": "Waterfall" }"#, &workflows).unwrap_err().contains("Waterfall"));
+        assert!(
+            read(r#"{ "workflow": "Waterfall" }"#, &workflows)
+                .unwrap_err()
+                .contains("Waterfall")
+        );
         assert!(read("I would use {} and a reviewer.", &workflows).is_err());
         // What it is shown as the shape of its answer names no workflow there is.
         let asked = prompt("Anything.", &workflows, &[]);

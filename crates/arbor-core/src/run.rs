@@ -9,13 +9,13 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 
 use crate::agent::{AgentController, AgentSpec, Attached, Prompt, Provider, Role, Stage};
+use crate::event::TextKind;
 use crate::event::{
     AgentEvent, NoticeLevel, PermissionRequest, RateLimit, SessionInfo, TurnSummary,
 };
 use crate::history::Record;
 use crate::images::{self, Image};
 use crate::plan::{self, Progress};
-use crate::event::TextKind;
 use crate::transcript::{Answer, Entry, Sender};
 use crate::tree::{AgentTree, NodeId, NodeState, ROOT};
 
@@ -352,7 +352,9 @@ impl Run {
         );
         told.push_str(&self.cut_workers(cut));
         if let Some(note) = note.map(str::trim).filter(|note| !note.is_empty()) {
-            told.push_str(&format!("\nYour last note of where the work stood:\n{note}\n"));
+            told.push_str(&format!(
+                "\nYour last note of where the work stood:\n{note}\n"
+            ));
         }
         told.push_str(
             "\nLook at the state of the files first, then carry on from where this stopped. Do \
@@ -369,10 +371,14 @@ impl Run {
             for &id in &cut.workers {
                 let node = self.tree.node(id);
                 let who = node.role.as_deref().unwrap_or("a worker");
-                let task = node.transcript.items().iter().find_map(|item| match &item.entry {
-                    Entry::User { text, .. } => Some(text.as_str()),
-                    _ => None,
-                });
+                let task = node
+                    .transcript
+                    .items()
+                    .iter()
+                    .find_map(|item| match &item.entry {
+                        Entry::User { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    });
                 told.push_str(&format!("- {who}, on \"{}\"", node.title));
                 if let Some(uses) = node.tool_uses.filter(|uses| *uses > 0) {
                     told.push_str(&format!(", {uses} tool calls in"));
@@ -380,7 +386,11 @@ impl Run {
                 told.push('\n');
                 if let Some(task) = task {
                     let brief: String = task.chars().take(600).collect();
-                    let more = if task.chars().count() > 600 { "…" } else { "" };
+                    let more = if task.chars().count() > 600 {
+                        "…"
+                    } else {
+                        ""
+                    };
                     told.push_str(&format!("  It had been asked: {brief}{more}\n"));
                 }
             }
@@ -455,7 +465,10 @@ impl Run {
                 return;
             }
             let more = tools.len().saturating_sub(TOOLS_NAMED);
-            let mut line = format!("[The architect used tools: {}", tools[..tools.len() - more].join("; "));
+            let mut line = format!(
+                "[The architect used tools: {}",
+                tools[..tools.len() - more].join("; ")
+            );
             if more > 0 {
                 line.push_str(&format!("; and {more} more"));
             }
@@ -915,17 +928,30 @@ mod tests {
             Some(Entry::Notice { level: NoticeLevel::Warn, text }) if text.contains("Arbor was closed")
         ));
         let builder = &shown[1];
-        assert_eq!((builder.0.as_str(), builder.1.as_deref()), ("Write the parser", Some("builder")));
-        assert!(matches!(&builder.2[0], Entry::User { text, .. } if text.contains("src/parser.rs")));
-        assert!(matches!(&builder.2[1], Entry::Tool { name, summary, .. } if name == "Edit" && summary == "src/parser.rs"));
+        assert_eq!(
+            (builder.0.as_str(), builder.1.as_deref()),
+            ("Write the parser", Some("builder"))
+        );
+        assert!(
+            matches!(&builder.2[0], Entry::User { text, .. } if text.contains("src/parser.rs"))
+        );
+        assert!(
+            matches!(&builder.2[1], Entry::Tool { name, summary, .. } if name == "Edit" && summary == "src/parser.rs")
+        );
         assert_eq!(builder.2.len(), 2, "the half sentence was never whole");
 
         // Brought back, the architect is told what was cut off and where it had got to.
         let told = restored
             .handover(Some("Done: the grammar.\nLeft: the parser."))
             .unwrap();
-        assert!(told.contains("- builder, on \"Write the parser\", 1 tool calls in"), "{told}");
-        assert!(told.contains("It had been asked: Write src/parser.rs"), "{told}");
+        assert!(
+            told.contains("- builder, on \"Write the parser\", 1 tool calls in"),
+            "{told}"
+        );
+        assert!(
+            told.contains("It had been asked: Write src/parser.rs"),
+            "{told}"
+        );
         assert!(told.contains("Your last note of where the work stood:\nDone: the grammar."));
         assert!(told.contains("Do not start the work over"));
         // Rebuilding it left nothing owed to the history it came from.
@@ -944,7 +970,10 @@ mod tests {
         let architect = told.find("The architect:\n").expect(&told);
         assert!(person < architect, "{told}");
         assert!(told.contains("hand this"), "{told}");
-        assert!(told.contains("Done: the lexer.\nLeft: the parser."), "{told}");
+        assert!(
+            told.contains("Done: the lexer.\nLeft: the parser."),
+            "{told}"
+        );
         assert!(told.contains("Do not start the work over"), "{told}");
 
         // Cut off first, it is told that too, with the workers that were stopped.
@@ -952,7 +981,10 @@ mod tests {
         let restored = Run::restored("architect", live.take_unkept()).unwrap();
         let told = restored.moved("Claude Code", None);
         assert!(told.contains("stopped in the middle of its turn"), "{told}");
-        assert!(told.contains("- builder, on \"Write the parser\""), "{told}");
+        assert!(
+            told.contains("- builder, on \"Write the parser\""),
+            "{told}"
+        );
     }
 
     #[test]
@@ -976,7 +1008,11 @@ mod tests {
                     is_error: false,
                 });
             }
-            run.apply(text(&format!("m{turn}"), &format!("Answer {turn}. {}", "x".repeat(9_000)), None));
+            run.apply(text(
+                &format!("m{turn}"),
+                &format!("Answer {turn}. {}", "x".repeat(9_000)),
+                None,
+            ));
             run.apply(finished());
             run.tree.push_user(format!("Message {turn}."));
         }
@@ -988,7 +1024,10 @@ mod tests {
         assert!(!told.contains("Answer 0."), "the middle is left out");
         assert!(told.contains("are left out, for length"));
         // Tools are named in a line, the first few of a long row of them.
-        assert!(told.contains("[The architect used tools: Bash: make step-0;"), "{told}");
+        assert!(
+            told.contains("[The architect used tools: Bash: make step-0;"),
+            "{told}"
+        );
         assert!(told.contains("; and 4 more]"));
         // No one message is passed on at its full length.
         assert!(!told.contains(&"x".repeat(6_001)));
@@ -1095,7 +1134,10 @@ mod tests {
         };
         assert_eq!(agents(&lighter), agents(&whole));
         assert_eq!(lighter.plan.view(), whole.plan.view());
-        assert_eq!((lighter.cut.clone(), lighter.status), (whole.cut.clone(), whole.status));
+        assert_eq!(
+            (lighter.cut.clone(), lighter.status),
+            (whole.cut.clone(), whole.status)
+        );
 
         // The builder's terminal is its task, the file it changed and its report.
         let builder: Vec<String> = terminals(&lighter)[1]
@@ -1103,7 +1145,11 @@ mod tests {
             .iter()
             .map(|entry| match entry {
                 Entry::User { text, .. } | Entry::Text { text, .. } => text.clone(),
-                Entry::Tool { name, summary, state } => format!("{name} {summary} {state:?}"),
+                Entry::Tool {
+                    name,
+                    summary,
+                    state,
+                } => format!("{name} {summary} {state:?}"),
                 other => format!("{other:?}"),
             })
             .collect();
@@ -1115,7 +1161,11 @@ mod tests {
                 "The parser is written.",
             ]
         );
-        assert_eq!(terminals(&whole)[1].2.len(), 5, "against all five things it showed");
+        assert_eq!(
+            terminals(&whole)[1].2.len(),
+            5,
+            "against all five things it showed"
+        );
 
         // The architect's keeps what was said, the question with its answer, the note, and
         // says what was folded.
@@ -1197,9 +1247,9 @@ mod tests {
             .2
             .iter()
             .filter_map(|entry| match entry {
-                Entry::User { text, .. } | Entry::Notice { text, .. } | Entry::Text { text, .. } => {
-                    Some(text.chars().take(24).collect())
-                }
+                Entry::User { text, .. }
+                | Entry::Notice { text, .. }
+                | Entry::Text { text, .. } => Some(text.chars().take(24).collect()),
                 _ => None,
             })
             .collect();
@@ -1218,4 +1268,3 @@ mod tests {
         assert_eq!(restored.plan.view().unwrap().begun, [1]);
     }
 }
-

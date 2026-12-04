@@ -172,7 +172,10 @@ impl Done {
     pub fn told(&self, name: &str, model: &str) -> String {
         let mut told = match self.outcome {
             SubagentOutcome::Completed => {
-                format!("The local model `{name}` ({model}) reports:\n\n{}\n", self.report.trim())
+                format!(
+                    "The local model `{name}` ({model}) reports:\n\n{}\n",
+                    self.report.trim()
+                )
             }
             SubagentOutcome::Stopped | SubagentOutcome::Failed => format!(
                 "The local model `{name}` ({model}) did not finish the task. {}\n",
@@ -189,11 +192,17 @@ impl Done {
         if self.failed > 0 {
             // Said outright: a report that reads as success is easily believed.
             told.push_str(&match self.failed {
-                1 => "One of those commands failed. See whether the report accounts for it.\n".to_owned(),
-                failed => format!("{failed} of those commands failed. See whether the report accounts for them.\n"),
+                1 => "One of those commands failed. See whether the report accounts for it.\n"
+                    .to_owned(),
+                failed => format!(
+                    "{failed} of those commands failed. See whether the report accounts for them.\n"
+                ),
             });
         }
-        told.push_str(&format!("It took {} of its {} steps.\n\n", self.steps, self.of_steps));
+        told.push_str(&format!(
+            "It took {} of its {} steps.\n\n",
+            self.steps, self.of_steps
+        ));
         told.push_str(match self.outcome {
             SubagentOutcome::Completed => {
                 "Go by the record, and check what matters before relying on the report: it is a \
@@ -389,10 +398,23 @@ struct Worker<'a> {
 
 /// What the model asked to be done, once its arguments have been understood.
 enum Action {
-    Run { command: String },
-    Read { path: String, from_line: usize, lines: usize },
-    Write { path: String, content: String },
-    Edit { path: String, old: String, new: String },
+    Run {
+        command: String,
+    },
+    Read {
+        path: String,
+        from_line: usize,
+        lines: usize,
+    },
+    Write {
+        path: String,
+        content: String,
+    },
+    Edit {
+        path: String,
+        old: String,
+        new: String,
+    },
 }
 
 /// Whether something may go ahead.
@@ -472,7 +494,8 @@ impl Worker<'_> {
                 let said = reply.text.trim();
                 // Stopping straight after a mistake of its own, without owning to it, is how
                 // a small model leaves a task half done. It is sent back once.
-                if !said.is_empty() && last_failed && !sent_back && !said.starts_with("Needs more:") {
+                if !said.is_empty() && last_failed && !sent_back && !said.starts_with("Needs more:")
+                {
                     sent_back = true;
                     self.messages.push(json!({
                         "role": "user",
@@ -550,9 +573,13 @@ impl Worker<'_> {
         };
         let steps = self.job.limits.steps;
         let report = if said.is_empty() {
-            format!("It used all {steps} of its steps without finishing, and said nothing of where it got to.")
+            format!(
+                "It used all {steps} of its steps without finishing, and said nothing of where it got to."
+            )
         } else {
-            format!("It used all {steps} of its steps without finishing. Where it says it got to:\n\n{said}")
+            format!(
+                "It used all {steps} of its steps without finishing. Where it says it got to:\n\n{said}"
+            )
         };
         self.done(SubagentOutcome::Stopped, report)
     }
@@ -592,7 +619,11 @@ impl Worker<'_> {
             plain: self.plain,
         };
         let within = self.job.limits.answer_time;
-        let answered = tokio::time::timeout(within, chat::complete(self.http, &self.job.at, ask, &mut heard)).await;
+        let answered = tokio::time::timeout(
+            within,
+            chat::complete(self.http, &self.job.at, ask, &mut heard),
+        )
+        .await;
         let reply = match answered {
             Ok(Ok(reply)) => reply,
             Ok(Err(failure)) if failure.no_tools() && !tools.is_empty() => {
@@ -666,11 +697,17 @@ impl Worker<'_> {
             }
         };
         let (name, summary, input) = match &action {
-            Action::Run { command } => ("Bash", one_line(command, 200), json!({ "command": command })),
+            Action::Run { command } => (
+                "Bash",
+                one_line(command, 200),
+                json!({ "command": command }),
+            ),
             Action::Read { path, .. } => ("Read", path.clone(), json!({ "file_path": path })),
-            Action::Write { path, content } => {
-                ("Write", path.clone(), json!({ "file_path": path, "content": content }))
-            }
+            Action::Write { path, content } => (
+                "Write",
+                path.clone(),
+                json!({ "file_path": path, "content": content }),
+            ),
             Action::Edit { path, old, new } => (
                 "Edit",
                 path.clone(),
@@ -710,7 +747,9 @@ impl Worker<'_> {
             Leave::Ask => {
                 let detail = match &action {
                     Action::Run { command } => command.clone(),
-                    Action::Read { path, .. } => format!("Read {path}, which is outside the feature's folder"),
+                    Action::Read { path, .. } => {
+                        format!("Read {path}, which is outside the feature's folder")
+                    }
                     Action::Write { path, content } => {
                         format!("Write {path} ({} lines)", content.lines().count())
                     }
@@ -748,11 +787,10 @@ impl Worker<'_> {
             (PermissionMode::Plan, _) => Leave::Refused(
                 "This is not allowed here: the feature is set to change nothing. Only looking is.",
             ),
-            (PermissionMode::AcceptEdits, Action::Write { path, .. } | Action::Edit { path, .. })
-                if within(path) =>
-            {
-                Leave::Go
-            }
+            (
+                PermissionMode::AcceptEdits,
+                Action::Write { path, .. } | Action::Edit { path, .. },
+            ) if within(path) => Leave::Go,
             _ => Leave::Ask,
         }
     }
@@ -787,32 +825,52 @@ impl Worker<'_> {
                 let how = match &ran.ended {
                     Ended::Exit(code) => format!("exit {code}"),
                     Ended::Signal => "ended by a signal".to_owned(),
-                    Ended::TimedOut(seconds) => format!("stopped after {seconds} s without finishing"),
+                    Ended::TimedOut(seconds) => {
+                        format!("stopped after {seconds} s without finishing")
+                    }
                     Ended::NotStarted(_) => "could not be started".to_owned(),
                 };
-                self.did.push(format!("ran `{}`: {how}", one_line(&command, 160)));
+                self.did
+                    .push(format!("ran `{}`: {how}", one_line(&command, 160)));
                 let failed = ran.ended != Ended::Exit(0);
                 self.failed += u32::from(failed);
                 (ran.told(self.job.limits.output_shown()), failed)
             }
-            Action::Read { path, from_line, lines } => match read_file(&self.job.cwd, &path, from_line, lines, self.job.limits.file_shown()).await {
+            Action::Read {
+                path,
+                from_line,
+                lines,
+            } => match read_file(
+                &self.job.cwd,
+                &path,
+                from_line,
+                lines,
+                self.job.limits.file_shown(),
+            )
+            .await
+            {
                 Ok(text) => (text, false),
                 Err(why) => (why, true),
             },
-            Action::Write { path, content } => match write_file(&self.job.cwd, &path, &content).await {
-                Ok(told) => {
-                    self.did.push(format!("wrote {path} ({} lines)", content.lines().count()));
-                    (told, false)
+            Action::Write { path, content } => {
+                match write_file(&self.job.cwd, &path, &content).await {
+                    Ok(told) => {
+                        self.did
+                            .push(format!("wrote {path} ({} lines)", content.lines().count()));
+                        (told, false)
+                    }
+                    Err(why) => (why, true),
                 }
-                Err(why) => (why, true),
-            },
-            Action::Edit { path, old, new } => match edit_file(&self.job.cwd, &path, &old, &new).await {
-                Ok(told) => {
-                    self.did.push(format!("edited {path}"));
-                    (told, false)
+            }
+            Action::Edit { path, old, new } => {
+                match edit_file(&self.job.cwd, &path, &old, &new).await {
+                    Ok(told) => {
+                        self.did.push(format!("edited {path}"));
+                        (told, false)
+                    }
+                    Err(why) => (why, true),
                 }
-                Err(why) => (why, true),
-            },
+            }
         }
     }
 }
@@ -872,8 +930,10 @@ fn understood(tool: &str, arguments: &str) -> Result<Action, String> {
             _ => None,
         })
     };
-    let needs = |what: &str| format!("`{tool}` needs `{what}`. Nothing was done. Call it again with it.");
-    let path = || text(&["path", "file_path", "file", "filename"]).filter(|path| !path.trim().is_empty());
+    let needs =
+        |what: &str| format!("`{tool}` needs `{what}`. Nothing was done. Call it again with it.");
+    let path =
+        || text(&["path", "file_path", "file", "filename"]).filter(|path| !path.trim().is_empty());
     match tool {
         "run" | "bash" | "shell" | "run_command" => {
             let command = text(&["command", "cmd"]).filter(|command| !command.trim().is_empty());
@@ -883,8 +943,11 @@ fn understood(tool: &str, arguments: &str) -> Result<Action, String> {
         }
         "read" | "read_file" => Ok(Action::Read {
             path: path().ok_or_else(|| needs("path"))?,
-            from_line: number(&["from_line", "start_line", "offset"]).unwrap_or(1).max(1) as usize,
-            lines: number(&["lines", "limit"]).map_or(LINES_SHOWN, |lines| (lines as usize).clamp(1, MOST_LINES)),
+            from_line: number(&["from_line", "start_line", "offset"])
+                .unwrap_or(1)
+                .max(1) as usize,
+            lines: number(&["lines", "limit"])
+                .map_or(LINES_SHOWN, |lines| (lines as usize).clamp(1, MOST_LINES)),
         }),
         "write" | "write_file" => Ok(Action::Write {
             path: path().ok_or_else(|| needs("path"))?,
@@ -920,7 +983,9 @@ fn make_room(messages: &mut [Value], room: usize) {
     const LEFT_OUT: &str = "[Left out to save room. Run it again if you still need it.]";
     let size = |message: &Value| {
         let said = message["content"].as_str().map_or(0, str::len);
-        said + message.get("tool_calls").map_or(0, |calls| calls.to_string().len())
+        said + message
+            .get("tool_calls")
+            .map_or(0, |calls| calls.to_string().len())
     };
     let mut total: usize = messages.iter().map(size).sum();
     let recent = messages.len().saturating_sub(6);
@@ -928,7 +993,9 @@ fn make_room(messages: &mut [Value], room: usize) {
         if total <= room {
             return;
         }
-        let long = message["content"].as_str().is_some_and(|said| said.len() > LEFT_OUT.len() * 2);
+        let long = message["content"]
+            .as_str()
+            .is_some_and(|said| said.len() > LEFT_OUT.len() * 2);
         if message["role"] == "tool" && long {
             total -= size(message) - LEFT_OUT.len();
             message["content"] = LEFT_OUT.into();
@@ -954,7 +1021,9 @@ pub fn only_looks(command: &str) -> bool {
         };
         // Wherever it looks, it looks within the folder.
         let leaves = |word: &String| {
-            word.starts_with('/') || word.starts_with('~') || word.split('/').any(|part| part == "..")
+            word.starts_with('/')
+                || word.starts_with('~')
+                || word.split('/').any(|part| part == "..")
         };
         if arguments.iter().any(leaves) {
             return false;
@@ -962,13 +1031,18 @@ pub fn only_looks(command: &str) -> bool {
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
         let has = |flags: &[&str]| has_flag(&arguments, flags);
         match program.as_str() {
-            "ls" | "cat" | "head" | "tail" | "wc" | "pwd" | "which" | "file" | "stat" | "du" | "df"
-            | "basename" | "dirname" | "realpath" | "nl" | "cut" | "diff" | "echo" | "true" => true,
+            "ls" | "cat" | "head" | "tail" | "wc" | "pwd" | "which" | "file" | "stat" | "du"
+            | "df" | "basename" | "dirname" | "realpath" | "nl" | "cut" | "diff" | "echo"
+            | "true" => true,
             "grep" | "egrep" | "fgrep" => true,
             "rg" => !has(&["--pre", "--pre-glob", "--hostname-bin"]),
-            "sort" => !has(&["--output", "--compress-program"]) && !arguments.iter().any(|a| a.starts_with("-o")),
+            "sort" => {
+                !has(&["--output", "--compress-program"])
+                    && !arguments.iter().any(|a| a.starts_with("-o"))
+            }
             "find" => !has(&[
-                "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprint", "-fprint0", "-fprintf",
+                "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprint", "-fprint0",
+                "-fprintf",
             ]),
             "git" => git_only_looks(&arguments),
             _ => false,
@@ -980,7 +1054,10 @@ pub fn only_looks(command: &str) -> bool {
 fn has_flag(arguments: &[&str], flags: &[&str]) -> bool {
     arguments.iter().any(|argument| {
         flags.iter().any(|flag| {
-            argument == flag || argument.strip_prefix(flag).is_some_and(|rest| rest.starts_with('='))
+            argument == flag
+                || argument
+                    .strip_prefix(flag)
+                    .is_some_and(|rest| rest.starts_with('='))
         })
     })
 }
@@ -1040,7 +1117,11 @@ fn taken_apart(command: &str) -> Option<Vec<Vec<String>>> {
 fn git_only_looks(arguments: &[&str]) -> bool {
     let mut arguments = arguments.iter().copied().peekable();
     // What may stand before the subcommand. Anything else there could change how git behaves.
-    while let Some(option) = arguments.peek().copied().filter(|word| word.starts_with('-')) {
+    while let Some(option) = arguments
+        .peek()
+        .copied()
+        .filter(|word| word.starts_with('-'))
+    {
         arguments.next();
         match option {
             "--no-pager" | "--no-optional-locks" => {}
@@ -1058,7 +1139,14 @@ fn git_only_looks(arguments: &[&str]) -> bool {
     let rest: Vec<&str> = arguments.collect();
     let has = |flags: &[&str]| has_flag(&rest, flags);
     // Every one of these can be told to write its output to a file.
-    if has(&["--output", "-o", "--open-files-in-pager", "-O", "--ext-diff", "--textconv"]) {
+    if has(&[
+        "--output",
+        "-o",
+        "--open-files-in-pager",
+        "-O",
+        "--ext-diff",
+        "--textconv",
+    ]) {
         return false;
     }
     let only_flags = |allowed: &[&str]| rest.iter().all(|argument| allowed.contains(argument));
@@ -1067,11 +1155,28 @@ fn git_only_looks(arguments: &[&str]) -> bool {
         | "rev-list" | "ls-files" | "ls-tree" | "cat-file" | "merge-base" | "show-ref"
         | "for-each-ref" | "name-rev" | "whatchanged" | "grep" | "count-objects" => true,
         // Listing only: given a name, these make or move something.
-        "branch" => only_flags(&["-a", "-r", "-v", "-vv", "--all", "--remotes", "--list", "--show-current", "--verbose"]),
+        "branch" => only_flags(&[
+            "-a",
+            "-r",
+            "-v",
+            "-vv",
+            "--all",
+            "--remotes",
+            "--list",
+            "--show-current",
+            "--verbose",
+        ]),
         "tag" => only_flags(&["-l", "--list", "-n"]),
-        "remote" => only_flags(&["-v", "--verbose"]) || rest.first() == Some(&"get-url") || rest.first() == Some(&"show"),
+        "remote" => {
+            only_flags(&["-v", "--verbose"])
+                || rest.first() == Some(&"get-url")
+                || rest.first() == Some(&"show")
+        }
         "stash" => matches!(rest.first(), Some(&"list" | &"show")),
-        "config" => matches!(rest.first(), Some(&"--get" | &"--list" | &"-l" | &"--get-all")),
+        "config" => matches!(
+            rest.first(),
+            Some(&"--get" | &"--list" | &"-l" | &"--get-all")
+        ),
         "reflog" => rest.is_empty() || rest.first() == Some(&"show"),
         _ => false,
     }
@@ -1125,7 +1230,13 @@ fn place(cwd: &Path, path: &str) -> Result<(PathBuf, bool), String> {
     Ok((plain, within))
 }
 
-async fn read_file(cwd: &Path, path: &str, from_line: usize, lines: usize, most: usize) -> Result<String, String> {
+async fn read_file(
+    cwd: &Path,
+    path: &str,
+    from_line: usize,
+    lines: usize,
+    most: usize,
+) -> Result<String, String> {
     let (at, _) = place(cwd, path)?;
     let about = tokio::fs::metadata(&at)
         .await
@@ -1187,7 +1298,10 @@ async fn read_file(cwd: &Path, path: &str, from_line: usize, lines: usize, most:
         ));
         if last == all.len() {
             shown.truncate(shown.rfind('[').unwrap_or(shown.len()));
-            shown.push_str(&format!("[Lines {from_line} to {last} of {}: the end of the file.]", all.len()));
+            shown.push_str(&format!(
+                "[Lines {from_line} to {last} of {}: the end of the file.]",
+                all.len()
+            ));
         }
     }
     Ok(shown)
@@ -1200,21 +1314,31 @@ async fn write_file(cwd: &Path, path: &str, content: &str) -> Result<String, Str
     }
     // A small model that means to look at a file sometimes writes it instead, with nothing,
     // and what was in it is gone. Nothing asked of one needs a file emptied this way.
-    if content.trim().is_empty() && tokio::fs::metadata(&at).await.is_ok_and(|file| file.len() > 0) {
+    if content.trim().is_empty()
+        && tokio::fs::metadata(&at)
+            .await
+            .is_ok_and(|file| file.len() > 0)
+    {
         return Err(format!(
             "{path} has something in it, and `write` with nothing in `content` would empty it. \
              Nothing was done. To see what is in it, use `read`."
         ));
     }
     if let Some(folder) = at.parent() {
-        tokio::fs::create_dir_all(folder)
-            .await
-            .map_err(|error| format!("The folder for {path} could not be made: {}.", plain_io(&error)))?;
+        tokio::fs::create_dir_all(folder).await.map_err(|error| {
+            format!(
+                "The folder for {path} could not be made: {}.",
+                plain_io(&error)
+            )
+        })?;
     }
     tokio::fs::write(&at, content)
         .await
         .map_err(|error| format!("{path} could not be written: {}.", plain_io(&error)))?;
-    Ok(format!("Wrote {} lines to {path}.", content.lines().count()))
+    Ok(format!(
+        "Wrote {} lines to {path}.",
+        content.lines().count()
+    ))
 }
 
 async fn edit_file(cwd: &Path, path: &str, old: &str, new: &str) -> Result<String, String> {
@@ -1369,7 +1493,9 @@ async fn run_command(command: &str, cwd: &Path, limit: Duration) -> Ran {
         readers.push(tokio::spawn(async move {
             let mut chunk = [0u8; 8192];
             while let Ok(read @ 1..) = pipe.read(&mut chunk).await {
-                let mut printed = printed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut printed = printed
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 // Enough to show the beginning and the end of; the rest is let go.
                 if printed.len() < 4_000_000 {
                     printed.extend_from_slice(&chunk[..read]);
@@ -1392,11 +1518,19 @@ async fn run_command(command: &str, cwd: &Path, limit: Duration) -> Ran {
     };
     // What it printed last is given a moment to arrive.
     for reader in &mut readers {
-        if tokio::time::timeout(Duration::from_millis(300), &mut *reader).await.is_err() {
+        if tokio::time::timeout(Duration::from_millis(300), &mut *reader)
+            .await
+            .is_err()
+        {
             reader.abort();
         }
     }
-    let output = String::from_utf8_lossy(&printed.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).into_owned();
+    let output = String::from_utf8_lossy(
+        &printed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    )
+    .into_owned();
     Ran { output, ended }
 }
 
@@ -1524,10 +1658,23 @@ mod tests {
     fn what_a_model_asks_for_is_understood_however_it_names_things() {
         let run = understood("run", r#"{"command":"ls"}"#).unwrap();
         assert!(matches!(run, Action::Run { command } if command == "ls"));
-        let read = understood("read_file", r#"{"file_path":"a.rs","offset":"10","limit":5000}"#).unwrap();
-        assert!(matches!(read, Action::Read { path, from_line: 10, lines: MOST_LINES } if path == "a.rs"));
+        let read = understood(
+            "read_file",
+            r#"{"file_path":"a.rs","offset":"10","limit":5000}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(read, Action::Read { path, from_line: 10, lines: MOST_LINES } if path == "a.rs")
+        );
         let read = understood("read", r#"{"path":"a.rs"}"#).unwrap();
-        assert!(matches!(read, Action::Read { from_line: 1, lines: LINES_SHOWN, .. }));
+        assert!(matches!(
+            read,
+            Action::Read {
+                from_line: 1,
+                lines: LINES_SHOWN,
+                ..
+            }
+        ));
         let edit = understood("edit", r#"{"path":"a","old_string":"x","new_string":""}"#).unwrap();
         assert!(matches!(edit, Action::Edit { new, .. } if new.is_empty()));
 
@@ -1565,11 +1712,21 @@ mod tests {
 
         make_room(&mut messages, 10_200);
         // The oldest output went first; the task, what was said, and the last few stayed.
-        assert!(messages[2]["content"].as_str().unwrap().starts_with("[Left out"));
+        assert!(
+            messages[2]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("[Left out")
+        );
         assert_eq!(messages[3]["content"], "short");
         assert_eq!(messages[4]["content"], long.as_str(), "one was enough");
         make_room(&mut messages, 0);
-        assert!(messages[4]["content"].as_str().unwrap().starts_with("[Left out"));
+        assert!(
+            messages[4]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("[Left out")
+        );
         assert_eq!(messages[0]["content"], long.as_str());
         assert_eq!(messages[1]["content"], long.as_str());
         assert_eq!(messages[5]["content"], long.as_str());
@@ -1593,9 +1750,18 @@ mod tests {
         // A mistake in how it is written is reported like any other failure.
         let ran = run_command("if then", dir.path(), limit).await;
         assert!(matches!(ran.ended, Ended::Exit(code) if code != 0));
-        assert!(ran.told(OUTPUT_SHOWN).contains("syntax error"), "{}", ran.told(OUTPUT_SHOWN));
+        assert!(
+            ran.told(OUTPUT_SHOWN).contains("syntax error"),
+            "{}",
+            ran.told(OUTPUT_SHOWN)
+        );
 
-        assert_eq!(run_command("true", dir.path(), limit).await.told(OUTPUT_SHOWN), "(it printed nothing)\n[exit code 0]");
+        assert_eq!(
+            run_command("true", dir.path(), limit)
+                .await
+                .told(OUTPUT_SHOWN),
+            "(it printed nothing)\n[exit code 0]"
+        );
 
         // Nothing can be asked of whoever runs it.
         let ran = run_command("read answer; echo \"got [$answer]\"", dir.path(), limit).await;
@@ -1619,7 +1785,10 @@ mod tests {
         )
         .await;
         assert_eq!(ran.ended, Ended::TimedOut(0));
-        assert!(ran.told(OUTPUT_SHOWN).contains("begun") && ran.told(OUTPUT_SHOWN).contains("without finishing"));
+        assert!(
+            ran.told(OUTPUT_SHOWN).contains("begun")
+                && ran.told(OUTPUT_SHOWN).contains("without finishing")
+        );
     }
 
     #[test]
@@ -1639,31 +1808,98 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path();
 
-        assert_eq!(write_file(cwd, "src/new/a.txt", "one\ntwo\nthree\n").await.unwrap(), "Wrote 3 lines to src/new/a.txt.");
-        assert_eq!(read_file(cwd, "src/new/a.txt", 1, 400, FILE_SHOWN).await.unwrap(), "one\ntwo\nthree\n");
+        assert_eq!(
+            write_file(cwd, "src/new/a.txt", "one\ntwo\nthree\n")
+                .await
+                .unwrap(),
+            "Wrote 3 lines to src/new/a.txt."
+        );
+        assert_eq!(
+            read_file(cwd, "src/new/a.txt", 1, 400, FILE_SHOWN)
+                .await
+                .unwrap(),
+            "one\ntwo\nthree\n"
+        );
         // Writing nothing over a file that has something in it is refused, and loses nothing.
-        assert!(write_file(cwd, "src/new/a.txt", "").await.unwrap_err().contains("would empty it"));
-        assert_eq!(read_file(cwd, "src/new/a.txt", 1, 400, FILE_SHOWN).await.unwrap(), "one\ntwo\nthree\n");
-        assert_eq!(write_file(cwd, "src/new/empty.txt", "").await.unwrap(), "Wrote 0 lines to src/new/empty.txt.");
-        let part = read_file(cwd, "src/new/a.txt", 2, 1, FILE_SHOWN).await.unwrap();
+        assert!(
+            write_file(cwd, "src/new/a.txt", "")
+                .await
+                .unwrap_err()
+                .contains("would empty it")
+        );
+        assert_eq!(
+            read_file(cwd, "src/new/a.txt", 1, 400, FILE_SHOWN)
+                .await
+                .unwrap(),
+            "one\ntwo\nthree\n"
+        );
+        assert_eq!(
+            write_file(cwd, "src/new/empty.txt", "").await.unwrap(),
+            "Wrote 0 lines to src/new/empty.txt."
+        );
+        let part = read_file(cwd, "src/new/a.txt", 2, 1, FILE_SHOWN)
+            .await
+            .unwrap();
         assert_eq!(part, "two\n[Lines 2 to 2 of 3. Read on with from_line 3.]");
-        let end = read_file(cwd, "src/new/a.txt", 2, 400, FILE_SHOWN).await.unwrap();
+        let end = read_file(cwd, "src/new/a.txt", 2, 400, FILE_SHOWN)
+            .await
+            .unwrap();
         assert_eq!(end, "two\nthree\n[Lines 2 to 3 of 3: the end of the file.]");
-        assert!(read_file(cwd, "src/new/a.txt", 9, 1, FILE_SHOWN).await.unwrap_err().contains("only 3 lines"));
-        assert!(read_file(cwd, "nope.txt", 1, 1, FILE_SHOWN).await.unwrap_err().contains("no such file"));
+        assert!(
+            read_file(cwd, "src/new/a.txt", 9, 1, FILE_SHOWN)
+                .await
+                .unwrap_err()
+                .contains("only 3 lines")
+        );
+        assert!(
+            read_file(cwd, "nope.txt", 1, 1, FILE_SHOWN)
+                .await
+                .unwrap_err()
+                .contains("no such file")
+        );
         let listing = read_file(cwd, "src", 1, 1, FILE_SHOWN).await.unwrap();
         assert_eq!(listing, "src is a folder. It holds:\nnew/");
 
-        assert_eq!(edit_file(cwd, "src/new/a.txt", "two", "2").await.unwrap(), "Changed src/new/a.txt.");
-        assert_eq!(std::fs::read_to_string(cwd.join("src/new/a.txt")).unwrap(), "one\n2\nthree\n");
-        assert!(edit_file(cwd, "src/new/a.txt", "four", "4").await.unwrap_err().contains("is not in"));
+        assert_eq!(
+            edit_file(cwd, "src/new/a.txt", "two", "2").await.unwrap(),
+            "Changed src/new/a.txt."
+        );
+        assert_eq!(
+            std::fs::read_to_string(cwd.join("src/new/a.txt")).unwrap(),
+            "one\n2\nthree\n"
+        );
+        assert!(
+            edit_file(cwd, "src/new/a.txt", "four", "4")
+                .await
+                .unwrap_err()
+                .contains("is not in")
+        );
         std::fs::write(cwd.join("twice.txt"), "a a").unwrap();
-        assert!(edit_file(cwd, "twice.txt", "a", "b").await.unwrap_err().contains("2 times"));
-        assert_eq!(std::fs::read_to_string(cwd.join("twice.txt")).unwrap(), "a a", "left as it was");
+        assert!(
+            edit_file(cwd, "twice.txt", "a", "b")
+                .await
+                .unwrap_err()
+                .contains("2 times")
+        );
+        assert_eq!(
+            std::fs::read_to_string(cwd.join("twice.txt")).unwrap(),
+            "a a",
+            "left as it was"
+        );
 
         std::fs::write(cwd.join("bytes.bin"), [0xff, 0xfe, 0x00]).unwrap();
-        assert!(read_file(cwd, "bytes.bin", 1, 1, FILE_SHOWN).await.unwrap_err().contains("not a text file"));
-        assert!(write_file(cwd, "src", "x").await.unwrap_err().contains("is a folder"));
+        assert!(
+            read_file(cwd, "bytes.bin", 1, 1, FILE_SHOWN)
+                .await
+                .unwrap_err()
+                .contains("not a text file")
+        );
+        assert!(
+            write_file(cwd, "src", "x")
+                .await
+                .unwrap_err()
+                .contains("is a folder")
+        );
     }
 
     /// A worker on the stand-in, with the events it tells and the answers it waits on.
@@ -1742,10 +1978,22 @@ mod tests {
     #[tokio::test]
     async fn a_task_is_worked_through_with_tools_and_ends_in_a_report() {
         let mut bench = set_up(vec![
-            Turn::calls_saying("Looking first.", &[("run", json!({ "command": "echo hello > made.txt; cat made.txt" }))]),
+            Turn::calls_saying(
+                "Looking first.",
+                &[(
+                    "run",
+                    json!({ "command": "echo hello > made.txt; cat made.txt" }),
+                )],
+            ),
             Turn::calls(&[
-                ("write", json!({ "path": "notes/a.txt", "content": "alpha\nbeta\n" })),
-                ("edit", json!({ "path": "notes/a.txt", "old": "beta", "new": "gamma" })),
+                (
+                    "write",
+                    json!({ "path": "notes/a.txt", "content": "alpha\nbeta\n" }),
+                ),
+                (
+                    "edit",
+                    json!({ "path": "notes/a.txt", "old": "beta", "new": "gamma" }),
+                ),
             ]),
             Turn::calls(&[("read", json!({ "path": "notes/a.txt" }))]),
             Turn::thinks_then_says("All in place.", "Made made.txt and notes/a.txt."),
@@ -1763,15 +2011,28 @@ mod tests {
             ]
         );
         assert_eq!((done.steps, done.of_steps), (4, 6));
-        assert_eq!(std::fs::read_to_string(bench.dir.path().join("notes/a.txt")).unwrap(), "alpha\ngamma\n");
+        assert_eq!(
+            std::fs::read_to_string(bench.dir.path().join("notes/a.txt")).unwrap(),
+            "alpha\ngamma\n"
+        );
         assert_eq!(bench.server.left(), 0);
 
         // The model was given its standing words, the task, the tools, and each result.
         let asked = bench.server.asked();
         assert_eq!(asked[0]["messages"][0]["role"], "system");
-        assert!(asked[0]["messages"][0]["content"].as_str().unwrap().contains("Needs more:"));
+        assert!(
+            asked[0]["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Needs more:")
+        );
         assert_eq!(asked[0]["messages"][1]["content"], "Do the small task.");
-        let tools: Vec<&str> = asked[0]["tools"].as_array().unwrap().iter().map(|tool| tool["function"]["name"].as_str().unwrap()).collect();
+        let tools: Vec<&str> = asked[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap())
+            .collect();
         assert_eq!(tools, ["run", "read", "write", "edit"]);
         assert_eq!(asked[0]["max_tokens"], 512);
         assert_eq!(bench.shown(0), "hello\n[exit code 0]");
@@ -1780,19 +2041,35 @@ mod tests {
         assert_eq!(bench.shown(3), "alpha\ngamma\n");
         // What it said and called for went back as it was.
         assert_eq!(asked[1]["messages"][2]["content"], "Looking first.");
-        assert_eq!(asked[1]["messages"][2]["tool_calls"][0]["function"]["name"], "run");
+        assert_eq!(
+            asked[1]["messages"][2]["tool_calls"][0]["function"]["name"],
+            "run"
+        );
         assert_eq!(asked[1]["messages"][3]["tool_call_id"], "call_run_0");
 
         // It was told as a worker of its own: started, each step under it, finished.
         let told = bench.told();
-        assert!(matches!(&told[0], AgentEvent::SubagentStarted { id, role, title, task, model, parent: None }
+        assert!(
+            matches!(&told[0], AgentEvent::SubagentStarted { id, role, title, task, model, parent: None }
             if id == "local-1" && role.as_deref() == Some("tiny") && title == "A small task"
-                && task.as_deref() == Some("Do the small task.") && model.as_deref() == Some("stand-in (local)")));
-        assert_eq!(told.last().unwrap(), &AgentEvent::SubagentFinished { id: "local-1".into(), outcome: SubagentOutcome::Completed });
+                && task.as_deref() == Some("Do the small task.") && model.as_deref() == Some("stand-in (local)"))
+        );
+        assert_eq!(
+            told.last().unwrap(),
+            &AgentEvent::SubagentFinished {
+                id: "local-1".into(),
+                outcome: SubagentOutcome::Completed
+            }
+        );
         let tools: Vec<(String, String)> = told
             .iter()
             .filter_map(|event| match event {
-                AgentEvent::ToolCall { name, summary, parent, .. } => {
+                AgentEvent::ToolCall {
+                    name,
+                    summary,
+                    parent,
+                    ..
+                } => {
                     assert_eq!(parent.as_deref(), Some("local-1"));
                     Some((name.clone(), summary.clone()))
                 }
@@ -1802,7 +2079,10 @@ mod tests {
         assert_eq!(
             tools,
             [
-                ("Bash".to_owned(), "echo hello > made.txt; cat made.txt".to_owned()),
+                (
+                    "Bash".to_owned(),
+                    "echo hello > made.txt; cat made.txt".to_owned()
+                ),
                 ("Write".to_owned(), "notes/a.txt".to_owned()),
                 ("Edit".to_owned(), "notes/a.txt".to_owned()),
                 ("Read".to_owned(), "notes/a.txt".to_owned()),
@@ -1811,7 +2091,9 @@ mod tests {
         let said: Vec<(TextKind, &str)> = told
             .iter()
             .filter_map(|event| match event {
-                AgentEvent::Text { kind, text, parent, .. } => {
+                AgentEvent::Text {
+                    kind, text, parent, ..
+                } => {
                     assert_eq!(parent.as_deref(), Some("local-1"));
                     Some((*kind, text.as_str()))
                 }
@@ -1827,15 +2109,24 @@ mod tests {
             ]
         );
         let used = told.iter().rev().find_map(|event| match event {
-            AgentEvent::SubagentProgress { tokens: Some(tokens), tool_uses: Some(uses), .. } => Some((*tokens, *uses)),
+            AgentEvent::SubagentProgress {
+                tokens: Some(tokens),
+                tool_uses: Some(uses),
+                ..
+            } => Some((*tokens, *uses)),
             _ => None,
         });
         assert_eq!(used, Some((80 + 80 + 80 + 52, 4)));
-        assert!(told.iter().all(|event| !matches!(event, AgentEvent::PermissionRequest(_))));
+        assert!(
+            told.iter()
+                .all(|event| !matches!(event, AgentEvent::PermissionRequest(_)))
+        );
 
         // What the architect is told: the report, and the record beside it.
         let handed = done.told("tiny", "stand-in");
-        assert!(handed.starts_with("The local model `tiny` (stand-in) reports:\n\nMade made.txt and notes/a.txt.\n"));
+        assert!(handed.starts_with(
+            "The local model `tiny` (stand-in) reports:\n\nMade made.txt and notes/a.txt.\n"
+        ));
         assert!(handed.contains("- ran `echo hello > made.txt; cat made.txt`: exit 0\n- wrote notes/a.txt (2 lines)\n- edited notes/a.txt\n"));
         assert!(handed.contains("It took 4 of its 6 steps."));
         assert!(!handed.contains("failed"), "{handed}");
@@ -1861,7 +2152,12 @@ mod tests {
             while let Some(event) = events.recv().await {
                 if let AgentEvent::PermissionRequest(request) = event {
                     let allow = request.tool == "Write";
-                    asked.push((request.tool.clone(), request.summary.clone(), request.detail.clone(), request.tool_call_id.clone()));
+                    asked.push((
+                        request.tool.clone(),
+                        request.summary.clone(),
+                        request.detail.clone(),
+                        request.tool_call_id.clone(),
+                    ));
                     let answer = answers.lock().unwrap().remove(&request.id).unwrap();
                     answer.send(allow).unwrap();
                 }
@@ -1875,11 +2171,24 @@ mod tests {
 
         // Looking was not asked about; writing and running were.
         assert_eq!(asked.len(), 2, "{asked:?}");
-        assert_eq!((asked[0].0.as_str(), asked[0].1.as_str(), asked[0].2.as_str()), ("Write", "made.txt", "Write made.txt (1 lines)"));
-        assert_eq!((asked[1].0.as_str(), asked[1].2.as_str()), ("Bash", "touch ran.txt"));
+        assert_eq!(
+            (
+                asked[0].0.as_str(),
+                asked[0].1.as_str(),
+                asked[0].2.as_str()
+            ),
+            ("Write", "made.txt", "Write made.txt (1 lines)")
+        );
+        assert_eq!(
+            (asked[1].0.as_str(), asked[1].2.as_str()),
+            ("Bash", "touch ran.txt")
+        );
         assert!(asked[1].3.as_deref().unwrap().starts_with("local-1-t"));
         assert!(bench.dir.path().join("made.txt").exists());
-        assert!(!bench.dir.path().join("ran.txt").exists(), "it was not allowed");
+        assert!(
+            !bench.dir.path().join("ran.txt").exists(),
+            "it was not allowed"
+        );
         assert_eq!(done.outcome, SubagentOutcome::Completed);
         assert_eq!(done.did.len(), 2, "{:?}", done.did);
         assert!(done.did[0].starts_with("ran `git status`"));
@@ -1898,7 +2207,11 @@ mod tests {
             let worker = Worker {
                 http: &http,
                 job: bench.job(permission),
-                outside: Outside { events, answers: Answers::default(), stop: Arc::new(Notify::new()) },
+                outside: Outside {
+                    events,
+                    answers: Answers::default(),
+                    stop: Arc::new(Notify::new()),
+                },
                 messages: Vec::new(),
                 did: Vec::new(),
                 failed: 0,
@@ -1912,16 +2225,46 @@ mod tests {
             };
             worker.leave_for(action)
         };
-        let looks = Action::Run { command: "git log".into() };
-        let acts = Action::Run { command: "git commit -m x".into() };
-        let reads = Action::Read { path: "in.txt".into(), from_line: 1, lines: 1 };
-        let reads_out = Action::Read { path: "/etc/hostname".into(), from_line: 1, lines: 1 };
-        let writes = Action::Write { path: "in.txt".into(), content: String::new() };
-        let writes_out = Action::Write { path: "../out.txt".into(), content: String::new() };
-        let edits = Action::Edit { path: "in.txt".into(), old: "x".into(), new: "y".into() };
+        let looks = Action::Run {
+            command: "git log".into(),
+        };
+        let acts = Action::Run {
+            command: "git commit -m x".into(),
+        };
+        let reads = Action::Read {
+            path: "in.txt".into(),
+            from_line: 1,
+            lines: 1,
+        };
+        let reads_out = Action::Read {
+            path: "/etc/hostname".into(),
+            from_line: 1,
+            lines: 1,
+        };
+        let writes = Action::Write {
+            path: "in.txt".into(),
+            content: String::new(),
+        };
+        let writes_out = Action::Write {
+            path: "../out.txt".into(),
+            content: String::new(),
+        };
+        let edits = Action::Edit {
+            path: "in.txt".into(),
+            old: "x".into(),
+            new: "y".into(),
+        };
 
         use PermissionMode::{AcceptEdits, Bypass, Default, Plan};
-        for action in [&looks, &acts, &reads, &reads_out, &writes, &writes_out, &edits] {
+        for action in [
+            &looks,
+            &acts,
+            &reads,
+            &reads_out,
+            &writes,
+            &writes_out,
+            &edits,
+        ] {
             assert_eq!(leave(Bypass, action), Leave::Go);
         }
         for mode in [Default, AcceptEdits, Plan] {
@@ -1953,46 +2296,85 @@ mod tests {
         ]);
         let done = bench.run(bench.job(PermissionMode::Bypass)).await;
         assert_eq!(done.outcome, SubagentOutcome::Completed);
-        assert_eq!(done.report, "Needs more: there is no tool to delete a file with.");
+        assert_eq!(
+            done.report,
+            "Needs more: there is no tool to delete a file with."
+        );
         assert!(done.needs_more() && done.did.is_empty());
         assert!(bench.shown(0).contains("not a JSON object"));
         assert!(bench.shown(1).contains("no tool named `delete`"));
         let asked = bench.server.asked();
         // What went back to the server was sound, though what the model wrote was not.
-        assert_eq!(asked[1]["messages"][2]["tool_calls"][0]["function"]["arguments"], "{}");
-        let last_said = |nth: usize| asked[nth]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_owned();
-        assert_eq!(last_said(3), "You answered with nothing. Call a tool, or reply with your report.");
+        assert_eq!(
+            asked[1]["messages"][2]["tool_calls"][0]["function"]["arguments"],
+            "{}"
+        );
+        let last_said = |nth: usize| {
+            asked[nth]["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(
+            last_said(3),
+            "You answered with nothing. Call a tool, or reply with your report."
+        );
         assert!(last_said(4).starts_with("Your last tool call did not work"));
-        assert!(done.told("tiny", "stand-in").contains("- nothing: it ran no command and changed no file"));
+        assert!(
+            done.told("tiny", "stand-in")
+                .contains("- nothing: it ran no command and changed no file")
+        );
 
         // Sent back, it can put the thing right. It is sent back only the once.
         let mut bench = set_up(vec![
-            Turn::calls(&[("edit", json!({ "path": "notes.txt", "old": "a", "new": "b" }))]),
+            Turn::calls(&[(
+                "edit",
+                json!({ "path": "notes.txt", "old": "a", "new": "b" }),
+            )]),
             Turn::says("I will fix this next time."),
             Turn::calls(&[("read", json!({ "path": "still-missing.txt" }))]),
             Turn::says("It is still not there."),
         ]);
         let done = bench.run(bench.job(PermissionMode::Bypass)).await;
-        assert_eq!((done.outcome, done.report.as_str()), (SubagentOutcome::Completed, "It is still not there."));
+        assert_eq!(
+            (done.outcome, done.report.as_str()),
+            (SubagentOutcome::Completed, "It is still not there.")
+        );
         assert_eq!(bench.server.left(), 0);
 
         // A command that ends in failure is a finding, not a mistake: a check that found
         // something is reported as it stands. The architect is told of it outright.
         let mut bench = set_up(vec![
-            Turn::calls(&[("run", json!({ "command": "echo 'FAILED test_power'; exit 1" }))]),
+            Turn::calls(&[(
+                "run",
+                json!({ "command": "echo 'FAILED test_power'; exit 1" }),
+            )]),
             Turn::says("One test fails: test_power."),
             Turn::says("never asked"),
         ]);
         let done = bench.run(bench.job(PermissionMode::Bypass)).await;
         assert_eq!(done.report, "One test fails: test_power.");
         assert_eq!((done.failed, bench.server.left()), (1, 1));
-        assert!(done.told("tiny", "stand-in").contains("One of those commands failed."));
+        assert!(
+            done.told("tiny", "stand-in")
+                .contains("One of those commands failed.")
+        );
         let twice = Done { failed: 2, ..done };
-        assert!(twice.told("tiny", "stand-in").contains("2 of those commands failed."));
+        assert!(
+            twice
+                .told("tiny", "stand-in")
+                .contains("2 of those commands failed.")
+        );
 
         // The same call over and over.
         let again = || Turn::calls(&[("run", json!({ "command": "false" }))]);
-        let mut bench = set_up(vec![again(), again(), again(), again(), Turn::says("never asked")]);
+        let mut bench = set_up(vec![
+            again(),
+            again(),
+            again(),
+            again(),
+            Turn::says("never asked"),
+        ]);
         let mut job = bench.job(PermissionMode::Bypass);
         job.limits.steps = 20;
         let done = bench.run(job).await;
@@ -2001,7 +2383,10 @@ mod tests {
         assert_eq!(done.did.len(), 3, "the fourth was not run");
         assert!(bench.shown(2).contains("several times"));
         assert_eq!(bench.server.left(), 1);
-        assert!(done.told("tiny", "stand-in").contains("did not finish the task"));
+        assert!(
+            done.told("tiny", "stand-in")
+                .contains("did not finish the task")
+        );
     }
 
     #[tokio::test]
@@ -2013,11 +2398,23 @@ mod tests {
         job.limits.steps = 2;
         let done = bench.run(job).await;
         assert_eq!(done.outcome, SubagentOutcome::Stopped);
-        assert!(done.report.starts_with("It used all 2 of its steps without finishing."));
+        assert!(
+            done.report
+                .starts_with("It used all 2 of its steps without finishing.")
+        );
         assert!(done.report.ends_with("Got as far as two."));
         let asked = bench.server.asked();
-        assert!(asked[2].get("tools").is_none(), "the last word is asked for without tools");
-        assert_eq!(bench.told().last().unwrap(), &AgentEvent::SubagentFinished { id: "local-1".into(), outcome: SubagentOutcome::Stopped });
+        assert!(
+            asked[2].get("tools").is_none(),
+            "the last word is asked for without tools"
+        );
+        assert_eq!(
+            bench.told().last().unwrap(),
+            &AgentEvent::SubagentFinished {
+                id: "local-1".into(),
+                outcome: SubagentOutcome::Stopped
+            }
+        );
 
         // Stopped while its model is thinking.
         let mut bench = set_up(vec![Turn::Hangs]);
@@ -2031,7 +2428,10 @@ mod tests {
         assert_eq!(done.report, "It was stopped before it had finished.");
 
         // Stopped while it waits on the person: the question is withdrawn.
-        let mut bench = set_up(vec![Turn::calls(&[("run", json!({ "command": "touch x" }))])]);
+        let mut bench = set_up(vec![Turn::calls(&[(
+            "run",
+            json!({ "command": "touch x" }),
+        )])]);
         let stop = bench.outside.stop.clone();
         let answers = bench.outside.answers.clone();
         tokio::spawn(async move {
@@ -2048,7 +2448,9 @@ mod tests {
             AgentEvent::PermissionRequest(request) => Some(request.id.clone()),
             _ => None,
         });
-        assert!(told.contains(&AgentEvent::PermissionCancelled { id: request.unwrap() }));
+        assert!(told.contains(&AgentEvent::PermissionCancelled {
+            id: request.unwrap()
+        }));
 
         // Its model takes too long over one answer.
         let mut bench = set_up(vec![Turn::Hangs]);
@@ -2056,23 +2458,41 @@ mod tests {
         job.limits.answer_time = Duration::from_millis(300);
         let done = bench.run(job).await;
         assert_eq!(done.outcome, SubagentOutcome::Failed);
-        assert!(done.report.contains("over one answer and was stopped"), "{}", done.report);
+        assert!(
+            done.report.contains("over one answer and was stopped"),
+            "{}",
+            done.report
+        );
 
         // Out of time, in the middle of a command, which goes with it.
-        let mut bench = set_up(vec![Turn::calls(&[("run", json!({ "command": "sleep 30; touch late.txt" }))])]);
+        let mut bench = set_up(vec![Turn::calls(&[(
+            "run",
+            json!({ "command": "sleep 30; touch late.txt" }),
+        )])]);
         let mut job = bench.job(PermissionMode::Bypass);
         job.limits.time = Duration::from_millis(400);
         let done = bench.run(job).await;
         assert_eq!(done.outcome, SubagentOutcome::Stopped);
-        assert!(done.report.contains("longest a task may take"), "{}", done.report);
+        assert!(
+            done.report.contains("longest a task may take"),
+            "{}",
+            done.report
+        );
     }
 
     #[tokio::test]
     async fn a_model_that_cannot_be_reached_or_given_tools_says_so() {
-        let mut bench = set_up(vec![Turn::Fails(400, r#"{"error":{"message":"stand-in does not support tools"}}"#.into())]);
+        let mut bench = set_up(vec![Turn::Fails(
+            400,
+            r#"{"error":{"message":"stand-in does not support tools"}}"#.into(),
+        )]);
         let done = bench.run(bench.job(PermissionMode::Bypass)).await;
         assert_eq!(done.outcome, SubagentOutcome::Failed);
-        assert!(done.report.contains("cannot be given tools"), "{}", done.report);
+        assert!(
+            done.report.contains("cannot be given tools"),
+            "{}",
+            done.report
+        );
 
         // How hard to think is passed on when the person chose.
         let mut bench = set_up(vec![Turn::says("Done.")]);
@@ -2086,10 +2506,23 @@ mod tests {
         job.at.url = "http://127.0.0.1:1/v1".into();
         let done = bench.run(job).await;
         assert_eq!(done.outcome, SubagentOutcome::Failed);
-        assert!(done.report.contains("Nothing is answering"), "{}", done.report);
+        assert!(
+            done.report.contains("Nothing is answering"),
+            "{}",
+            done.report
+        );
         let told = bench.told();
-        assert!(matches!(told.first(), Some(AgentEvent::SubagentStarted { .. })));
-        assert_eq!(told.last().unwrap(), &AgentEvent::SubagentFinished { id: "local-1".into(), outcome: SubagentOutcome::Failed });
+        assert!(matches!(
+            told.first(),
+            Some(AgentEvent::SubagentStarted { .. })
+        ));
+        assert_eq!(
+            told.last().unwrap(),
+            &AgentEvent::SubagentFinished {
+                id: "local-1".into(),
+                outcome: SubagentOutcome::Failed
+            }
+        );
     }
 
     #[test]
@@ -2110,9 +2543,16 @@ mod tests {
         assert_eq!((tight.room, tight.reply_tokens), (7_188, 2_048));
         assert_eq!((tight.output_shown(), tight.file_shown()), (1_797, 2_396));
         assert_eq!((tight.steps, tight.time), (usual.steps, usual.time));
-        assert_eq!(usual.fitted(200_000), usual, "with room to spare, nothing changes");
+        assert_eq!(
+            usual.fitted(200_000),
+            usual,
+            "with room to spare, nothing changes"
+        );
         assert_eq!(usual.fitted(100).room, 4_000);
-        assert_eq!((usual.output_shown(), usual.file_shown()), (OUTPUT_SHOWN, FILE_SHOWN));
+        assert_eq!(
+            (usual.output_shown(), usual.file_shown()),
+            (OUTPUT_SHOWN, FILE_SHOWN)
+        );
         assert_eq!(Limits::longest(), Limits::of(Strength::Capable).time);
         assert!(Limits::of(Strength::Small).steps < Limits::of(Strength::Capable).steps);
     }

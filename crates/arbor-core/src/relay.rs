@@ -144,7 +144,10 @@ impl Relay {
     /// The sign-in calls for `server` are passed on with, as it now stands.
     pub fn grant(&self, server: u64) -> Option<Grant> {
         let entry = self.entry(server)?;
-        let grant = entry.grant.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let grant = entry
+            .grant
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         Some(grant.clone())
     }
 
@@ -278,7 +281,11 @@ async fn pass_on(
             &format!(
                 "\"{}\" could not be reached{}.",
                 entry.name,
-                if error.is_timeout() { ": it took too long to answer" } else { "" }
+                if error.is_timeout() {
+                    ": it took too long to answer"
+                } else {
+                    ""
+                }
             ),
         )
     };
@@ -393,7 +400,10 @@ mod tests {
     async fn calls_are_passed_on_with_the_token_and_the_headers_the_person_gave() {
         let (_service, relay, _hears, _) = signed_in().await;
         let (url, authorization) = relay.door(7);
-        assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("/7/mcp"), "{url}");
+        assert!(
+            url.starts_with("http://127.0.0.1:") && url.ends_with("/7/mcp"),
+            "{url}"
+        );
         assert_eq!(authorization, "Bearer relay-token");
 
         let (status, headers, body) = call(&relay, "relay-token", "tools/list").await;
@@ -483,8 +493,14 @@ mod tests {
         let (status, headers, body) = call(&relay, "relay-token", "tools/list").await;
         assert_eq!(status, 401);
         assert!(!headers.contains_key("www-authenticate"));
-        assert!(body.contains("sign in to it again under MCP servers"), "{body}");
-        assert!(matches!(hears.recv().await, Some(Told::Lapsed { server: 7, .. })));
+        assert!(
+            body.contains("sign in to it again under MCP servers"),
+            "{body}"
+        );
+        assert!(matches!(
+            hears.recv().await,
+            Some(Told::Lapsed { server: 7, .. })
+        ));
         // From then on nothing is passed on for it.
         let (status, _, body) = call(&relay, "relay-token", "tools/list").await;
         assert_eq!(status, 401);

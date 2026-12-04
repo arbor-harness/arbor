@@ -396,7 +396,13 @@ async fn holding(root: &Path, tree: &str) -> Option<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["commit-tree", "--no-gpg-sign", "-m", "Held by Arbor to compare with", tree])
+        .args([
+            "commit-tree",
+            "--no-gpg-sign",
+            "-m",
+            "Held by Arbor to compare with",
+            tree,
+        ])
         .envs([
             ("GIT_AUTHOR_NAME", "Arbor"),
             ("GIT_AUTHOR_EMAIL", "arbor@localhost"),
@@ -418,8 +424,8 @@ async fn holding(root: &Path, tree: &str) -> Option<String> {
 /// The full id of the commit `id` names, if it is one. Only an id or `HEAD` is taken, so that
 /// nothing handed in can be read by git as an option or a path.
 async fn commit(root: &Path, id: &str) -> Option<String> {
-    let named = id == "HEAD"
-        || ((4..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()));
+    let named =
+        id == "HEAD" || ((4..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()));
     if !named {
         return None;
     }
@@ -805,9 +811,12 @@ async fn git(cwd: &Path, args: &[&str]) -> Result<String, ()> {
 
 /// The commit a folder's repository is at, if it is in one that has a commit.
 pub async fn head(folder: &Path) -> Option<String> {
-    git(folder, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-        .await
-        .ok()
+    git(
+        folder,
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+    )
+    .await
+    .ok()
 }
 
 #[cfg(test)]
@@ -845,8 +854,19 @@ index 1111111..2222222 100644
         assert_eq!((file.hunks[0].old_start, file.hunks[0].new_start), (1, 1));
         assert_eq!(
             file.hunks[0].lines,
-            ["fn main() {", "-    old();", "+    new();", "+    more();", " }", ""]
-                .map(|line| if line == "fn main() {" { " fn main() {" } else { line })
+            [
+                "fn main() {",
+                "-    old();",
+                "+    new();",
+                "+    more();",
+                " }",
+                ""
+            ]
+            .map(|line| if line == "fn main() {" {
+                " fn main() {"
+            } else {
+                line
+            })
         );
         assert_eq!((file.hunks[1].old_start, file.hunks[1].new_start), (20, 21));
         assert_eq!(
@@ -892,7 +912,14 @@ new mode 100755
         let files = parse(patch);
         let seen: Vec<_> = files
             .iter()
-            .map(|file| (file.path.as_str(), file.old_path.as_deref(), file.status, file.binary))
+            .map(|file| {
+                (
+                    file.path.as_str(),
+                    file.old_path.as_deref(),
+                    file.status,
+                    file.binary,
+                )
+            })
             .collect();
         assert_eq!(
             seen,
@@ -1083,7 +1110,11 @@ index 1111111..2222222 100644
     }
 
     fn subjects(changes: &Changes) -> Vec<&str> {
-        changes.commits.iter().map(|made| made.subject.as_str()).collect()
+        changes
+            .commits
+            .iter()
+            .map(|made| made.subject.as_str())
+            .collect()
     }
 
     /// A project with a few lines in a shared file, and a copy of it for a session to work in.
@@ -1097,7 +1128,17 @@ index 1111111..2222222 100644
         std::fs::write(project.join("shared.txt"), shared).unwrap();
         run(&project, &["add", "."]);
         run(&project, &["commit", "--quiet", "-m", "first"]);
-        run(&project, &["worktree", "add", "--quiet", "-b", "work", copy.to_str().unwrap()]);
+        run(
+            &project,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "work",
+                copy.to_str().unwrap(),
+            ],
+        );
         (folder, project, copy)
     }
 
@@ -1132,7 +1173,10 @@ index 1111111..2222222 100644
         // The session takes that in under its own work, as it does before it ships.
         run(&copy, &["rebase", "--quiet", "main"]);
         let changes = read(&here, &since).await.unwrap();
-        assert_eq!(counted(&changes), [("mine.txt", 1, 0), ("shared.txt", 1, 1)]);
+        assert_eq!(
+            counted(&changes),
+            [("mine.txt", 1, 0), ("shared.txt", 1, 1)]
+        );
         assert_eq!(subjects(&changes), ["my first"]);
         assert!(!changes.truncated);
 
@@ -1150,7 +1194,11 @@ index 1111111..2222222 100644
         let changes = read(&here, &since).await.unwrap();
         assert_eq!(
             counted(&changes),
-            [("draft.txt", 1, 0), ("mine.txt", 1, 0), ("shared.txt", 2, 2)]
+            [
+                ("draft.txt", 1, 0),
+                ("mine.txt", 1, 0),
+                ("shared.txt", 2, 2)
+            ]
         );
         let shared = &changes.files[2];
         let put_in: Vec<_> = shared
@@ -1170,7 +1218,11 @@ index 1111111..2222222 100644
         let changes = read(&here, &since).await.unwrap();
         assert_eq!(
             counted(&changes),
-            [("draft.txt", 1, 0), ("mine.txt", 1, 0), ("shared.txt", 2, 2)]
+            [
+                ("draft.txt", 1, 0),
+                ("mine.txt", 1, 0),
+                ("shared.txt", 2, 2)
+            ]
         );
         assert_eq!(subjects(&changes), ["my second", "my first"]);
     }

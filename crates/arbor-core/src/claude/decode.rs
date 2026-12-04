@@ -788,7 +788,9 @@ impl Decoder {
                 None => {
                     // The CLI said nothing of that server, as an older one that does not know
                     // the question would not. Its tools are all asked about from here on.
-                    if let Some(server) = self.asked_about(tool).map(|(server, _)| server.to_owned()) {
+                    if let Some(server) =
+                        self.asked_about(tool).map(|(server, _)| server.to_owned())
+                    {
                         self.reading.insert(server, HashSet::new());
                     }
                     self.ask(request_id, request, out);
@@ -807,7 +809,9 @@ impl Decoder {
             }
             let why = match str_of(&server["status"]) {
                 "failed" => "could not be reached",
-                "needs-auth" => "need signing in to in a browser, which cannot be done from here yet",
+                "needs-auth" => {
+                    "need signing in to in a browser, which cannot be done from here yet"
+                }
                 _ => {
                     self.unreachable.remove(name);
                     continue;
@@ -928,7 +932,9 @@ pub(crate) fn limits_from(answer: &Value) -> Option<RateLimit> {
     let limits = &answer["rate_limits"];
     // Percentages here, where a turn reports fractions; and times as text.
     let window = |name: &str, label: Option<String>, w: &Value| {
-        let used = w["utilization_precise"].as_f64().or_else(|| w["utilization"].as_f64())?;
+        let used = w["utilization_precise"]
+            .as_f64()
+            .or_else(|| w["utilization"].as_f64())?;
         Some(RateWindow {
             name: name.to_owned(),
             utilization: Some(used / 100.0),
@@ -945,7 +951,10 @@ pub(crate) fn limits_from(answer: &Value) -> Option<RateLimit> {
         .filter_map(|name| window(name, None, &limits[*name]))
         .collect();
     for scoped in limits["model_scoped"].as_array().into_iter().flatten() {
-        let Some(model) = scoped["display_name"].as_str().filter(|model| !model.is_empty()) else {
+        let Some(model) = scoped["display_name"]
+            .as_str()
+            .filter(|model| !model.is_empty())
+        else {
             continue;
         };
         windows.extend(match model {
@@ -958,7 +967,10 @@ pub(crate) fn limits_from(answer: &Value) -> Option<RateLimit> {
             ),
         });
     }
-    (!windows.is_empty()).then_some(RateLimit { status: None, windows })
+    (!windows.is_empty()).then_some(RateLimit {
+        status: None,
+        windows,
+    })
 }
 
 fn failure_text(result: &Value) -> String {
@@ -1082,26 +1094,35 @@ mod tests {
                 ],
             },
         });
-        let window = |name: &str, used: f64, resets_at: Option<i64>, label: Option<&str>| RateWindow {
-            name: name.into(),
-            utilization: Some(used),
-            resets_at,
-            label: label.map(str::to_owned),
-            group: None,
-        };
+        let window =
+            |name: &str, used: f64, resets_at: Option<i64>, label: Option<&str>| RateWindow {
+                name: name.into(),
+                utilization: Some(used),
+                resets_at,
+                label: label.map(str::to_owned),
+                group: None,
+            };
         assert_eq!(
             limits_from(&answer),
             Some(RateLimit {
                 status: None,
                 windows: vec![
                     window("seven_day", 0.304, Some(1_796_500_800), None),
-                    window("seven_day_overage_included", 0.59, Some(1_796_500_800), None),
+                    window(
+                        "seven_day_overage_included",
+                        0.59,
+                        Some(1_796_500_800),
+                        None
+                    ),
                     window("model_opus", 0.12, None, Some("Opus limit")),
                 ],
             })
         );
         // Billed per token, there are no limits to show.
-        assert_eq!(limits_from(&json!({ "rate_limits_available": false })), None);
+        assert_eq!(
+            limits_from(&json!({ "rate_limits_available": false })),
+            None
+        );
     }
 
     fn permission_request(id: &str) -> Value {
@@ -1732,7 +1753,10 @@ mod tests {
         assert!(out.replies.is_empty());
         assert_eq!(asked(&out).len(), 1);
         // Ours are still told apart.
-        assert_eq!(allowed(&feed(&mut decoder, wants("r3", "mcp__linear__list_issues"))), ["r3"]);
+        assert_eq!(
+            allowed(&feed(&mut decoder, wants("r3", "mcp__linear__list_issues"))),
+            ["r3"]
+        );
     }
 
     #[test]
@@ -1764,7 +1788,10 @@ mod tests {
             out.events
                 .iter()
                 .filter_map(|event| match event {
-                    AgentEvent::Notice { level: NoticeLevel::Warn, text } => Some(text.clone()),
+                    AgentEvent::Notice {
+                        level: NoticeLevel::Warn,
+                        text,
+                    } => Some(text.clone()),
                     _ => None,
                 })
                 .collect()
@@ -1786,12 +1813,18 @@ mod tests {
     fn what_servers_are_sent_is_left_out_of_a_log_and_a_try_is_reported() {
         let line = listing("q").to_string();
         let kept = without_secrets(&line);
-        assert!(!kept.contains("k3y") && !kept.contains("\"config\""), "{kept}");
+        assert!(
+            !kept.contains("k3y") && !kept.contains("\"config\""),
+            "{kept}"
+        );
         assert!(kept.contains("list_issues"));
         // Anything else is kept as it came.
         let plain = r#"{"type":"assistant","message":{"content":[]}}"#;
         assert!(matches!(without_secrets(plain), Cow::Borrowed(same) if same == plain));
-        assert!(matches!(without_secrets("not json \"mcpServers\""), Cow::Borrowed(_)));
+        assert!(matches!(
+            without_secrets("not json \"mcpServers\""),
+            Cow::Borrowed(_)
+        ));
         // However a line that mentions them is shaped, it is never a reason to stop.
         for odd in [
             r#"{"type":"control_response","response":"mcpServers"}"#,
@@ -1818,7 +1851,12 @@ mod tests {
         assert!(failed(json!({ "status": "failed" })).contains("could not be reached"));
         assert!(failed(json!({ "status": "needs-auth" })).contains("signing in"));
         assert!(failed(json!({ "status": "pending" })).contains("had not answered"));
-        assert!(server_report("x".into(), None).problem.unwrap().contains("did not say"));
+        assert!(
+            server_report("x".into(), None)
+                .problem
+                .unwrap()
+                .contains("did not say")
+        );
     }
 
     #[test]
@@ -1897,7 +1935,10 @@ mod tests {
         );
         assert_eq!(
             out.events,
-            [notice(NoticeLevel::Error, "The model was not changed: Model 'x' not found.")]
+            [notice(
+                NoticeLevel::Error,
+                "The model was not changed: Model 'x' not found."
+            )]
         );
     }
 

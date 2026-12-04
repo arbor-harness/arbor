@@ -17,12 +17,12 @@ use serde_json::Value;
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use super::{Caller, Change, Message, State, now_ms};
+use crate::agent::{PermissionMode, Role};
 use crate::event::{NoticeLevel, SubagentOutcome};
+use crate::library::LibraryAgent;
 use crate::local::chat::{self, Endpoint};
 use crate::local::find::{self, Found, Tried};
 use crate::local::worker::{self, Answers, Job, Limits, Outside};
-use crate::agent::{PermissionMode, Role};
-use crate::library::LibraryAgent;
 use crate::local::{self, KEY, LocalDraft, LocalModel};
 use crate::servers::Values;
 use crate::tools::ToolReply;
@@ -170,7 +170,11 @@ impl State {
         Endpoint {
             url: model.url.clone(),
             model: model.model.clone(),
-            key: self.secrets.of(model.id).and_then(|kept| kept.get(KEY)).cloned(),
+            key: self
+                .secrets
+                .of(model.id)
+                .and_then(|kept| kept.get(KEY))
+                .cloned(),
         }
     }
 
@@ -210,7 +214,11 @@ impl State {
             Some(named) => models
                 .iter()
                 .find(|model| model.name.eq_ignore_ascii_case(named))
-                .or_else(|| models.iter().find(|model| model.model.eq_ignore_ascii_case(named))),
+                .or_else(|| {
+                    models
+                        .iter()
+                        .find(|model| model.model.eq_ignore_ascii_case(named))
+                }),
             None => match models.as_slice() {
                 [only] => Some(only),
                 _ => None,
@@ -256,7 +264,13 @@ impl State {
             id: format!("local-{}", now_ms()),
             at: self.local_endpoint(model),
             role: Some(agent.name.clone()),
-            title: task.lines().next().unwrap_or_default().chars().take(80).collect(),
+            title: task
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(80)
+                .collect(),
             task,
             cwd: cwd.into(),
             permission,
@@ -295,7 +309,10 @@ impl State {
                 let known = self.local.known.get(&model.id);
                 LocalModelView {
                     model: model.clone(),
-                    has_key: self.secrets.of(model.id).is_some_and(|kept| kept.contains_key(KEY)),
+                    has_key: self
+                        .secrets
+                        .of(model.id)
+                        .is_some_and(|kept| kept.contains_key(KEY)),
                     on_this_computer: local::on_this_computer(&model.url),
                     checking: known.is_some_and(|known| known.checking.is_some()),
                     problem: self.local_problem(model),
@@ -355,7 +372,8 @@ impl State {
         if let Some(was) = was.as_ref().filter(|was| was.name != model.name) {
             let (was, now) = (was.name.clone(), model.name.clone());
             let follow = |on: &Option<String>, named: &mut Option<String>| {
-                if on.as_deref() == Some(local::PROVIDER) && named.as_deref() == Some(was.as_str()) {
+                if on.as_deref() == Some(local::PROVIDER) && named.as_deref() == Some(was.as_str())
+                {
                     *named = Some(now.clone());
                 }
             };
@@ -363,7 +381,11 @@ impl State {
                 follow(&agent.provider, &mut agent.model);
             }
             let cards = self.board.cards.iter_mut().map(|card| &mut card.team);
-            let workflows = self.board.workflows.iter_mut().map(|workflow| &mut workflow.team);
+            let workflows = self
+                .board
+                .workflows
+                .iter_mut()
+                .map(|workflow| &mut workflow.team);
             for worker in cards.chain(workflows).flat_map(|team| &mut team.workers) {
                 follow(&worker.runs_on, &mut worker.model);
             }
@@ -429,7 +451,13 @@ impl State {
 
     /// List the models of the server at an address the person typed. With `id` and no `key`,
     /// the key kept for that local model is presented.
-    pub(super) fn list_local(&mut self, request: u64, url: &str, key: Option<String>, id: Option<u64>) {
+    pub(super) fn list_local(
+        &mut self,
+        request: u64,
+        url: &str,
+        key: Option<String>,
+        id: Option<u64>,
+    ) {
         let refuse = |state: &mut Self, why: String| {
             state.outbox.push(Change::LocalListed {
                 request,
@@ -442,7 +470,10 @@ impl State {
             Err(why) => return refuse(self, why),
         };
         let Some(http) = self.local.http.clone() else {
-            return refuse(self, "This copy of Arbor cannot reach model servers.".to_owned());
+            return refuse(
+                self,
+                "This copy of Arbor cannot reach model servers.".to_owned(),
+            );
         };
         let key = key.filter(|key| !key.trim().is_empty()).or_else(|| {
             let kept = self.secrets.of(id?)?;
@@ -459,7 +490,8 @@ impl State {
 
     /// Ask whether the local model `id` is there. Costs its server next to nothing.
     pub(super) fn check_local(&mut self, id: u64) {
-        let (Some(http), Some(model)) = (self.local.http.clone(), self.board.local_model(id)) else {
+        let (Some(http), Some(model)) = (self.local.http.clone(), self.board.local_model(id))
+        else {
             return;
         };
         let at = self.local_endpoint(model);
@@ -471,7 +503,11 @@ impl State {
         tokio::spawn(async move {
             let outcome = find::reach(&http, &at).await;
             if let Some(messages) = messages.upgrade() {
-                let _ = messages.send(Message::Local(News::Reached { id, attempt, outcome }));
+                let _ = messages.send(Message::Local(News::Reached {
+                    id,
+                    attempt,
+                    outcome,
+                }));
             }
         });
     }
@@ -487,7 +523,12 @@ impl State {
             .collect();
         for id in ids {
             // One look at a time is enough.
-            if self.local.known.get(&id).is_none_or(|known| known.checking.is_none()) {
+            if self
+                .local
+                .known
+                .get(&id)
+                .is_none_or(|known| known.checking.is_none())
+            {
                 self.check_local(id);
             }
         }
@@ -496,10 +537,16 @@ impl State {
     /// Have the local model `id` answer something, to find out whether it uses tools and how
     /// fast it is. Its server loads it for this, which can take a while.
     pub(super) fn try_local(&mut self, id: u64) {
-        let (Some(http), Some(model)) = (self.local.http.clone(), self.board.local_model(id)) else {
+        let (Some(http), Some(model)) = (self.local.http.clone(), self.board.local_model(id))
+        else {
             return;
         };
-        if self.local.known.get(&id).is_some_and(|known| known.trying.is_some()) {
+        if self
+            .local
+            .known
+            .get(&id)
+            .is_some_and(|known| known.trying.is_some())
+        {
             return;
         }
         let at = self.local_endpoint(model);
@@ -538,8 +585,16 @@ impl State {
                     problem,
                 });
             }
-            News::Reached { id, attempt, outcome } => {
-                let Some(known) = self.local.known.get_mut(&id).filter(|known| known.checking == Some(attempt))
+            News::Reached {
+                id,
+                attempt,
+                outcome,
+            } => {
+                let Some(known) = self
+                    .local
+                    .known
+                    .get_mut(&id)
+                    .filter(|known| known.checking == Some(attempt))
                 else {
                     return;
                 };
@@ -554,7 +609,11 @@ impl State {
                 self.local.dirty = true;
             }
             News::Tried { id, attempt, tried } => {
-                let Some(known) = self.local.known.get_mut(&id).filter(|known| known.trying == Some(attempt))
+                let Some(known) = self
+                    .local
+                    .known
+                    .get_mut(&id)
+                    .filter(|known| known.trying == Some(attempt))
                 else {
                     return;
                 };
@@ -593,7 +652,10 @@ impl State {
             let Some(task) = self.local.tasks.get(&number) else {
                 continue;
             };
-            let at_once = self.board.local_model(task.model).map_or(task.at_once, |model| model.at_once);
+            let at_once = self
+                .board
+                .local_model(task.model)
+                .map_or(task.at_once, |model| model.at_once);
             if self.local.at_work(&task.server) >= at_once.max(1) as usize {
                 continue;
             }
@@ -613,7 +675,9 @@ impl State {
     /// Stop the local tasks of `card`: those of its `generation`-th run, or with `None` all.
     pub(super) fn stop_local_tasks(&mut self, card: u64, generation: Option<u64>) {
         for task in self.local.tasks.values() {
-            if task.card == card && generation.is_none_or(|generation| task.generation == generation) {
+            if task.card == card
+                && generation.is_none_or(|generation| task.generation == generation)
+            {
                 task.stop.notify_one();
             }
         }
@@ -640,14 +704,31 @@ impl State {
 
     /// Hand a task to a local model on behalf of the architect that asked, and answer the
     /// architect with the model's report once it is done.
-    pub(super) fn local_task(&mut self, caller: Caller, arguments: &Value, reply: oneshot::Sender<ToolReply>) {
-        let text = |name: &str| arguments[name].as_str().map(str::trim).filter(|text| !text.is_empty());
+    pub(super) fn local_task(
+        &mut self,
+        caller: Caller,
+        arguments: &Value,
+        reply: oneshot::Sender<ToolReply>,
+    ) {
+        let text = |name: &str| {
+            arguments[name]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+        };
         let Some(task) = text("task") else {
             let why = "Give the task: what to do, in which files, and what to report back.";
             let _ = reply.send(ToolReply::error(why.to_owned()));
             return;
         };
-        self.hand_to_local(caller, text("model"), None, text("title"), task.to_owned(), reply);
+        self.hand_to_local(
+            caller,
+            text("model"),
+            None,
+            text("title"),
+            task.to_owned(),
+            reply,
+        );
     }
 
     /// Have a local model do `task` for the session of `caller`, and answer `reply` with its
@@ -677,9 +758,17 @@ impl State {
                     .to_owned(),
             );
         }
-        let usable: Vec<&LocalModel> = self.board.local.iter().filter(|model| model.usable()).collect();
+        let usable: Vec<&LocalModel> = self
+            .board
+            .local
+            .iter()
+            .filter(|model| model.usable())
+            .collect();
         let names = || {
-            let names: Vec<String> = usable.iter().map(|model| format!("`{}`", model.name)).collect();
+            let names: Vec<String> = usable
+                .iter()
+                .map(|model| format!("`{}`", model.name))
+                .collect();
             names.join(", ")
         };
         let wanted = wanted.map(str::trim).filter(|name| !name.is_empty());
@@ -704,17 +793,25 @@ impl State {
                     ),
                 );
             }
-            (None, _) => return refuse(reply, format!("Say which local model in `model`: {}.", names())),
+            (None, _) => {
+                return refuse(
+                    reply,
+                    format!("Say which local model in `model`: {}.", names()),
+                );
+            }
             (Some(name), _) => {
-                let found = usable
-                    .iter()
-                    .find(|model| model.name.eq_ignore_ascii_case(name) || model.model.eq_ignore_ascii_case(name));
+                let found = usable.iter().find(|model| {
+                    model.name.eq_ignore_ascii_case(name) || model.model.eq_ignore_ascii_case(name)
+                });
                 match found {
                     Some(model) => *model,
                     None => {
                         return refuse(
                             reply,
-                            format!("There is no local model called {name}. The ones there are: {}.", names()),
+                            format!(
+                                "There is no local model called {name}. The ones there are: {}.",
+                                names()
+                            ),
                         );
                     }
                 }
@@ -724,12 +821,14 @@ impl State {
             return refuse(reply, "That feature no longer exists.".to_owned());
         };
         // The session that asked has to be there still: its tree is where the worker shows.
-        let running = self
-            .runs
-            .get(&caller.card)
-            .is_some_and(|tracked| tracked.generation == caller.generation && tracked.run.is_live());
+        let running = self.runs.get(&caller.card).is_some_and(|tracked| {
+            tracked.generation == caller.generation && tracked.run.is_live()
+        });
         if !running {
-            return refuse(reply, "This session's agents are no longer running.".to_owned());
+            return refuse(
+                reply,
+                "This session's agents are no longer running.".to_owned(),
+            );
         }
         // Where its agents work, which is its own copy of the project if it has one.
         let place = card.place().to_owned();
@@ -737,14 +836,22 @@ impl State {
             return refuse(reply, format!("The feature's folder {place} is gone."));
         }
         let Some(http) = self.local.http.clone() else {
-            return refuse(reply, "This copy of Arbor cannot reach model servers. Do the task yourself.".to_owned());
+            return refuse(
+                reply,
+                "This copy of Arbor cannot reach model servers. Do the task yourself.".to_owned(),
+            );
         };
         // Its server does so many at once, and no more. One beyond that waits its turn.
         let server = local::server(&model.url);
         let free = self.local.at_work(&server) < model.at_once.max(1) as usize
             // Nor does it go ahead of one that is waiting for the same server.
             && !self.local.tasks.values().any(|task| task.turn.is_some() && task.server == server);
-        let waiting = self.local.tasks.values().filter(|task| task.turn.is_some()).count();
+        let waiting = self
+            .local
+            .tasks
+            .values()
+            .filter(|task| task.turn.is_some())
+            .count();
         if !free && waiting >= MOST_WAITING {
             return refuse(
                 reply,
@@ -772,7 +879,12 @@ impl State {
                 Some(worker) => worker.name.clone(),
                 // Never the name of one of the team's own workers: the tree tells workers
                 // apart by it, and a local model is not one of the CLI's.
-                None if card.team.workers.iter().any(|worker| worker.name == model.name) => {
+                None if card
+                    .team
+                    .workers
+                    .iter()
+                    .any(|worker| worker.name == model.name) =>
+                {
                     format!("local-{}", model.name)
                 }
                 None => model.name.clone(),
@@ -887,7 +999,11 @@ impl State {
                 NoticeLevel::Info,
                 format!(
                     "The architect can hand small tasks to {} on this computer: {}.",
-                    if names.len() == 1 { "the local model" } else { "the local models" },
+                    if names.len() == 1 {
+                        "the local model"
+                    } else {
+                        "the local models"
+                    },
                     names.join(", ")
                 ),
             )

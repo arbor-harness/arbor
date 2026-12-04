@@ -353,7 +353,10 @@ impl Provider for Gemini {
             .kill_on_drop(true);
         Some(Box::pin(async move {
             let child = usage.spawn().ok()?;
-            let output = timeout(DESCRIBE_DEADLINE, child.wait_with_output()).await.ok()?.ok()?;
+            let output = timeout(DESCRIBE_DEADLINE, child.wait_with_output())
+                .await
+                .ok()?
+                .ok()?;
             limits_from(&String::from_utf8_lossy(&output.stdout))
         }))
     }
@@ -393,7 +396,10 @@ fn limits_from(printed: &str) -> Option<RateLimit> {
             let Some(left) = bucket["remaining_fraction"].as_f64() else {
                 continue;
             };
-            let said = bucket["window"].as_str().or(bucket["id"].as_str()).unwrap_or("limit");
+            let said = bucket["window"]
+                .as_str()
+                .or(bucket["id"].as_str())
+                .unwrap_or("limit");
             // The interface has words of its own for a window whose length is known. One
             // that says nothing of its length is called what Antigravity calls it.
             let (window, label) = match minutes_in(said) {
@@ -409,7 +415,11 @@ fn limits_from(printed: &str) -> Option<RateLimit> {
                 ),
             };
             windows.push(RateWindow {
-                name: if apart { format!("{window}_{of_group}") } else { window },
+                name: if apart {
+                    format!("{window}_{of_group}")
+                } else {
+                    window
+                },
                 utilization: Some((1.0 - left).clamp(0.0, 1.0)),
                 resets_at: bucket["reset_time"]
                     .as_str()
@@ -420,7 +430,10 @@ fn limits_from(printed: &str) -> Option<RateLimit> {
             });
         }
     }
-    (!windows.is_empty()).then_some(RateLimit { status: None, windows })
+    (!windows.is_empty()).then_some(RateLimit {
+        status: None,
+        windows,
+    })
 }
 
 /// How long a window runs, from what Antigravity calls it: "weekly", "daily", "5h",
@@ -443,7 +456,10 @@ fn minutes_in(window: &str) -> Option<i64> {
         let count: i64 = window[..digits].parse().ok()?;
         return Some(count * unit(&window[digits..])?);
     }
-    COUNTS.iter().zip(1..).find_map(|(word, count)| Some(count * unit(window.strip_prefix(word)?)?))
+    COUNTS
+        .iter()
+        .zip(1..)
+        .find_map(|(word, count)| Some(count * unit(window.strip_prefix(word)?)?))
 }
 
 /// The models in what `agy models` prints: on each line the name to ask for a model by, and
@@ -747,7 +763,12 @@ mod tests {
             [
                 ("five_hour".to_owned(), Some(0.125), None, None),
                 ("seven_day".to_owned(), Some(0.5), None, None),
-                ("seven_day_Claude and GPT Models".to_owned(), Some(0.0), None, others.clone()),
+                (
+                    "seven_day_Claude and GPT Models".to_owned(),
+                    Some(0.0),
+                    None,
+                    others.clone()
+                ),
                 (
                     "other-burst_Claude and GPT Models".to_owned(),
                     Some(0.75),
@@ -850,8 +871,14 @@ mod tests {
         assert!(!brief.contains("hydrogen"));
         // A worker is still told to say when a task is beyond it, and the architect that it
         // has nothing stronger to hand the task to.
-        assert!(brief.contains("word for word: \"If a task turns out to be more"), "{brief}");
-        assert!(brief.contains("no more to give one of them here"), "{brief}");
+        assert!(
+            brief.contains("word for word: \"If a task turns out to be more"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("no more to give one of them here"),
+            "{brief}"
+        );
         assert!(!brief.contains("Go up a step at a time"), "{brief}");
         assert!(brief.ends_with("\nPrefer small changes."));
         assert_eq!(architect_brief(&[], &[], Some("  ")), None);

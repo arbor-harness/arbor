@@ -84,7 +84,10 @@ pub fn offered(models: &[ModelChoice]) -> String {
     let mut list = String::new();
     for model in models {
         list.push_str(&format!("- `{}`: {}.", model.id, model.label));
-        if let Some(note) = model.note.as_deref().map(|note| note.trim().trim_end_matches('.'))
+        if let Some(note) = model
+            .note
+            .as_deref()
+            .map(|note| note.trim().trim_end_matches('.'))
             && !note.is_empty()
         {
             list.push_str(&format!(" {note}."));
@@ -118,7 +121,10 @@ mod tests {
     #[test]
     fn a_worker_is_told_to_ask_after_its_own_instructions() {
         let told = standing("  You only read.  ");
-        assert!(told.starts_with("You only read.\n\nIf a task turns out to be more"), "{told}");
+        assert!(
+            told.starts_with("You only read.\n\nIf a task turns out to be more"),
+            "{told}"
+        );
         assert!(told.contains("\"Needs more:\""));
         // One with no instructions of its own is told just this.
         assert_eq!(standing(" "), WORKER);

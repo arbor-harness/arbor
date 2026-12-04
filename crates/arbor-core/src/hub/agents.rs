@@ -35,10 +35,13 @@ impl State {
         let wanted = draft.provider.as_deref().map(str::trim).unwrap_or_default();
         if wanted == crate::local::PROVIDER {
             // On a model of the person's own computer, which has to be one that is set up.
-            let model = draft.model.as_deref().map(str::trim).filter(|model| !model.is_empty());
-            let known = model.is_some_and(|model| {
-                self.board.local.iter().any(|local| local.name == model)
-            });
+            let model = draft
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|model| !model.is_empty());
+            let known =
+                model.is_some_and(|model| self.board.local.iter().any(|local| local.name == model));
             if !known {
                 return Err(match model {
                     Some(model) => format!(

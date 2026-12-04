@@ -116,7 +116,9 @@ impl AgentDraft {
             return Some("The name is too long: 40 characters at most.".to_owned());
         }
         if taken.contains(&name.to_lowercase()) {
-            return Some(format!("There is already an agent named {name} in the library."));
+            return Some(format!(
+                "There is already an agent named {name} in the library."
+            ));
         }
         if self.description.trim().is_empty() {
             return Some(
@@ -199,7 +201,11 @@ pub fn staffed(team: &TeamDesign, library: &[LibraryAgent]) -> TeamDesign {
     // The ones that wrap the work up, unless the person gave them a stage of their own.
     let mut closers = Vec::new();
     for agent in used(team, library) {
-        if staffed.workers.iter().any(|worker| worker.name == agent.name) {
+        if staffed
+            .workers
+            .iter()
+            .any(|worker| worker.name == agent.name)
+        {
             // `problem` refuses a team like this before it is started.
             continue;
         }
@@ -239,7 +245,11 @@ pub fn for_a_team(library: &[LibraryAgent]) -> Option<String> {
          you would a worker.\n",
     );
     for agent in library {
-        told.push_str(&format!("- \"{}\": {}", agent.name, agent.description.trim()));
+        told.push_str(&format!(
+            "- \"{}\": {}",
+            agent.name,
+            agent.description.trim()
+        ));
         if agent.place == Place::AtEnd {
             told.push_str(
                 " It wraps the work up: it runs by itself after your last stage, so give it no \
@@ -313,7 +323,12 @@ mod tests {
         assert!(draft(" ").problem(&[]).unwrap().contains("name"));
         assert!(draft("pr merger").problem(&[]).unwrap().contains("letters"));
         let taken = ["pr-merger".to_owned()];
-        assert!(draft("PR-Merger").problem(&taken).unwrap().contains("already"));
+        assert!(
+            draft("PR-Merger")
+                .problem(&taken)
+                .unwrap()
+                .contains("already")
+        );
         let blank = AgentDraft {
             description: "  ".into(),
             ..draft("pr-merger")
@@ -340,7 +355,10 @@ mod tests {
             ..on_codex
         };
         let saved = anywhere.settle(3);
-        assert_eq!((saved.provider, saved.model, saved.effort), (None, None, None));
+        assert_eq!(
+            (saved.provider, saved.model, saved.effort),
+            (None, None, None)
+        );
     }
 
     #[test]
@@ -408,7 +426,10 @@ mod tests {
         };
         assert_eq!(
             staffed(&team, &library).stages,
-            [stage("Build", &["builder", "changelog"]), wrap_up(&["pr-merger"])]
+            [
+                stage("Build", &["builder", "changelog"]),
+                wrap_up(&["pr-merger"])
+            ]
         );
     }
 

@@ -320,18 +320,27 @@ async fn what_a_sub_agent_did_is_read_from_the_notes_the_cli_keeps() {
     let worker: Vec<String> = events
         .iter()
         .filter_map(|event| match event {
-            AgentEvent::SubagentStarted { id, role, model, .. } => Some(format!(
+            AgentEvent::SubagentStarted {
+                id, role, model, ..
+            } => Some(format!(
                 "{id} started as {} on {}",
                 role.as_deref().unwrap_or("nobody"),
                 model.as_deref().unwrap_or("no model")
             )),
-            AgentEvent::ToolCall { name, summary, parent: Some(parent), .. } => {
-                Some(format!("{parent} calls {name}: {summary}"))
-            }
+            AgentEvent::ToolCall {
+                name,
+                summary,
+                parent: Some(parent),
+                ..
+            } => Some(format!("{parent} calls {name}: {summary}")),
             AgentEvent::ToolResult { id, output, .. } if id.starts_with("c1:") => {
                 Some(format!("which came to {output:?}"))
             }
-            AgentEvent::Text { text, parent: Some(parent), .. } => Some(format!("{parent} says {text}")),
+            AgentEvent::Text {
+                text,
+                parent: Some(parent),
+                ..
+            } => Some(format!("{parent} says {text}")),
             AgentEvent::SubagentFinished { id, outcome } => Some(format!("{id} {outcome:?}")),
             AgentEvent::TurnFinished(summary) => Some(format!("turn {:?}", summary.outcome)),
             _ => None,

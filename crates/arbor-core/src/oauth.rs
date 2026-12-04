@@ -433,8 +433,14 @@ async fn discover(http: &Client, url: &str) -> Result<Found, String> {
         resource,
         scope,
         secret_in_body: signing_in["token_endpoint_auth_methods_supported"].is_array()
-            && listed("token_endpoint_auth_methods_supported", "client_secret_post")
-            && !listed("token_endpoint_auth_methods_supported", "client_secret_basic"),
+            && listed(
+                "token_endpoint_auth_methods_supported",
+                "client_secret_post",
+            )
+            && !listed(
+                "token_endpoint_auth_methods_supported",
+                "client_secret_basic",
+            ),
     })
 }
 
@@ -510,7 +516,10 @@ fn parameters(header: &str) -> HashMap<String, String> {
     };
     let mut letters = rest.chars().peekable();
     loop {
-        while letters.peek().is_some_and(|c| c.is_whitespace() || *c == ',') {
+        while letters
+            .peek()
+            .is_some_and(|c| c.is_whitespace() || *c == ',')
+        {
             letters.next();
         }
         let mut name = String::new();
@@ -576,8 +585,8 @@ async fn register(
         .await
         .map_err(|error| format!("{site} could not be reached: {}.", plainly(&error)))?;
     let status = answer.status();
-    let said: Value = serde_json::from_slice(&answer.bytes().await.unwrap_or_default())
-        .unwrap_or(Value::Null);
+    let said: Value =
+        serde_json::from_slice(&answer.bytes().await.unwrap_or_default()).unwrap_or(Value::Null);
     let Some(client_id) = said["client_id"].as_str().filter(|_| status.is_success()) else {
         return Err(format!(
             "{site} would not let Arbor introduce itself{}",
@@ -640,10 +649,15 @@ async fn token_request(
     })?;
     let status = answer.status();
     let bytes = answer.bytes().await.map_err(|error| {
-        Refused::Unreachable(format!("{site} did not finish answering: {}.", plainly(&error)))
+        Refused::Unreachable(format!(
+            "{site} did not finish answering: {}.",
+            plainly(&error)
+        ))
     })?;
     let said: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    let Some(access_token) = said["access_token"].as_str().filter(|token| !token.is_empty())
+    let Some(access_token) = said["access_token"]
+        .as_str()
+        .filter(|token| !token.is_empty())
     else {
         let why = why(&said).unwrap_or_else(|| format!("it answered {}.", status.as_u16()));
         // A service in trouble is not a service saying no.
@@ -757,10 +771,7 @@ async fn came_back(
     }
     if let Some(code) = brought.get("code").filter(|code| !code.is_empty()) {
         let _ = waiting.returned.send(Ok(code.clone()));
-        return closing(
-            "Signed in",
-            "You can close this tab and go back to Arbor.",
-        );
+        return closing("Signed in", "You can close this tab and go back to Arbor.");
     }
     let refused = brought
         .get("error_description")
@@ -916,7 +927,9 @@ pub(crate) mod tests {
     /// Start a pretend service. With `open`, an application may introduce itself; without,
     /// only the client `known` with the secret `s3cret` is let in.
     pub(crate) async fn service(open: bool) -> Service {
-        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let service = Service {
             base: base.clone(),
@@ -928,8 +941,14 @@ pub(crate) mod tests {
         };
         let router = Router::new()
             .route("/mcp", post(call).get(call))
-            .route("/.well-known/oauth-protected-resource/mcp", get(about_itself))
-            .route("/.well-known/oauth-authorization-server", get(about_signing_in))
+            .route(
+                "/.well-known/oauth-protected-resource/mcp",
+                get(about_itself),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(about_signing_in),
+            )
             .route("/register", post(introduce))
             .route("/authorize", get(authorize))
             .route("/token", post(token))
@@ -951,7 +970,11 @@ pub(crate) mod tests {
                 "Bearer realm=\"pretend\", resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"read write\"",
                 service.base
             );
-            return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, challenge)]).into_response();
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, challenge)],
+            )
+                .into_response();
         }
         let request: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
         let result = match request["method"].as_str().unwrap_or_default() {
@@ -960,7 +983,9 @@ pub(crate) mod tests {
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "pretend", "version": "1" },
             }),
-            "tools/list" => json!({ "tools": [{ "name": "look", "inputSchema": { "type": "object" } }] }),
+            "tools/list" => {
+                json!({ "tools": [{ "name": "look", "inputSchema": { "type": "object" } }] })
+            }
             _ => json!({ "said": headers.get("x-extra").and_then(|v| v.to_str().ok()) }),
         };
         (
@@ -992,13 +1017,23 @@ pub(crate) mod tests {
         axum::Json(said)
     }
 
-    async fn introduce(State(service): State<Service>, axum::Json(asked): axum::Json<Value>) -> Response {
+    async fn introduce(
+        State(service): State<Service>,
+        axum::Json(asked): axum::Json<Value>,
+    ) -> Response {
         service.said.lock().unwrap().registrations.push(asked);
-        (StatusCode::CREATED, axum::Json(json!({ "client_id": "introduced" }))).into_response()
+        (
+            StatusCode::CREATED,
+            axum::Json(json!({ "client_id": "introduced" })),
+        )
+            .into_response()
     }
 
     /// The sign-in page: it signs the person in at once and sends the browser back.
-    async fn authorize(State(service): State<Service>, Query(asked): Query<HashMap<String, String>>) -> Response {
+    async fn authorize(
+        State(service): State<Service>,
+        Query(asked): Query<HashMap<String, String>>,
+    ) -> Response {
         let back = &asked["redirect_uri"];
         if asked.get("scope").is_some_and(|scope| scope == "nothing") {
             let to = format!("{back}?error=access_denied&state={}", asked["state"]);
@@ -1018,7 +1053,11 @@ pub(crate) mod tests {
         (StatusCode::FOUND, [(header::LOCATION, to)]).into_response()
     }
 
-    async fn token(State(service): State<Service>, headers: HeaderMap, Form(asked): Form<HashMap<String, String>>) -> Response {
+    async fn token(
+        State(service): State<Service>,
+        headers: HeaderMap,
+        Form(asked): Form<HashMap<String, String>>,
+    ) -> Response {
         let authorization = headers
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
@@ -1026,10 +1065,23 @@ pub(crate) mod tests {
         let mut said = service.said.lock().unwrap();
         said.token_requests.push((asked.clone(), authorization));
         if let Some((status, error)) = said.refuse.take() {
-            return (StatusCode::from_u16(status).unwrap(), axum::Json(json!({ "error": error }))).into_response();
+            return (
+                StatusCode::from_u16(status).unwrap(),
+                axum::Json(json!({ "error": error })),
+            )
+                .into_response();
         }
-        let no = |error: &str| (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": error }))).into_response();
-        if !service.open && (asked.get("client_id").map(String::as_str) != Some("known") || asked.get("client_secret").map(String::as_str) != Some("s3cret")) {
+        let no = |error: &str| {
+            (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({ "error": error })),
+            )
+                .into_response()
+        };
+        if !service.open
+            && (asked.get("client_id").map(String::as_str) != Some("known")
+                || asked.get("client_secret").map(String::as_str) != Some("s3cret"))
+        {
             return no("invalid_client");
         }
         match asked["grant_type"].as_str() {
@@ -1037,7 +1089,8 @@ pub(crate) mod tests {
                 let Some(challenge) = said.codes.remove(&asked["code"]) else {
                     return no("invalid_grant");
                 };
-                if base64(&Sha256::digest(asked["code_verifier"].as_bytes()), URL_SAFE) != challenge {
+                if base64(&Sha256::digest(asked["code_verifier"].as_bytes()), URL_SAFE) != challenge
+                {
                     return no("invalid_grant");
                 }
             }
@@ -1064,7 +1117,14 @@ pub(crate) mod tests {
     /// the page sends it. Returns what the application showed it on its return.
     pub(crate) async fn browse(page: &str) -> String {
         let browser = Client::builder().build().unwrap();
-        browser.get(page).send().await.unwrap().text().await.unwrap()
+        browser
+            .get(page)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
     }
 
     pub(crate) fn ask(service: &Service) -> Ask {
@@ -1112,7 +1172,10 @@ pub(crate) mod tests {
         assert_eq!(introduced["client_name"], "Arbor");
         assert_eq!(introduced["token_endpoint_auth_method"], "none");
         let back = introduced["redirect_uris"][0].as_str().unwrap();
-        assert!(back.starts_with("http://localhost:") && back.ends_with("/callback"), "{back}");
+        assert!(
+            back.starts_with("http://localhost:") && back.ends_with("/callback"),
+            "{back}"
+        );
         let (asked, authorization) = &said.token_requests[0];
         assert_eq!(asked["redirect_uri"], back);
         assert_eq!(asked["resource"], service.url());
@@ -1125,7 +1188,10 @@ pub(crate) mod tests {
         let service = service(false).await;
         let (grant, _) = signed_in(ask(&service)).await;
         let why = grant.unwrap_err();
-        assert!(why.contains("does not let an app introduce itself"), "{why}");
+        assert!(
+            why.contains("does not let an app introduce itself"),
+            "{why}"
+        );
         assert!(why.contains("client ID"), "{why}");
     }
 
@@ -1152,7 +1218,10 @@ pub(crate) mod tests {
         let said = service.said.lock().unwrap();
         assert!(said.registrations.is_empty());
         let (asked, _) = &said.token_requests[0];
-        assert_eq!(asked["redirect_uri"], format!("http://localhost:{port}/callback"));
+        assert_eq!(
+            asked["redirect_uri"],
+            format!("http://localhost:{port}/callback")
+        );
         assert_eq!(asked["client_secret"], "s3cret");
     }
 
@@ -1164,7 +1233,10 @@ pub(crate) mod tests {
             ..ask(&service)
         })
         .await;
-        assert_eq!(grant.unwrap_err(), "The sign-in was turned down on the service's page.");
+        assert_eq!(
+            grant.unwrap_err(),
+            "The sign-in was turned down on the service's page."
+        );
         assert!(shown.unwrap().contains("Not signed in"));
     }
 
@@ -1186,7 +1258,10 @@ pub(crate) mod tests {
                 .into_owned();
             // Somebody else's page sends a browser here with a code of its own.
             let shown = browse(&format!("{back}?code=theirs&state=guessed")).await;
-            assert!(shown.contains("not the sign-in Arbor is waiting for"), "{shown}");
+            assert!(
+                shown.contains("not the sign-in Arbor is waiting for"),
+                "{shown}"
+            );
             // The real one still gets through afterwards.
             browse(url.as_str()).await
         };
@@ -1209,14 +1284,22 @@ pub(crate) mod tests {
         assert!(matches!(renew(&http, &grant).await, Err(Refused::Gone(_))));
         // A service in trouble has not said no.
         service.said.lock().unwrap().refuse = Some((503, "temporarily_unavailable"));
-        assert!(matches!(renew(&http, &renewed).await, Err(Refused::Unreachable(_))));
-        assert_eq!(renew(&http, &renewed).await.unwrap().access_token, "access-3");
+        assert!(matches!(
+            renew(&http, &renewed).await,
+            Err(Refused::Unreachable(_))
+        ));
+        assert_eq!(
+            renew(&http, &renewed).await.unwrap().access_token,
+            "access-3"
+        );
     }
 
     #[tokio::test]
     async fn a_server_that_needs_no_sign_in_is_said_to() {
         // Nothing here but a page that answers anything.
-        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         let router = Router::new().route("/mcp", post(|| async { "{}" }));
         tokio::spawn(async move {
@@ -1231,7 +1314,10 @@ pub(crate) mod tests {
         let said = parameters(
             r#"Bearer realm="OAuth", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp", scope="read write", error=invalid_token"#,
         );
-        assert_eq!(said["resource_metadata"], "https://mcp.example.com/.well-known/oauth-protected-resource/mcp");
+        assert_eq!(
+            said["resource_metadata"],
+            "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
+        );
         assert_eq!(said["scope"], "read write");
         assert_eq!(said["error"], "invalid_token");
         assert!(parameters("Basic realm=\"x\"").is_empty());
@@ -1247,14 +1333,22 @@ pub(crate) mod tests {
                 .collect()
         };
         assert_eq!(
-            places("https://example.com/public/mcp?key=1", "oauth-protected-resource", false),
+            places(
+                "https://example.com/public/mcp?key=1",
+                "oauth-protected-resource",
+                false
+            ),
             [
                 "https://example.com/.well-known/oauth-protected-resource/public/mcp",
                 "https://example.com/.well-known/oauth-protected-resource",
             ]
         );
         assert_eq!(
-            places("https://auth.example.com/tenant1", "oauth-authorization-server", true),
+            places(
+                "https://auth.example.com/tenant1",
+                "oauth-authorization-server",
+                true
+            ),
             [
                 "https://auth.example.com/.well-known/oauth-authorization-server/tenant1",
                 "https://auth.example.com/.well-known/openid-configuration/tenant1",
@@ -1263,7 +1357,11 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(
-            places("https://auth.example.com", "oauth-authorization-server", true),
+            places(
+                "https://auth.example.com",
+                "oauth-authorization-server",
+                true
+            ),
             [
                 "https://auth.example.com/.well-known/oauth-authorization-server",
                 "https://auth.example.com/.well-known/openid-configuration",
@@ -1281,9 +1379,18 @@ pub(crate) mod tests {
         assert!(!safe("file:///etc/passwd"));
         assert!(!safe("javascript:alert(1)"));
         assert!(covers("https://mcp.slack.com", "https://mcp.slack.com/mcp"));
-        assert!(covers("https://mcp.linear.app/mcp", "https://mcp.linear.app/mcp"));
-        assert!(!covers("https://mcp.slack.com.evil.test", "https://mcp.slack.com/mcp"));
-        assert!(!covers("https://mcp.slack.com/m", "https://mcp.slack.com/mcp"));
+        assert!(covers(
+            "https://mcp.linear.app/mcp",
+            "https://mcp.linear.app/mcp"
+        ));
+        assert!(!covers(
+            "https://mcp.slack.com.evil.test",
+            "https://mcp.slack.com/mcp"
+        ));
+        assert!(!covers(
+            "https://mcp.slack.com/m",
+            "https://mcp.slack.com/mcp"
+        ));
     }
 
     #[test]
@@ -1295,9 +1402,15 @@ pub(crate) mod tests {
         assert_eq!(base64(&[0xfb, 0xff], URL_SAFE), "-_8");
         // The example in the PKCE specification.
         assert_eq!(
-            base64(&Sha256::digest(b"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), URL_SAFE),
+            base64(
+                &Sha256::digest(b"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+                URL_SAFE
+            ),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
-        assert_eq!(form_encoded(&[("a b", "c&d=é"), ("x", "")]), "a+b=c%26d%3D%C3%A9&x=");
+        assert_eq!(
+            form_encoded(&[("a b", "c&d=é"), ("x", "")]),
+            "a+b=c%26d%3D%C3%A9&x="
+        );
     }
 }

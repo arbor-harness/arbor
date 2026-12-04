@@ -11,7 +11,9 @@ use tokio::time::timeout;
 
 use arbor_core::claude::ClaudeCode;
 use arbor_core::event::{AgentEvent, TurnOutcome};
-use arbor_core::{AgentHandle, AgentSpec, Provider, ProviderStatus, SpawnError, ToolServer, Transport};
+use arbor_core::{
+    AgentHandle, AgentSpec, Provider, ProviderStatus, SpawnError, ToolServer, Transport,
+};
 use tempfile::TempDir;
 
 /// Speaks just enough of the headless protocol for one turn that needs an approval.
@@ -312,18 +314,26 @@ async fn describing_reports_who_is_signed_in_and_the_models_on_offer() {
 async fn the_effort_each_model_runs_at_by_default_is_asked_of_the_cli() {
     let dir = tempfile::tempdir().unwrap();
     let claude = {
-        let _guard = SPAWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = SPAWN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let binary = dir.path().join("claude");
         std::fs::write(&binary, EFFORTS).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-        ClaudeCode { binary, ..ClaudeCode::default() }
+        ClaudeCode {
+            binary,
+            ..ClaudeCode::default()
+        }
     };
     let models = ["big", "gone", "small"].map(str::to_owned).to_vec();
     let asking = claude.usual_efforts(models).expect("Claude Code can say");
     let efforts = timeout(Duration::from_secs(10), asking).await.unwrap();
     assert_eq!(
         efforts,
-        [("big".to_owned(), Some("medium".to_owned())), ("small".to_owned(), None)],
+        [
+            ("big".to_owned(), Some("medium".to_owned())),
+            ("small".to_owned(), None)
+        ],
         "a model it does not have is left out"
     );
 }
@@ -442,7 +452,10 @@ async fn trying_servers_says_what_the_cli_made_of_each_and_keeps_their_keys_out_
     let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
     let (args, env) = (read("claude.args"), read("claude.env"));
     for hidden in ["k3y-in-the-address", "h3ader-key", "env-k3y"] {
-        assert!(!args.contains(hidden), "{hidden} on the command line: {args}");
+        assert!(
+            !args.contains(hidden),
+            "{hidden} on the command line: {args}"
+        );
         assert!(!env.contains(hidden), "{hidden} in the environment");
     }
     assert!(args.contains("--strict-mcp-config"), "{args}");

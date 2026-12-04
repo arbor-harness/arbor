@@ -26,30 +26,30 @@ use crate::board::{
     Account, Board, Card, CardDraft, Column, Moved, OwnServer, ProgressNote, TeamDesign,
 };
 use crate::changes;
-use crate::shipped::{self, Shipped};
-use crate::history::{History, Record};
-use crate::images::{self, Image};
-use crate::library::{AgentDraft, LibraryAgent};
-use crate::outside;
-use crate::local::LocalDraft;
-use crate::local::find::Found;
-use crate::own_copy;
-use crate::plan::{Gate, PlanView};
 use crate::event::{
     AgentEvent, NoticeLevel, RateLimit, SessionInfo, SubagentOutcome, TextKind, TurnOutcome,
     TurnSummary,
 };
+use crate::history::{History, Record};
+use crate::images::{self, Image};
+use crate::library::{AgentDraft, LibraryAgent};
+use crate::local::LocalDraft;
+use crate::local::find::Found;
+use crate::oauth::{self, Grant};
+use crate::outside;
+use crate::own_copy;
+use crate::plan::{Gate, PlanView};
+use crate::relay::{Relay, Told, Upstream};
 use crate::run::{Run, RunStatus};
 use crate::schedule::{self, Schedule, ScheduleDraft, ScheduleRun};
 use crate::servers::{self, Kept, Reach, Secrets, Server, ServerDraft};
-use crate::oauth::{self, Grant};
-use crate::relay::{Relay, Told, Upstream};
+use crate::shipped::{self, Shipped};
 use crate::signin;
 use crate::suggest::{self, Suggestion};
-use crate::workflow::{self, Workflow, WorkflowDraft};
 use crate::tools::{self, Callers, ToolCall, ToolReply, ToolSpec};
 use crate::transcript::{Answer, Entry};
 use crate::tree::{NodeId, NodeState, ROOT};
+use crate::workflow::{self, Workflow, WorkflowDraft};
 
 mod agents;
 mod jobs;
@@ -692,9 +692,9 @@ const DISK_CHECK: Duration = Duration::from_secs(30);
 fn disk_at(path: &Path) -> DiskView {
     // The counts are narrower than this on some systems, though not on all.
     #[allow(clippy::unnecessary_cast)]
-    let free_bytes = nix::sys::statvfs::statvfs(path).ok().map(|disk| {
-        (disk.blocks_available() as u64).saturating_mul(disk.fragment_size() as u64)
-    });
+    let free_bytes = nix::sys::statvfs::statvfs(path)
+        .ok()
+        .map(|disk| (disk.blocks_available() as u64).saturating_mul(disk.fragment_size() as u64));
     DiskView {
         free_bytes,
         low: free_bytes.is_some_and(|free| free < DISK_LOW),
@@ -1625,7 +1625,8 @@ impl State {
         let mut disk_checks = tokio::time::interval(DISK_CHECK);
         disk_checks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         // The first is asked when each provider has been described, not here.
-        let mut limit_checks = tokio::time::interval_at(tokio::time::Instant::now() + LIMITS_CHECK, LIMITS_CHECK);
+        let mut limit_checks =
+            tokio::time::interval_at(tokio::time::Instant::now() + LIMITS_CHECK, LIMITS_CHECK);
         limit_checks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tokio::select! {
@@ -2122,7 +2123,10 @@ impl State {
     /// Set up another account of the CLI whose usual provider is called `kind`, and begin
     /// signing in to it.
     fn add_account(&mut self, kind: &str) {
-        let Some(usual) = self.provider(kind).filter(|usual| usual.name() == usual.kind()) else {
+        let Some(usual) = self
+            .provider(kind)
+            .filter(|usual| usual.name() == usual.kind())
+        else {
             return;
         };
         let taken = |id: &str| {
@@ -2178,7 +2182,9 @@ impl State {
         }
         self.sign_ins.remove(id);
         let provider = self.provider(id);
-        self.config.providers.retain(|provider| provider.name() != id);
+        self.config
+            .providers
+            .retain(|provider| provider.name() != id);
         self.providers.retain(|provider| provider.id != id);
         self.providers_dirty = true;
         self.board.accounts.retain(|account| account.id != id);
@@ -2246,7 +2252,10 @@ impl State {
         };
         tokio::spawn(async move {
             let efforts = asking.await;
-            let _ = messages.send(Message::UsualEfforts { provider: name, efforts });
+            let _ = messages.send(Message::UsualEfforts {
+                provider: name,
+                efforts,
+            });
         });
     }
 
@@ -2275,7 +2284,10 @@ impl State {
         let provider = name.to_owned();
         tokio::spawn(async move {
             if let Some(rate_limit) = asking.await {
-                let _ = messages.send(Message::Limits { provider, rate_limit });
+                let _ = messages.send(Message::Limits {
+                    provider,
+                    rate_limit,
+                });
             }
         });
     }
@@ -2542,13 +2554,22 @@ impl State {
                          one of the local models there are for it, or another provider.",
                         card.title,
                         role.name,
-                        match role.model.as_deref().map(str::trim).filter(|model| !model.is_empty()) {
-                            Some(model) => format!("the local model \"{model}\", which is not set up"),
+                        match role
+                            .model
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|model| !model.is_empty())
+                        {
+                            Some(model) =>
+                                format!("the local model \"{model}\", which is not set up"),
                             None => "a local model, but not which".to_owned(),
                         }
                     ));
                 };
-                let what = format!("the local model {}, on the person's own computer and free", model.name);
+                let what = format!(
+                    "the local model {}, on the person's own computer and free",
+                    model.name
+                );
                 elsewhere.push((role.clone(), what));
                 continue;
             }
@@ -2568,7 +2589,9 @@ impl State {
         let others: Vec<outside::Offered> = if alone && own.is_some() {
             self.providers
                 .iter()
-                .filter(|other| other.id != card.team.provider && other.status == ProviderStatus::Ready)
+                .filter(|other| {
+                    other.id != card.team.provider && other.status == ProviderStatus::Ready
+                })
                 .map(|other| outside::Offered {
                     id: other.id.clone(),
                     label: other.label.clone(),
@@ -2582,7 +2605,8 @@ impl State {
             match &mut own {
                 // A task handed to such a worker is one call, open for as long as it works.
                 Some(server) => {
-                    server.call_timeout_secs = server.call_timeout_secs.max(outside::DEADLINE_SECS + 60);
+                    server.call_timeout_secs =
+                        server.call_timeout_secs.max(outside::DEADLINE_SECS + 60);
                 }
                 None => {
                     return Err(format!(
@@ -2619,20 +2643,36 @@ impl State {
         // chores a local model is for, and see nothing of what the architect is told.
         if let Some(theirs) = crate::local::for_a_worker(&local_models, local::TOOL) {
             for role in &mut spec.team {
-                role.instructions = format!("{}\n\n{theirs}", role.instructions.trim()).trim().to_owned();
+                role.instructions = format!("{}\n\n{theirs}", role.instructions.trim())
+                    .trim()
+                    .to_owned();
             }
         }
         let own = spec.instructions.take().unwrap_or_default();
         let elsewhere = outside::brief(&elsewhere).unwrap_or_default();
         // What help an architect with no team can bring in, and that it is to spend less.
         let help = if alone && reaches_arbor {
-            let known = self.providers.iter().find(|known| known.id == card.team.provider);
-            let models = known.map(|known| known.models.as_slice()).unwrap_or_default();
+            let known = self
+                .providers
+                .iter()
+                .find(|known| known.id == card.team.provider);
+            let models = known
+                .map(|known| known.models.as_slice())
+                .unwrap_or_default();
             // "default" is how a CLI's own list names leaving the choice to it: no model's name.
-            let usual = models.iter().find(|model| model.default).map(|model| model.id.clone());
-            let runs_on = spec.model.clone().or(usual).filter(|model| model != "default");
+            let usual = models
+                .iter()
+                .find(|model| model.default)
+                .map(|model| model.id.clone());
+            let runs_on = spec
+                .model
+                .clone()
+                .or(usual)
+                .filter(|model| model != "default");
             // Only where a helper of its own CLI can be given a model of its own.
-            let cheaper: Vec<crate::agent::ModelChoice> = if provider.worker_models() == WorkerModels::Architects {
+            let cheaper: Vec<crate::agent::ModelChoice> = if provider.worker_models()
+                == WorkerModels::Architects
+            {
                 Vec::new()
             } else {
                 models
@@ -2641,17 +2681,25 @@ impl State {
                     .cloned()
                     .collect()
             };
-            outside::on_your_own(runs_on.as_deref(), &cheaper, &others, !local.is_empty()).unwrap_or_default()
+            outside::on_your_own(runs_on.as_deref(), &cheaper, &others, !local.is_empty())
+                .unwrap_or_default()
         } else {
             String::new()
         };
         let copied = card.copy.as_ref().map(own_copy::brief).unwrap_or_default();
-        let told = [standing, copied.as_str(), elsewhere.as_str(), help.as_str(), local.as_str(), own.as_str()]
-            .iter()
-            .map(|part| part.trim())
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let told = [
+            standing,
+            copied.as_str(),
+            elsewhere.as_str(),
+            help.as_str(),
+            local.as_str(),
+            own.as_str(),
+        ]
+        .iter()
+        .map(|part| part.trim())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
         spec.instructions = Some(told.trim().to_owned()).filter(|told| !told.is_empty());
         // Word for word what the adapter hands the CLI, for the person to read.
         let prompt = provider.brief(&spec);
@@ -2698,7 +2746,9 @@ impl State {
                     .handover(card.progress.as_ref().map(ProgressNote::told).as_deref());
                 let taken_over = moved.as_ref().map(|moved| {
                     let note = card.progress.as_ref().map(ProgressNote::told);
-                    previous.run.moved(&self.label_of(&moved.provider), note.as_deref())
+                    previous
+                        .run
+                        .moved(&self.label_of(&moved.provider), note.as_deref())
                 });
                 run.continue_from(previous.run);
                 run.launched(&spec, true, prompt);
@@ -2996,14 +3046,20 @@ impl State {
             AgentEvent::TurnStarted => tracked.working_since_ms = Some(now_ms()),
             AgentEvent::TurnFinished(turn) => {
                 tracked.working_since_ms = None;
-                signed_out = matches!(&turn.outcome, TurnOutcome::Failed(why) if is_about_signing_in(why));
+                signed_out =
+                    matches!(&turn.outcome, TurnOutcome::Failed(why) if is_about_signing_in(why));
             }
             AgentEvent::Exited { .. } => {
                 tracked.working_since_ms = None;
             }
             AgentEvent::RateLimit(limit) => {
                 let provider = tracked.provider.clone();
-                note_limits(&mut self.usage, &mut self.usage_dirty, provider, limit.clone());
+                note_limits(
+                    &mut self.usage,
+                    &mut self.usage_dirty,
+                    provider,
+                    limit.clone(),
+                );
             }
             AgentEvent::SessionStarted(info) => {
                 // Remembered on the card, so the conversation can be continued or asked
@@ -3030,9 +3086,10 @@ impl State {
         // that has gone back more often than allowed is told so at once, and one that would
         // hand over work its last stage has not seen is sent back to run that stage first.
         if let Some(told) = tracked.run.plan.urgent() {
-            tracked
-                .run
-                .remind(&told, "Arbor told the architect it has reached the limit on going back.");
+            tracked.run.remind(
+                &told,
+                "Arbor told the architect it has reached the limit on going back.",
+            );
         }
         let mut handed_over = handed_over(&tracked.run);
         if handed_over {
@@ -3138,7 +3195,10 @@ impl State {
             return;
         };
         let (was_model, was_effort) = match worker {
-            None => (&mut card.team.architect_model, &mut card.team.architect_effort),
+            None => (
+                &mut card.team.architect_model,
+                &mut card.team.architect_effort,
+            ),
             Some(name) => match card.team.workers.iter_mut().find(|role| role.name == name) {
                 Some(role) => (&mut role.model, &mut role.effort),
                 None => {
@@ -3170,7 +3230,10 @@ impl State {
         let provider = (tracked.provider == saved_on)
             .then(|| self.provider(&saved_on))
             .flatten();
-        let resumable = self.board.card(id).is_some_and(|card| card.session.is_some());
+        let resumable = self
+            .board
+            .card(id)
+            .is_some_and(|card| card.session.is_some());
         let Some(tracked) = self.runs.get_mut(&id) else {
             return;
         };
@@ -3211,9 +3274,10 @@ impl State {
         match how {
             How::Live => {
                 tracked.run.set_model(model, effort);
-                tracked
-                    .run
-                    .notice(NoticeLevel::Info, &format!("{who} runs on {on} from here on."));
+                tracked.run.notice(
+                    NoticeLevel::Info,
+                    &format!("{who} runs on {on} from here on."),
+                );
             }
             How::Tell => {
                 let name = worker.unwrap_or_default();
@@ -3395,9 +3459,10 @@ impl State {
             "A conversation cannot go from one provider to another, so Arbor tells the \
              architect there what was said in this one."
         };
-        tracked
-            .run
-            .notice(NoticeLevel::Info, &format!("This feature moves to {on}. {when} {how}"));
+        tracked.run.notice(
+            NoticeLevel::Info,
+            &format!("This feature moves to {on}. {when} {how}"),
+        );
         if tracked.switch == Switch::No {
             tracked.switch = Switch::Pending;
             tracked.quiet_since = None;
@@ -3687,15 +3752,21 @@ impl State {
             Told::Renewed { server, grant } => {
                 // Unless the person has signed out, or in again, in the meantime.
                 let kept = Kept::of(self.secrets.of(server)).grant;
-                if kept.is_some_and(|kept| kept.refresh_token != grant.refresh_token || kept.access_token != grant.access_token)
-                    && self.relay.as_ref().and_then(|relay| relay.grant(server)).as_ref() == Some(&grant)
+                if kept.is_some_and(|kept| {
+                    kept.refresh_token != grant.refresh_token
+                        || kept.access_token != grant.access_token
+                }) && self
+                    .relay
+                    .as_ref()
+                    .and_then(|relay| relay.grant(server))
+                    .as_ref()
+                    == Some(&grant)
                 {
                     self.secrets_dirty |= self.secrets.set_grant(server, Some(grant));
                 }
             }
             Told::Lapsed { server, why } => {
-                let Some(name) = self.board.server(server).map(|server| server.name.clone())
-                else {
+                let Some(name) = self.board.server(server).map(|server| server.name.clone()) else {
                     return;
                 };
                 if Kept::of(self.secrets.of(server)).grant.is_none() {
@@ -3745,7 +3816,10 @@ impl State {
         for provider in &self.config.providers {
             // Each CLI once: an account added beyond its usual one runs the same program. And
             // not one that is known not to be set up: it would only say so of every server.
-            let known = self.providers.iter().find(|known| known.id == provider.name());
+            let known = self
+                .providers
+                .iter()
+                .find(|known| known.id == provider.name());
             if provider.name() != provider.kind()
                 || known.is_some_and(|known| known.status == ProviderStatus::Unavailable)
             {
@@ -3795,11 +3869,9 @@ impl State {
         let order: Vec<&str> = self.config.providers.iter().map(|p| p.name()).collect();
         for server in &self.board.servers {
             // Unless it has been tried again since, or changed and tried again.
-            let Some(tried) = self
-                .tried
-                .get_mut(&server.id)
-                .filter(|tried| tried.attempt == attempt && tried.waiting.iter().any(|w| w == provider))
-            else {
+            let Some(tried) = self.tried.get_mut(&server.id).filter(|tried| {
+                tried.attempt == attempt && tried.waiting.iter().any(|w| w == provider)
+            }) else {
                 continue;
             };
             tried.waiting.retain(|waiting| waiting != provider);
@@ -3813,7 +3885,9 @@ impl State {
             tried.checks.push(ServerCheck {
                 provider: provider.to_owned(),
                 label: label.clone(),
-                tools: report.map(|report| report.tools.clone()).unwrap_or_default(),
+                tools: report
+                    .map(|report| report.tools.clone())
+                    .unwrap_or_default(),
                 problem: match report {
                     Some(report) => report.problem.as_ref().map(said),
                     None => Some(format!("{label} did not say what became of it.")),
@@ -3822,7 +3896,9 @@ impl State {
             });
             // In the order the CLIs are listed, whichever answered first.
             tried.checks.sort_by_key(|check| {
-                order.iter().position(|name| *name == check.provider.as_str())
+                order
+                    .iter()
+                    .position(|name| *name == check.provider.as_str())
             });
             self.servers_dirty = true;
         }
@@ -4057,9 +4133,7 @@ impl State {
         match text("workflow") {
             "" => {}
             _ if self.board.workflows.is_empty() => {
-                return ToolReply::error(
-                    "The person keeps no workflows. Leave \"workflow\" out.",
-                );
+                return ToolReply::error("The person keeps no workflows. Leave \"workflow\" out.");
             }
             choose if choose.eq_ignore_ascii_case("choose") => team.choose_workflow = true,
             name => match workflow::named(&self.board.workflows, name) {
@@ -4078,9 +4152,7 @@ impl State {
                         .board
                         .workflows
                         .iter()
-                        .map(|workflow| {
-                            format!("\"{}\" ({})", workflow.name, workflow.description)
-                        })
+                        .map(|workflow| format!("\"{}\" ({})", workflow.name, workflow.description))
                         .collect();
                     return ToolReply::error(format!(
                         "There is no workflow named \"{name}\". The person keeps these: {}. \
@@ -4198,16 +4270,14 @@ impl State {
         self.board_dirty = true;
         match column {
             // As on the board itself: out of the backlog is how work begins, and done ends it.
-            Column::InProgress if from == Column::Backlog && !live => {
-                match self.begin(id) {
-                    Ok(_) => ToolReply::ok(format!(
-                        "Moved \"{title}\" to in progress, and a team of agents has started on it."
-                    )),
-                    Err(why) => ToolReply::error(format!(
-                        "Moved \"{title}\" to in progress, but it could not be started. {why}"
-                    )),
-                }
-            }
+            Column::InProgress if from == Column::Backlog && !live => match self.begin(id) {
+                Ok(_) => ToolReply::ok(format!(
+                    "Moved \"{title}\" to in progress, and a team of agents has started on it."
+                )),
+                Err(why) => ToolReply::error(format!(
+                    "Moved \"{title}\" to in progress, but it could not be started. {why}"
+                )),
+            },
             Column::Done => {
                 self.stop_card(id);
                 ToolReply::ok(if live {
@@ -4253,10 +4323,7 @@ impl State {
         };
         let live = self.runs.get(&id).is_some_and(|t| t.run.is_live());
         if !live {
-            let started = self
-                .board
-                .card(id)
-                .is_some_and(Card::has_conversation);
+            let started = self.board.card(id).is_some_and(Card::has_conversation);
             if !started {
                 return ToolReply::error(format!(
                     "\"{title}\" has not been started, so nobody is there to read it. Put what \
@@ -4301,10 +4368,16 @@ impl State {
         let text = |name: &str| arguments[name].as_str().map(str::trim).unwrap_or_default();
         let (name, task) = (text("worker"), text("task"));
         if task.is_empty() {
-            return refuse(reply, "Give the task: a brief that is complete in itself.".to_owned());
+            return refuse(
+                reply,
+                "Give the task: a brief that is complete in itself.".to_owned(),
+            );
         }
         let Some(card) = self.board.card(caller.card) else {
-            return refuse(reply, "Only the architect of a feature has workers.".to_owned());
+            return refuse(
+                reply,
+                "Only the architect of a feature has workers.".to_owned(),
+            );
         };
         // Its workers on other providers, the ones its team uses from the library among them.
         let card = self.staffed(card);
@@ -4337,12 +4410,9 @@ impl State {
                 let ready = |other: &&ProviderInfo| {
                     other.id != card.team.provider && other.status == ProviderStatus::Ready
                 };
-                let Some(found) = self
-                    .providers
-                    .iter()
-                    .filter(ready)
-                    .find(|other| other.id.eq_ignore_ascii_case(asked) || other.label.eq_ignore_ascii_case(asked))
-                else {
+                let Some(found) = self.providers.iter().filter(ready).find(|other| {
+                    other.id.eq_ignore_ascii_case(asked) || other.label.eq_ignore_ascii_case(asked)
+                }) else {
                     let there: Vec<String> = self
                         .providers
                         .iter()
@@ -4368,7 +4438,8 @@ impl State {
                         },
                     );
                 };
-                let given = |name: &str| Some(text(name).to_owned()).filter(|text| !text.is_empty());
+                let given =
+                    |name: &str| Some(text(name).to_owned()).filter(|text| !text.is_empty());
                 // What it is called in the tree: a name with nothing odd in it.
                 let called: String = name
                     .chars()
@@ -4376,7 +4447,11 @@ impl State {
                     .take(40)
                     .collect();
                 Role {
-                    name: if called.is_empty() { found.id.clone() } else { called },
+                    name: if called.is_empty() {
+                        found.id.clone()
+                    } else {
+                        called
+                    },
                     description: String::new(),
                     instructions: String::new(),
                     model: given("model"),
@@ -4385,7 +4460,10 @@ impl State {
                 }
             }
             None => {
-                let names: Vec<&str> = elsewhere.iter().map(|worker| worker.name.as_str()).collect();
+                let names: Vec<&str> = elsewhere
+                    .iter()
+                    .map(|worker| worker.name.as_str())
+                    .collect();
                 return refuse(
                     reply,
                     if names.is_empty() {
@@ -4407,7 +4485,13 @@ impl State {
         let on = role.runs_on.clone().unwrap_or_default();
         // A worker on a model of the person's own computer: Arbor runs that model itself.
         if on == crate::local::PROVIDER {
-            let title: String = task.lines().next().unwrap_or_default().chars().take(60).collect();
+            let title: String = task
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(60)
+                .collect();
             return self.hand_to_local(
                 caller,
                 role.model.as_deref(),
@@ -4418,7 +4502,10 @@ impl State {
             );
         }
         let Some(provider) = self.provider(&on) else {
-            return refuse(reply, format!("\"{on}\", which {name} runs on, is not available."));
+            return refuse(
+                reply,
+                format!("\"{on}\", which {name} runs on, is not available."),
+            );
         };
         // With no model picked, the one the provider's own list calls its default: that is the
         // model the worker's editor names, and the CLI's own configuration may name another.
@@ -4459,14 +4546,25 @@ impl State {
         };
         let agent = match provider.spawn(&spec) {
             Ok(agent) => agent,
-            Err(error) => return refuse(reply, format!("{} could not be started: {error}", role.name)),
+            Err(error) => {
+                return refuse(
+                    reply,
+                    format!("{} could not be started: {error}", role.name),
+                );
+            }
         };
         tracked.outside_started += 1;
         let worker = format!("outside-{}", tracked.outside_started);
         let (control, mut events) = agent.split();
         tracked.outside.insert(worker.clone(), control.clone());
         let (card_id, generation) = (caller.card, caller.generation);
-        let title: String = task.lines().next().unwrap_or_default().chars().take(60).collect();
+        let title: String = task
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(60)
+            .collect();
         self.agent_event(
             card_id,
             generation,
@@ -4481,11 +4579,17 @@ impl State {
         );
 
         let messages = self.messages.clone();
-        let (label, who, task) = (provider.label().to_owned(), role.name.clone(), task.to_owned());
+        let (label, who, task) = (
+            provider.label().to_owned(),
+            role.name.clone(),
+            task.to_owned(),
+        );
         tokio::spawn(async move {
             control.prompt(task);
             let tell = |message: Message| {
-                messages.upgrade().is_some_and(|messages| messages.send(message).is_ok())
+                messages
+                    .upgrade()
+                    .is_some_and(|messages| messages.send(message).is_ok())
             };
             let deadline = Instant::now() + Duration::from_secs(outside::DEADLINE_SECS);
             // Its last word to the architect is its report.
@@ -4502,7 +4606,13 @@ impl State {
                         TurnOutcome::Failed(why) => break Err(why),
                     },
                     Ok(Some(event)) => {
-                        if let AgentEvent::Text { kind: TextKind::Assistant, text, parent: None, .. } = &event {
+                        if let AgentEvent::Text {
+                            kind: TextKind::Assistant,
+                            text,
+                            parent: None,
+                            ..
+                        } = &event
+                        {
                             report.clone_from(text);
                         }
                         let passed = Message::Outside {
@@ -4551,8 +4661,19 @@ impl State {
         }
     }
 
-    fn outside_finished(&mut self, card: u64, generation: u64, worker: &str, completed: bool, tokens: u64) {
-        let Some(tracked) = self.runs.get_mut(&card).filter(|t| t.generation == generation) else {
+    fn outside_finished(
+        &mut self,
+        card: u64,
+        generation: u64,
+        worker: &str,
+        completed: bool,
+        tokens: u64,
+    ) {
+        let Some(tracked) = self
+            .runs
+            .get_mut(&card)
+            .filter(|t| t.generation == generation)
+        else {
             return;
         };
         if tracked.outside.remove(worker).is_none() {
@@ -4630,8 +4751,14 @@ impl State {
             ));
             return;
         }
-        let Some(cwd) = self.board.card(card).map(|card| PathBuf::from(card.place())) else {
-            let _ = reply.send(ToolReply::error("That feature no longer exists.".to_owned()));
+        let Some(cwd) = self
+            .board
+            .card(card)
+            .map(|card| PathBuf::from(card.place()))
+        else {
+            let _ = reply.send(ToolReply::error(
+                "That feature no longer exists.".to_owned(),
+            ));
             return;
         };
         let messages = self.messages.clone();
@@ -4674,7 +4801,11 @@ impl State {
     /// Keep the commit a card's work started from, so that all it changes since can be shown.
     fn started_from(&mut self, card: u64, generation: u64, commit: String) {
         // Started again meanwhile: that start has its own answer coming.
-        if self.runs.get(&card).is_none_or(|run| run.generation != generation) {
+        if self
+            .runs
+            .get(&card)
+            .is_none_or(|run| run.generation != generation)
+        {
             return;
         }
         if let Some(saved) = self.board.card_mut(card) {
@@ -4692,7 +4823,9 @@ impl State {
         reply: oneshot::Sender<ToolReply>,
     ) {
         let Some(saved) = self.board.card_mut(card) else {
-            let _ = reply.send(ToolReply::error("That feature no longer exists.".to_owned()));
+            let _ = reply.send(ToolReply::error(
+                "That feature no longer exists.".to_owned(),
+            ));
             return;
         };
         let mut kept = Vec::new();
@@ -5440,7 +5573,12 @@ const PROGRESS_BRIEF: &str = "Keep a note of where the work stands with the note
 /// What is known of a provider before its CLI has been asked anything.
 /// Keep what a provider said of its limits, in place of what it said before, and mark it to
 /// be sent out if it is news.
-fn note_limits(usage: &mut Vec<UsageView>, dirty: &mut Vec<String>, provider: String, mut limit: RateLimit) {
+fn note_limits(
+    usage: &mut Vec<UsageView>,
+    dirty: &mut Vec<String>,
+    provider: String,
+    mut limit: RateLimit,
+) {
     match usage.iter_mut().find(|known| known.provider == provider) {
         Some(known) => {
             limit.carry_over(&known.rate_limit, (now_ms() / 1000) as i64);
@@ -5625,8 +5763,7 @@ fn run_view(tracked: &Tracked) -> RunView {
 mod tests {
     use super::*;
     use crate::agent::{
-        AgentCommand, AgentHandle, AgentSpec, PermissionMode, Prompt, Role, SpawnError,
-        Transport,
+        AgentCommand, AgentHandle, AgentSpec, PermissionMode, Prompt, Role, SpawnError, Transport,
     };
     use crate::board::TeamDesign;
     use crate::event::{Auth, PermissionRequest, TextKind};
@@ -5735,11 +5872,7 @@ mod tests {
                 return None;
             }
             // Each try is counted against the folder it was made from, which is a test's own.
-            *TRIES
-                .lock()
-                .unwrap()
-                .entry(_cwd.to_owned())
-                .or_default() += 1;
+            *TRIES.lock().unwrap().entry(_cwd.to_owned()).or_default() += 1;
             // It reaches every server but one called broken, which it cannot start, and one
             // called refused, of which it says what a CLI says: the address, in full.
             let kind = self.kind().to_owned();
@@ -6149,9 +6282,10 @@ mod tests {
         /// is told of no other provider to bring a worker in from.
         async fn providers_ready(&mut self) {
             self.next(|change| match change {
-                Change::Providers { providers } => {
-                    providers.iter().all(|p| p.status == ProviderStatus::Ready).then_some(())
-                }
+                Change::Providers { providers } => providers
+                    .iter()
+                    .all(|p| p.status == ProviderStatus::Ready)
+                    .then_some(()),
                 _ => None,
             })
             .await
@@ -6298,7 +6432,11 @@ mod tests {
         let card = f.hub.snapshot().await.unwrap().cards[0].clone();
         let copy = card.copy.clone().expect("a copy of its own");
         assert_eq!(copy.branch, "arbor/1-add-search");
-        assert_eq!(card.cwd, project.display().to_string(), "still the project's feature");
+        assert_eq!(
+            card.cwd,
+            project.display().to_string(),
+            "still the project's feature"
+        );
         assert!(Path::new(&copy.place).join("a.txt").is_file());
         assert_eq!(
             f.spawned.lock().unwrap().last().unwrap().cwd,
@@ -6314,7 +6452,10 @@ mod tests {
             position: None,
         });
         let kept = f.notice().await;
-        assert!(kept.contains("was kept") && kept.contains("never committed"), "{kept}");
+        assert!(
+            kept.contains("was kept") && kept.contains("never committed"),
+            "{kept}"
+        );
         assert!(Path::new(&copy.root).is_dir());
 
         // With nothing to lose, it goes.
@@ -7279,7 +7420,10 @@ mod tests {
         // One terminal throughout: what was said before is still there, and what was said
         // in between was answered.
         let said = f.root_entries(card.id).await;
-        assert!(noticed(&said, "The worker \"builder\" is set to big, high effort."));
+        assert!(noticed(
+            &said,
+            "The worker \"builder\" is set to big, high effort."
+        ));
         assert!(noticed(&said, "The agents are back, on what you chose."));
         for sent in ["Also add filters", "And sorting"] {
             assert!(
@@ -7289,7 +7433,10 @@ mod tests {
             );
         }
         // It did not move: there is nothing new to look at.
-        assert_eq!(f.hub.snapshot().await.unwrap().cards[0].column, Column::Review);
+        assert_eq!(
+            f.hub.snapshot().await.unwrap().cards[0].column,
+            Column::Review
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -7339,7 +7486,10 @@ mod tests {
         // Continued, they are on what was chosen.
         f.hub.command(Command::ContinueCard { id: card.id });
         f.run_where(|run| run.live).await;
-        assert_eq!(f.on_codex.lock().unwrap()[1].model.as_deref(), Some("gpt-big"));
+        assert_eq!(
+            f.on_codex.lock().unwrap()[1].model.as_deref(),
+            Some("gpt-big")
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -7384,7 +7534,10 @@ mod tests {
             model: Some("big".into()),
             effort: None,
         });
-        assert_eq!(f.notice().await, "\"Add search\" has no worker called nobody.");
+        assert_eq!(
+            f.notice().await,
+            "\"Add search\" has no worker called nobody."
+        );
         f.hub.command(Command::StartCard { id });
         f.card_in(Column::Review).await;
         assert_eq!(f.spawned.lock().unwrap()[0].model.as_deref(), Some("big"));
@@ -7413,7 +7566,10 @@ mod tests {
         // It is told what there is besides itself, and how to use it.
         assert!(told.contains("Help you can bring in."), "{told}");
         assert!(told.contains("- A worker on Fake (`codex`)"), "{told}");
-        assert!(told.contains("call the hand_to_worker tool of the arbor tools"), "{told}");
+        assert!(
+            told.contains("call the hand_to_worker tool of the arbor tools"),
+            "{told}"
+        );
         assert!(server.call_timeout_secs > 600, "a task is one long call");
 
         // A worker on the other provider, on the model it names, under the name it gives.
@@ -7424,7 +7580,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(report.starts_with("Report from secondopinion (on Fake)."), "{report}");
+        assert!(
+            report.starts_with("Report from secondopinion (on Fake)."),
+            "{report}"
+        );
         {
             let on_codex = f.on_codex.lock().unwrap();
             assert_eq!(on_codex.len(), 1);
@@ -7440,7 +7599,11 @@ mod tests {
         // neither a worker nor a provider named it is told what to say.
         let refused = |arguments: Value| {
             let server = server.clone();
-            async move { call_tool(&server, "hand_to_worker", arguments).await.unwrap_err() }
+            async move {
+                call_tool(&server, "hand_to_worker", arguments)
+                    .await
+                    .unwrap_err()
+            }
         };
         let why = refused(json!({ "provider": "claude", "task": "Check." })).await;
         assert!(why.contains("what you run on yourself"), "{why}");
@@ -7489,7 +7652,10 @@ mod tests {
             )
         };
         assert!(told.contains("call the hand_to_worker tool"), "{told}");
-        assert!(told.contains("- reviewer (runs on Fake): Checks things."), "{told}");
+        assert!(
+            told.contains("- reviewer (runs on Fake): Checks things."),
+            "{told}"
+        );
         assert!(server.call_timeout_secs > 600, "a task is one long call");
 
         // The architect hands the reviewer a task, and gets its report back.
@@ -7500,7 +7666,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(report.starts_with("Report from reviewer (on Fake)."), "{report}");
+        assert!(
+            report.starts_with("Report from reviewer (on Fake)."),
+            "{report}"
+        );
         assert!(report.ends_with("Done: Check the change."), "{report}");
         // It ran on the second provider, as the worker: its model, its instructions, the
         // feature's folder and permissions, and nothing kept afterwards.
@@ -7509,7 +7678,12 @@ mod tests {
             assert_eq!(on_codex.len(), 1);
             let spec = &on_codex[0];
             assert_eq!(spec.model.as_deref(), Some("small"));
-            assert!(spec.instructions.as_deref().unwrap().starts_with("You only check."));
+            assert!(
+                spec.instructions
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("You only check.")
+            );
             assert!(spec.ephemeral && spec.team.is_empty());
         }
         // In the session it is the reviewer: its node, its task, what it said, and done.
@@ -7517,10 +7691,16 @@ mod tests {
             .run_where(|run| run.nodes[2].state == NodeState::Done)
             .await;
         assert_eq!(run.nodes[2].title, "Check the change.");
-        assert_eq!(run.nodes.len(), 3, "the planned reviewer became the one at work");
+        assert_eq!(
+            run.nodes.len(),
+            3,
+            "the planned reviewer became the one at work"
+        );
         let snapshot = f.hub.snapshot().await.unwrap();
         let said = &snapshot.runs[0].transcripts[2];
-        assert!(matches!(&said[0], Entry::User { text, .. } if text == "Check the change.\nAll of it."));
+        assert!(
+            matches!(&said[0], Entry::User { text, .. } if text == "Check the change.\nAll of it.")
+        );
         assert!(
             said.iter().any(|entry| matches!(entry, Entry::Text { text, .. } if text == "Done: Check the change.")),
             "{said:#?}"
@@ -7528,14 +7708,22 @@ mod tests {
 
         // A worker of the architect's own CLI is not handed tasks this way; and a task has to
         // say something.
-        let why = call_tool(&server, "hand_to_worker", json!({ "worker": "builder", "task": "Build." }))
-            .await
-            .unwrap_err();
+        let why = call_tool(
+            &server,
+            "hand_to_worker",
+            json!({ "worker": "builder", "task": "Build." }),
+        )
+        .await
+        .unwrap_err();
         assert!(why.contains("Those there are: reviewer"), "{why}");
         assert!(
-            call_tool(&server, "hand_to_worker", json!({ "worker": "reviewer", "task": " " }))
-                .await
-                .is_err()
+            call_tool(
+                &server,
+                "hand_to_worker",
+                json!({ "worker": "reviewer", "task": " " })
+            )
+            .await
+            .is_err()
         );
 
         // What such a worker asks permission for is the person's to answer, and the answer
@@ -7565,8 +7753,14 @@ mod tests {
             allow: true,
         });
         assert!(asking.await.unwrap().is_ok());
-        let run = f.run_where(|run| run.nodes[3].state == NodeState::Done).await;
-        assert_eq!(run.approvals.len(), 1, "the architect's own is still waiting");
+        let run = f
+            .run_where(|run| run.nodes[3].state == NodeState::Done)
+            .await;
+        assert_eq!(
+            run.approvals.len(),
+            1,
+            "the architect's own is still waiting"
+        );
 
         // Stopping the session stops a worker that is in the middle of something with it.
         let stuck = {
@@ -7580,7 +7774,8 @@ mod tests {
                 .await
             })
         };
-        f.run_where(|run| run.nodes.len() == 5 && run.approvals.len() == 2).await;
+        f.run_where(|run| run.nodes.len() == 5 && run.approvals.len() == 2)
+            .await;
         f.hub.command(Command::StopCard { id: 1 });
         let why = stuck.await.unwrap().unwrap_err();
         assert!(why.contains("did not finish"), "{why}");
@@ -7764,11 +7959,12 @@ mod tests {
             })
             .await;
         let note = card.progress.clone().unwrap();
-        assert_eq!((note.done.as_str(), note.left.as_str()), ("Parsed the input.", "Write the output."));
+        assert_eq!(
+            (note.done.as_str(), note.left.as_str()),
+            ("Parsed the input.", "Write the output.")
+        );
         // The note is part of the session's own record too, where notes read as its summary.
-        let stood = |entry: &Entry| {
-            matches!(entry, Entry::Notice { text, .. } if text == "Where the work stood.\nDone: Parsed the input.\nLeft: Write the output.")
-        };
+        let stood = |entry: &Entry| matches!(entry, Entry::Notice { text, .. } if text == "Where the work stood.\nDone: Parsed the input.\nLeft: Write the output.");
         assert!(f.root_entries(card.id).await.iter().any(stood));
         assert!(card.earlier_notes.is_empty());
 
@@ -7795,17 +7991,28 @@ mod tests {
         // It says what it shipped, and the feature keeps links to it, each once.
         assert!(told.contains("note_shipped"), "{told}");
         let pr = "https://github.com/jo/arbor/pull/7";
-        let shipped = call_tool(&server, "note_shipped", json!({ "links": [pr, "deadbeef"] }))
-            .await
-            .unwrap();
-        assert!(shipped.contains(pr) && shipped.contains("no commit deadbeef"), "{shipped}");
+        let shipped = call_tool(
+            &server,
+            "note_shipped",
+            json!({ "links": [pr, "deadbeef"] }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            shipped.contains(pr) && shipped.contains("no commit deadbeef"),
+            "{shipped}"
+        );
         let again = call_tool(&server, "note_shipped", json!({ "links": [pr] }))
             .await
             .unwrap();
         assert!(again.starts_with("Nothing new"), "{again}");
         let unknown = call_tool(&server, "note_shipped", json!({ "links": ["deadbeef"] })).await;
         assert!(unknown.is_err());
-        assert!(call_tool(&server, "note_shipped", json!({ "links": [] })).await.is_err());
+        assert!(
+            call_tool(&server, "note_shipped", json!({ "links": [] }))
+                .await
+                .is_err()
+        );
         let card = f
             .next(|change| match change {
                 Change::Board { cards } if !cards[0].shipped.is_empty() => Some(cards[0].clone()),
@@ -7844,7 +8051,10 @@ mod tests {
         assert_eq!(snapshot.cards[0].earlier_notes, card.earlier_notes);
         assert_eq!(snapshot.cards[0].earlier_notes.len(), 1);
         assert_eq!(snapshot.cards[0].earlier_notes[0].done, "Parsed the input.");
-        assert_eq!(snapshot.cards[0].shipped, card.shipped, "the links outlive it too");
+        assert_eq!(
+            snapshot.cards[0].shipped, card.shipped,
+            "the links outlive it too"
+        );
         let run = &snapshot.runs[0].run;
         assert!(run.interrupted && !run.live);
         assert_eq!(run.status, RunStatus::Ended);
@@ -7860,8 +8070,13 @@ mod tests {
             shown[0].last(),
             Some(Entry::Notice { text, .. }) if text.contains("Arbor was closed while these agents were working")
         ));
-        assert!(matches!(&shown[1][0], Entry::User { text, .. } if text == "Build the thing, carefully."));
-        assert!(shown[0].iter().any(stood), "the note came back with the rest");
+        assert!(
+            matches!(&shown[1][0], Entry::User { text, .. } if text == "Build the thing, carefully.")
+        );
+        assert!(
+            shown[0].iter().any(stood),
+            "the note came back with the rest"
+        );
 
         // Continued, the architect is given its own conversation back and told what was cut
         // off, and goes on by itself.
@@ -7901,7 +8116,11 @@ mod tests {
         let snapshot = f.hub.snapshot().await.unwrap();
         let run = &snapshot.runs[0].run;
         assert!(!run.interrupted && !run.live);
-        assert_eq!(snapshot.runs[0].transcripts[0].len(), said.len() + 1, "and its goodbye");
+        assert_eq!(
+            snapshot.runs[0].transcripts[0].len(),
+            said.len() + 1,
+            "and its goodbye"
+        );
 
         // Stopped by the person in the middle of work: on purpose, so not an interruption,
         // now or after the application has been closed.
@@ -7974,7 +8193,10 @@ mod tests {
         let run = f.run_where(|run| run.prompt.is_some()).await;
         let prompt = run.prompt.unwrap();
         // Between the two, with no team set up, what help it can bring in.
-        assert!(prompt.starts_with(&format!("{}\n\nHelp you can bring in.", usual.usual)), "{prompt}");
+        assert!(
+            prompt.starts_with(&format!("{}\n\nHelp you can bring in.", usual.usual)),
+            "{prompt}"
+        );
         assert!(prompt.ends_with("\n\nKeep it small."), "{prompt}");
 
         // The application's own words handed back are no change.
@@ -7985,15 +8207,21 @@ mod tests {
             text: Some("  Answer in French.  ".into()),
         });
         let now = f.next(changed).await;
-        assert_eq!((now.text.as_str(), now.changed), ("Answer in French.", true));
+        assert_eq!(
+            (now.text.as_str(), now.changed),
+            ("Answer in French.", true)
+        );
         assert_eq!(now.usual, usual.usual);
 
         // A session started from now on is given the person's words instead.
         f.hub.command(start("In French"));
         let theirs = |told: &str| {
-            told.starts_with("Answer in French.\n\nHelp you can bring in.") && told.ends_with("\n\nKeep it small.")
+            told.starts_with("Answer in French.\n\nHelp you can bring in.")
+                && told.ends_with("\n\nKeep it small.")
         };
-        let run = f.run_where(|run| run.prompt.as_deref().is_some_and(theirs)).await;
+        let run = f
+            .run_where(|run| run.prompt.as_deref().is_some_and(theirs))
+            .await;
         let told = run.prompt.unwrap();
         let told = told.as_str();
         assert_eq!(
@@ -8325,9 +8553,10 @@ mod tests {
         // No feature is started: the provider is asked as soon as it is found ready.
         let used = f
             .next(|change| match change {
-                Change::Usage { provider, rate_limit } if provider == "claude" => {
-                    Some(rate_limit.windows[0].utilization)
-                }
+                Change::Usage {
+                    provider,
+                    rate_limit,
+                } if provider == "claude" => Some(rate_limit.windows[0].utilization),
                 _ => None,
             })
             .await;
@@ -8388,8 +8617,10 @@ mod tests {
         );
         // Looking again meanwhile does not lose track of it.
         f.hub.command(Command::CheckProviders);
-        f.next(provider(|p| p.status == ProviderStatus::Unavailable && p.sign_in.is_some()))
-            .await;
+        f.next(provider(|p| {
+            p.status == ProviderStatus::Unavailable && p.sign_in.is_some()
+        }))
+        .await;
 
         // A code that is not accepted: the reason is passed on and the sign-in is over.
         f.hub.command(code("wrong"));
@@ -8412,7 +8643,9 @@ mod tests {
         f.hub.command(sign_in());
         f.next(provider(waiting)).await;
         f.hub.command(code("right"));
-        let ready = f.next(provider(|p| p.status == ProviderStatus::Ready)).await;
+        let ready = f
+            .next(provider(|p| p.status == ProviderStatus::Ready))
+            .await;
         assert_eq!(ready.account.as_deref(), Some("ada@example.com"));
         assert_eq!(ready.sign_in, None);
         assert!(!ready.needs_sign_in);
@@ -8664,7 +8897,10 @@ mod tests {
     #[tokio::test]
     async fn a_tool_server_set_up_once_is_given_to_the_agents_of_every_cli() {
         let mut f = fixture();
-        f.save(None, at("linear", "https://mcp.linear.app/mcp", Some("lin_k3y")));
+        f.save(
+            None,
+            at("linear", "https://mcp.linear.app/mcp", Some("lin_k3y")),
+        );
         let servers = f.tried(1).await;
         assert_eq!(servers[0].server.name, "linear");
         assert!(servers[0].server.enabled && !servers[0].server.trusted);
@@ -8689,7 +8925,10 @@ mod tests {
 
         // An interface is told what the key goes under, and never the key.
         let shown = serde_json::to_string(&servers).unwrap();
-        assert!(shown.contains("Authorization") && !shown.contains("lin_k3y"), "{shown}");
+        assert!(
+            shown.contains("Authorization") && !shown.contains("lin_k3y"),
+            "{shown}"
+        );
         let snapshot = serde_json::to_string(&f.hub.snapshot().await.unwrap()).unwrap();
         assert!(snapshot.contains("mcp.linear.app") && !snapshot.contains("lin_k3y"));
 
@@ -8698,8 +8937,15 @@ mod tests {
         let board = f.dir.path().join("board.json");
         let kept = f.dir.path().join("board.secrets.json");
         let saved = std::fs::read_to_string(&board).unwrap();
-        assert!(saved.contains("mcp.linear.app") && !saved.contains("lin_k3y"), "{saved}");
-        assert!(std::fs::read_to_string(&kept).unwrap().contains("Bearer lin_k3y"));
+        assert!(
+            saved.contains("mcp.linear.app") && !saved.contains("lin_k3y"),
+            "{saved}"
+        );
+        assert!(
+            std::fs::read_to_string(&kept)
+                .unwrap()
+                .contains("Bearer lin_k3y")
+        );
         #[cfg(unix)]
         assert_eq!((mode(&board), mode(&kept)), (0o600, 0o600));
 
@@ -8747,8 +8993,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_server_switched_off_or_missing_what_it_needs_is_left_out_and_said() {
         let mut f = fixture();
-        f.save(None, running("notes", "notes-server --root 'my notes'", Some("k3y")));
-        f.save(None, at("linear", "https://mcp.linear.app/mcp", Some("lin_k3y")));
+        f.save(
+            None,
+            running("notes", "notes-server --root 'my notes'", Some("k3y")),
+        );
+        f.save(
+            None,
+            at("linear", "https://mcp.linear.app/mcp", Some("lin_k3y")),
+        );
         let servers = f.tried(2).await;
         let linear = servers.iter().find(|s| s.server.name == "linear").unwrap();
 
@@ -8777,9 +9029,16 @@ mod tests {
         std::fs::remove_file(f.dir.path().join("board.secrets.json")).unwrap();
         let reopened = start_with(&f.dir, &f.spawned);
         let snapshot = reopened.snapshot().await.unwrap();
-        let notes = snapshot.servers.iter().find(|s| s.server.name == "notes").unwrap();
+        let notes = snapshot
+            .servers
+            .iter()
+            .find(|s| s.server.name == "notes")
+            .unwrap();
         let problem = notes.problem.as_deref().unwrap();
-        assert!(problem.contains("NOTES_KEY") && problem.contains("enter it again"), "{problem}");
+        assert!(
+            problem.contains("NOTES_KEY") && problem.contains("enter it again"),
+            "{problem}"
+        );
         // What it is and how it is reached is still there, to be given its key again.
         assert_eq!(
             notes.server.reach,
@@ -8817,7 +9076,10 @@ mod tests {
             })
         };
         let hub = Hub::start(HubConfig {
-            providers: vec![provider("claude", &on_claude), provider("gemini", &on_gemini)],
+            providers: vec![
+                provider("claude", &on_claude),
+                provider("gemini", &on_gemini),
+            ],
             store: dir.path().join("board.json"),
             default_cwd: dir.path().display().to_string(),
         });
@@ -8832,7 +9094,10 @@ mod tests {
         let providers = f.hub.snapshot().await.unwrap().providers;
         assert!(providers[0].tool_servers && !providers[1].tool_servers);
 
-        f.save(None, at("linear", "https://mcp.linear.app/mcp", Some("lin_k3y")));
+        f.save(
+            None,
+            at("linear", "https://mcp.linear.app/mcp", Some("lin_k3y")),
+        );
         // Only the CLI that can be given it is asked to try it.
         let servers = f.tried(1).await;
         assert_eq!(servers[0].checks.len(), 1);
@@ -8855,8 +9120,10 @@ mod tests {
         let said = f.root_entries(card.id).await;
         assert_eq!(
             notices(&said),
-            ["Fake agents are not given the tool servers set up in Arbor yet, so this one goes \
-              without: linear."]
+            [
+                "Fake agents are not given the tool servers set up in Arbor yet, so this one goes \
+              without: linear."
+            ]
         );
     }
 
@@ -8907,7 +9174,10 @@ mod tests {
         assert_eq!(servers[0].problem, None);
         assert!(servers[0].checks.is_empty() && !servers[0].checking);
         let page = servers[0].sign_in_url.clone().unwrap();
-        assert!(page.starts_with(&format!("{}/authorize?", service.base)), "{page}");
+        assert!(
+            page.starts_with(&format!("{}/authorize?", service.base)),
+            "{page}"
+        );
 
         // The person signs in there, and the browser comes back.
         assert!(browse(&page).await.contains("Signed in"));
@@ -8923,7 +9193,10 @@ mod tests {
         let board = std::fs::read_to_string(f.dir.path().join("board.json")).unwrap();
         assert!(!board.contains("access-1") && !board.contains("refresh-1"));
         let shown = serde_json::to_string(&f.hub.snapshot().await.unwrap().servers).unwrap();
-        assert!(!shown.contains("access-1") && !shown.contains("refresh-1"), "{shown}");
+        assert!(
+            !shown.contains("access-1") && !shown.contains("refresh-1"),
+            "{shown}"
+        );
 
         // An agent is not handed the token either: it is given an address on this machine,
         // and what it sends there reaches the server with the token and the header set up.
@@ -8933,7 +9206,10 @@ mod tests {
         let Transport::Http { url, headers } = &given.transport else {
             panic!("{given:?}");
         };
-        assert!(url.starts_with("http://127.0.0.1:") && url.ends_with(&format!("/{id}/mcp")), "{url}");
+        assert!(
+            url.starts_with("http://127.0.0.1:") && url.ends_with(&format!("/{id}/mcp")),
+            "{url}"
+        );
         assert!(!headers.iter().any(|(_, value)| value.contains("access-1")));
         let (status, body) = reach_through(&given, "tools/list").await;
         assert_eq!(status, 200);
@@ -8947,13 +9223,19 @@ mod tests {
         assert_eq!(reach_through(&given, "tools/list").await.0, 200);
         let secrets = f.dir.path().join("board.secrets.json");
         for _ in 0..200 {
-            if std::fs::read_to_string(&secrets).unwrap().contains("refresh-2") {
+            if std::fs::read_to_string(&secrets)
+                .unwrap()
+                .contains("refresh-2")
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let kept = std::fs::read_to_string(&secrets).unwrap();
-        assert!(kept.contains("access-2") && !kept.contains("access-1"), "the renewed token was not kept");
+        assert!(
+            kept.contains("access-2") && !kept.contains("access-1"),
+            "the renewed token was not kept"
+        );
 
         // Changed in a way that leaves it the same sign-in, the person stays signed in.
         let mut renamed = signed_in_to("renamed", &service.url());
@@ -8963,7 +9245,11 @@ mod tests {
         }
         f.save(Some(id), renamed);
         let servers = f
-            .servers(|servers| servers[0].server.name == "renamed" && !servers[0].checking && !servers[0].checks.is_empty())
+            .servers(|servers| {
+                servers[0].server.name == "renamed"
+                    && !servers[0].checking
+                    && !servers[0].checks.is_empty()
+            })
             .await;
         assert!(servers[0].signed_in && !servers[0].signing_in);
         assert_eq!(reach_through(&given, "anything").await.0, 200);
@@ -8980,21 +9266,41 @@ mod tests {
         assert!(body.contains("sign in to it again"), "{body}");
         assert!(f.notice().await.contains("no longer good"));
         let servers = f.servers(|servers| !servers[0].signed_in).await;
-        assert!(servers[0].sign_in_problem.as_deref().unwrap().contains("no longer good"));
-        assert!(!std::fs::read_to_string(&secrets).unwrap().contains("access-"));
+        assert!(
+            servers[0]
+                .sign_in_problem
+                .as_deref()
+                .unwrap()
+                .contains("no longer good")
+        );
+        assert!(
+            !std::fs::read_to_string(&secrets)
+                .unwrap()
+                .contains("access-")
+        );
 
         // Signing in again puts it right, for the agent already at work too.
         f.hub.command(Command::SignInServer { id });
         let servers = f.servers(|servers| servers[0].sign_in_url.is_some()).await;
-        assert!(browse(servers[0].sign_in_url.as_deref().unwrap()).await.contains("Signed in"));
-        f.servers(|servers| servers[0].signed_in && !servers[0].checking && !servers[0].checks.is_empty())
-            .await;
+        assert!(
+            browse(servers[0].sign_in_url.as_deref().unwrap())
+                .await
+                .contains("Signed in")
+        );
+        f.servers(|servers| {
+            servers[0].signed_in && !servers[0].checking && !servers[0].checks.is_empty()
+        })
+        .await;
         assert_eq!(reach_through(&given, "tools/list").await.0, 200);
 
         // Signed out, what was kept goes and nothing is passed on.
         f.hub.command(Command::SignOutServer { id });
         f.servers(|servers| !servers[0].signed_in).await;
-        assert!(!std::fs::read_to_string(&secrets).unwrap().contains("access-"));
+        assert!(
+            !std::fs::read_to_string(&secrets)
+                .unwrap()
+                .contains("access-")
+        );
         assert_eq!(reach_through(&given, "tools/list").await.0, 401);
     }
 
@@ -9005,14 +9311,23 @@ mod tests {
         let service = service(false).await;
         let mut f = fixture();
         f.save(None, signed_in_to("closed", &service.url()));
-        assert!(f.notice().await.contains("does not let an app introduce itself"));
-        let servers = f.servers(|servers| servers[0].sign_in_problem.is_some()).await;
+        assert!(
+            f.notice()
+                .await
+                .contains("does not let an app introduce itself")
+        );
+        let servers = f
+            .servers(|servers| servers[0].sign_in_problem.is_some())
+            .await;
         assert!(!servers[0].signing_in && !servers[0].signed_in);
         let id = servers[0].server.id;
 
         // Given the application as the service knows it, the sign-in gets as far as the page.
         let mut known = signed_in_to("closed", &service.url());
-        if let ReachDraft::Url { sign_in, headers, .. } = &mut known.reach {
+        if let ReachDraft::Url {
+            sign_in, headers, ..
+        } = &mut known.reach
+        {
             headers[0].value = None;
             *sign_in = Some(crate::servers::SignInDraft {
                 client_id: Some("known".into()),
@@ -9027,7 +9342,10 @@ mod tests {
         assert!(page.contains("client_id=known"), "{page}");
         // The secret is kept, and said to be, without being shown.
         let shown = serde_json::to_string(&servers).unwrap();
-        assert!(shown.contains("\"secret\":true") && !shown.contains("s3cret"), "{shown}");
+        assert!(
+            shown.contains("\"secret\":true") && !shown.contains("s3cret"),
+            "{shown}"
+        );
 
         // Called off: nothing is left waiting for the browser.
         f.hub.command(Command::CancelServerSignIn { id });
@@ -9066,7 +9384,10 @@ mod tests {
         assert!(f.hub.snapshot().await.unwrap().servers.is_empty());
         assert!(!f.dir.path().join("board.secrets.json").exists());
 
-        f.save(None, at("linear", "https://mcp.linear.app/mcp", Some("lin_k3y")));
+        f.save(
+            None,
+            at("linear", "https://mcp.linear.app/mcp", Some("lin_k3y")),
+        );
         let id = f.tried(1).await[0].server.id;
         // A second one may not take its name.
         f.save(None, at("Linear", "https://other.test/mcp", None));
@@ -9078,7 +9399,10 @@ mod tests {
         changed.trusted = true;
         changed.reach = ReachDraft::Url {
             url: "https://mcp.linear.app/v2".into(),
-            headers: vec![secret("Authorization", None), secret("X-Team", Some("blue"))],
+            headers: vec![
+                secret("Authorization", None),
+                secret("X-Team", Some("blue")),
+            ],
             sign_in: None,
         };
         f.save(Some(id), changed);
@@ -9110,9 +9434,11 @@ mod tests {
         f.hub.command(Command::DeleteServer { id });
         assert!(f.servers(|_| true).await.is_empty());
         assert!(!f.dir.path().join("board.secrets.json").exists());
-        assert!(!std::fs::read_to_string(f.dir.path().join("board.json"))
-            .unwrap()
-            .contains("tracker"));
+        assert!(
+            !std::fs::read_to_string(f.dir.path().join("board.json"))
+                .unwrap()
+                .contains("tracker")
+        );
         // A new one never gets the number of one that was forgotten, nor what that one kept.
         f.save(None, at("fresh", "https://example.test/mcp", None));
         assert!(f.tried(1).await[0].server.id > id);
@@ -9148,17 +9474,28 @@ mod tests {
         let aside = set_aside(&dir);
         assert_eq!(aside.len(), 2, "{aside:?}");
         let kept = aside.iter().find(|name| name.contains("secrets")).unwrap();
-        assert!(std::fs::read_to_string(dir.path().join(kept)).unwrap().contains("old-k3y"));
+        assert!(
+            std::fs::read_to_string(dir.path().join(kept))
+                .unwrap()
+                .contains("old-k3y")
+        );
 
         // The file itself cannot be read: said, kept aside, and the servers are still there
         // to be given their keys again.
         let mut f = fixture();
-        f.save(None, at("linear", "https://mcp.linear.app/mcp", Some("lin_k3y")));
+        f.save(
+            None,
+            at("linear", "https://mcp.linear.app/mcp", Some("lin_k3y")),
+        );
         f.tried(1).await;
         f.hub.shutdown().await;
         std::fs::write(f.dir.path().join("board.secrets.json"), "{ not json").unwrap();
         let snapshot = start(&f.dir).snapshot().await.unwrap();
-        assert!(snapshot.warnings[0].contains("needs entering again"), "{:?}", snapshot.warnings);
+        assert!(
+            snapshot.warnings[0].contains("needs entering again"),
+            "{:?}",
+            snapshot.warnings
+        );
         assert_eq!(set_aside(&f.dir).len(), 1);
         let problem = snapshot.servers[0].problem.as_deref().unwrap();
         assert!(problem.contains("header Authorization"), "{problem}");
@@ -9233,7 +9570,9 @@ mod tests {
         };
         f.save(None, at("linear", "https://mcp.linear.app/mcp", None));
         // It is said at once, while the others are still trying: there is nothing to wait for.
-        let servers = f.servers(|servers| servers.len() == 1 && servers[0].checking).await;
+        let servers = f
+            .servers(|servers| servers.len() == 1 && servers[0].checking)
+            .await;
         let said = |servers: &[ServerView]| -> Vec<(String, bool, usize)> {
             servers[0]
                 .checks
@@ -9258,7 +9597,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_server_being_tried_is_not_tried_again_on_top() {
         let mut f = fixture();
-        let tries = |f: &Fixture| TRIES.lock().unwrap().get(f.dir.path()).copied().unwrap_or(0);
+        let tries = |f: &Fixture| {
+            TRIES
+                .lock()
+                .unwrap()
+                .get(f.dir.path())
+                .copied()
+                .unwrap_or(0)
+        };
         f.save(None, at("linear", "https://mcp.linear.app/mcp", None));
         f.servers(|servers| servers.len() == 1 && servers[0].checking)
             .await;
@@ -9287,7 +9633,11 @@ mod tests {
         let mut f = fixture();
         f.save(
             None,
-            at("refused", "https://mcp.example.com/s/k3y-in-the-address/mcp", None),
+            at(
+                "refused",
+                "https://mcp.example.com/s/k3y-in-the-address/mcp",
+                None,
+            ),
         );
         let servers = f.tried(1).await;
         for check in &servers[0].checks {
@@ -9313,7 +9663,10 @@ mod tests {
             .collect();
         assert_eq!(
             said,
-            [Some("claude could not start it."), Some("codex could not start it.")]
+            [
+                Some("claude could not start it."),
+                Some("codex could not start it.")
+            ]
         );
         assert!(servers[0].checks.iter().all(|check| check.tools.is_empty()));
         assert!(servers[0].checks.iter().all(|check| check.label == "Fake"));
@@ -9322,7 +9675,9 @@ mod tests {
         f.save(None, at("linear", "https://mcp.linear.app/mcp", None));
         f.tried(2).await;
         f.hub.command(Command::CheckServers { id: None });
-        let servers = f.servers(|servers| servers.iter().all(|s| s.checking)).await;
+        let servers = f
+            .servers(|servers| servers.iter().all(|s| s.checking))
+            .await;
         assert!(servers.iter().all(|server| server.checks.is_empty()));
         let servers = f.tried(2).await;
         assert!(servers[0].checks[0].problem.is_some());
@@ -9553,7 +9908,10 @@ mod tests {
         );
         for (sent, command) in [
             ("sign_in_server", Command::SignInServer { id: 2 }),
-            ("cancel_server_sign_in", Command::CancelServerSignIn { id: 2 }),
+            (
+                "cancel_server_sign_in",
+                Command::CancelServerSignIn { id: 2 },
+            ),
             ("sign_out_server", Command::SignOutServer { id: 2 }),
         ] {
             assert_eq!(

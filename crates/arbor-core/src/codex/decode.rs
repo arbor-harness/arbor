@@ -1543,7 +1543,8 @@ fn summarize_arguments(tool: &str, arguments: &Value) -> String {
 }
 
 fn rate_limit(limits: &Value, out: &mut Output) {
-    out.events.extend(limits_from(limits).map(AgentEvent::RateLimit));
+    out.events
+        .extend(limits_from(limits).map(AgentEvent::RateLimit));
 }
 
 /// The limits the app server reports, whether in passing or when asked. `None` without a

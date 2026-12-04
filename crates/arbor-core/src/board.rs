@@ -133,7 +133,11 @@ impl TeamDesign {
         }
         // A stage may name a library agent as it would a worker.
         let mut everyone = self.workers.clone();
-        everyone.extend(library::used(self, library).into_iter().map(LibraryAgent::role));
+        everyone.extend(
+            library::used(self, library)
+                .into_iter()
+                .map(LibraryAgent::role),
+        );
         crate::plan::problem(&self.stages, &everyone)
     }
 }
@@ -625,7 +629,10 @@ impl Board {
     /// twice, by either, so the secrets kept for one that was removed cannot become another's.
     pub fn new_server_id(&mut self) -> u64 {
         let servers = self.servers.iter().map(|s| s.id);
-        let highest = servers.chain(self.local.iter().map(|m| m.id)).max().unwrap_or(0);
+        let highest = servers
+            .chain(self.local.iter().map(|m| m.id))
+            .max()
+            .unwrap_or(0);
         self.next_server_id = self.next_server_id.max(highest) + 1;
         self.next_server_id
     }
@@ -681,7 +688,12 @@ impl Board {
             }
             card.team.library.retain(|used| *used != id);
             // Unless a worker of the team's own has taken the name since.
-            if !card.team.workers.iter().any(|worker| worker.name == gone.name) {
+            if !card
+                .team
+                .workers
+                .iter()
+                .any(|worker| worker.name == gone.name)
+            {
                 for stage in &mut card.team.stages {
                     stage.workers.retain(|name| *name != gone.name);
                 }
@@ -717,7 +729,11 @@ impl Board {
 
     /// Keep `workflow`, in place of the one with its id if there is one.
     pub fn save_workflow(&mut self, workflow: Workflow) {
-        match self.workflows.iter_mut().find(|other| other.id == workflow.id) {
+        match self
+            .workflows
+            .iter_mut()
+            .find(|other| other.id == workflow.id)
+        {
             Some(kept) => *kept = workflow,
             None => self.workflows.push(workflow),
         }
@@ -753,7 +769,9 @@ impl Board {
     /// The ids of everything a secret may be kept for: the tool servers, and the local models.
     pub fn kept_for(&self) -> Vec<u64> {
         let servers = self.servers.iter().map(|server| server.id);
-        servers.chain(self.local.iter().map(|model| model.id)).collect()
+        servers
+            .chain(self.local.iter().map(|model| model.id))
+            .collect()
     }
 
     pub fn remove_server(&mut self, id: u64) -> bool {
@@ -1081,7 +1099,10 @@ mod tests {
         assert_eq!(card.session, None);
         // It is kept with where it was had, for telling the next architect what was said.
         let moved = card.moved_from.clone().unwrap();
-        assert_eq!((moved.provider.as_str(), moved.session.as_deref()), ("claude", Some("abc")));
+        assert_eq!(
+            (moved.provider.as_str(), moved.session.as_deref()),
+            ("claude", Some("abc"))
+        );
         assert!(card.has_conversation());
 
         // On to a third with nothing said on the second, it is still the first's.

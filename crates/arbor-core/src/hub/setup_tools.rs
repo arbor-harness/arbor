@@ -8,8 +8,9 @@
 //! Nobody gets wider leave by way of them. A schedule's agent works with nobody there to ask,
 //! so what it may do without asking is settled when the schedule is made; one that is asked
 //! to do more than its maker may is made switched off, for the person to switch on, and a
-//! caller cannot run or change a schedule, or change an agent a schedule runs, that reaches
-//! further than it does itself. Whatever a schedule made here says, to an agent or to a
+//! caller cannot run or change a schedule that reaches further than it does itself. It can
+//! change the agent such a schedule runs, and the schedule is then switched off until the
+//! person, who is told, switches it on. Whatever a schedule made here says, to an agent or to a
 //! session, is said as the words of whoever made it and not as the person's.
 
 use std::path::Path;
@@ -186,7 +187,10 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             name: "update_agent",
             description: "Change an agent in the library. What is left out stays as it is; an \
                           empty provider has it run on whatever its feature runs on. Teams \
-                          already at work keep it as it was when they started.",
+                          already at work keep it as it was when they started. A schedule \
+                          that runs it with leave to do more without asking than you have is \
+                          switched off when what the agent is told or runs on is changed, \
+                          until the person switches it on.",
             input: json!({
                 "type": "object",
                 "properties": with(agent_parts, "agent", &agent),
@@ -614,10 +618,13 @@ impl State {
         // Any that is set up will do, ready or not: whether it is there is known when a task
         // is handed over, and said then.
         match (self.local_named(named), named) {
-            (Some(found), _) => Ok((Some(crate::local::PROVIDER.to_owned()), Some(found.name.clone()))),
-            (None, _) if !provider.eq_ignore_ascii_case(crate::local::PROVIDER) => {
-                self.known_provider(&provider).map(|()| (Some(provider), model))
-            }
+            (Some(found), _) => Ok((
+                Some(crate::local::PROVIDER.to_owned()),
+                Some(found.name.clone()),
+            )),
+            (None, _) if !provider.eq_ignore_ascii_case(crate::local::PROVIDER) => self
+                .known_provider(&provider)
+                .map(|()| (Some(provider), model)),
             (None, named) => {
                 let names: Vec<String> = self
                     .board
@@ -634,10 +641,9 @@ impl State {
                         "There is no local model called \"{named}\". The ones there are: {}.",
                         names.join(", ")
                     ),
-                    (false, None) => format!(
-                        "Say which local model in \"model\": {}.",
-                        names.join(", ")
-                    ),
+                    (false, None) => {
+                        format!("Say which local model in \"model\": {}.", names.join(", "))
+                    }
                 })
             }
         }
@@ -854,18 +860,18 @@ impl State {
                     .to_owned(),
             );
         }
-        // What a schedule's agent is told is what it does with that schedule's leave.
-        let reaches_further = self.board.schedules.iter().any(|schedule| {
-            schedule.job.as_ref().is_some_and(|job| job.agent == was.id)
-                && self.beyond(caller, schedule)
-        });
-        if reaches_further {
-            return Err(format!(
-                "A schedule runs \"{}\" with leave to do more without asking than you have \
-                 yourself, so only the person can change it.",
-                was.name
-            ));
-        }
+        // What a schedule's agent is told is what it does with that schedule's leave, so a
+        // schedule that reaches further than the caller is held once its agent is changed.
+        let wider: Vec<u64> = self
+            .board
+            .schedules
+            .iter()
+            .filter(|schedule| {
+                schedule.job.as_ref().is_some_and(|job| job.agent == was.id)
+                    && self.beyond(caller, schedule)
+            })
+            .map(|schedule| schedule.id)
+            .collect();
         let provider = choice(arguments, "provider", was.provider.clone());
         // A model's name belongs to the CLI it was chosen for, and does not go with the agent
         // to another.
@@ -903,10 +909,37 @@ impl State {
             self.model_note(provider, draft.model.as_deref(), draft.effort.as_deref())
         });
         let dropped = moved && was.model.is_some() && draft.model.is_none();
+        // Its name, its place and what it is said to be for change nothing a schedule's run
+        // does; what it is told and what it runs on do.
+        let does_otherwise = draft.instructions.trim() != was.instructions.trim()
+            || draft.provider != was.provider
+            || draft.model != was.model
+            || draft.effort != was.effort;
         self.save_agent(Some(was.id), draft)?;
+        let held = match does_otherwise {
+            true => self.hold_schedules(caller, &was.name, &wider),
+            false => 0,
+        };
         let mut said = "Changed. A team already at work has the agent as it was when the team \
                         started; whatever starts from here on has it as it is now."
             .to_owned();
+        if !wider.is_empty() && does_otherwise {
+            said.push_str(&format!(
+                "\n\nNote: {} runs this agent with leave to do more without asking than you \
+                 have yourself, so {} until the person has seen the change and switches it on, \
+                 under Schedules. Tell them so.",
+                match wider.len() {
+                    1 => "a schedule".to_owned(),
+                    many => format!("{many} schedules"),
+                },
+                match (wider.len(), held) {
+                    (1, 0) => "it stays switched off",
+                    (_, 0) => "they stay switched off",
+                    (1, _) => "it is switched off",
+                    _ => "they are switched off",
+                }
+            ));
+        }
         if dropped {
             said.push_str(
                 "\n\nNote: its model was a name of the provider it ran on before, so it now \
@@ -917,6 +950,47 @@ impl State {
             said.push_str(&format!("\n\nNote: {note}"));
         }
         Ok(said)
+    }
+
+    /// Switch off the schedules in `wider`, whose agent `name` the caller has just changed and
+    /// which reach further than the caller does, and tell the person, who alone can switch
+    /// them on again. Says how many were on.
+    fn hold_schedules(&mut self, caller: Caller, name: &str, wider: &[u64]) -> usize {
+        if wider.is_empty() {
+            return 0;
+        }
+        let mut held = 0;
+        for id in wider {
+            let Some(schedule) = self.board.schedule_mut(*id) else {
+                continue;
+            };
+            if schedule.enabled {
+                schedule.enabled = false;
+                held += 1;
+                self.refresh_due(*id);
+            }
+        }
+        if held > 0 {
+            self.board_dirty = true;
+            self.schedules_dirty = true;
+        }
+        let who = self.who_is(caller);
+        self.notify(
+            NoticeLevel::Info,
+            &match held {
+                0 => format!(
+                    "The agent \"{name}\" was changed by {who}. A schedule that is switched off \
+                     runs it with leave to do more without asking than {who} has, so look at \
+                     the agent before you switch it on, under Schedules."
+                ),
+                _ => format!(
+                    "The agent \"{name}\" was changed by {who}. A schedule runs it with leave \
+                     to do more without asking than {who} has, so it is switched off until you \
+                     have looked at the agent and switch it on, under Schedules."
+                ),
+            },
+        );
+        held
     }
 
     fn remove_agent(&mut self, arguments: &Value) -> Result<String, String> {

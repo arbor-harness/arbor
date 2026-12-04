@@ -73,7 +73,9 @@ pub fn prompt(
     } else {
         ",\n  \"library\": [\"the-name-of-a-library-agent\"]"
     };
-    let local = local.map(|local| format!("{local}\n\n")).unwrap_or_default();
+    let local = local
+        .map(|local| format!("{local}\n\n"))
+        .unwrap_or_default();
     format!(
         "You are going to lead the work on a feature in this folder as its architect: you plan \
          it, hand tasks to workers, check what comes back, and talk to the person. Before any of \
@@ -144,7 +146,11 @@ pub fn read(
             .find(|agent| agent.name.eq_ignore_ascii_case(called))
     };
     let mut wanted: Vec<&LibraryAgent> = Vec::new();
-    for agent in reply.library.iter().filter_map(|name| in_library(&text(name))) {
+    for agent in reply
+        .library
+        .iter()
+        .filter_map(|name| in_library(&text(name)))
+    {
         if !wanted.iter().any(|other| other.id == agent.id) {
             wanted.push(agent);
         }
@@ -341,8 +347,16 @@ mod tests {
         assert!(!asked.contains("local model"));
 
         // With models on the person's own computer, it is told what to leave to them.
-        let asked = prompt("Add a dark theme.", &[], &[], Some("This computer runs local models: `tiny`."));
-        assert!(asked.contains("\nThis computer runs local models: `tiny`.\n\nStages are the order"), "{asked}");
+        let asked = prompt(
+            "Add a dark theme.",
+            &[],
+            &[],
+            Some("This computer runs local models: `tiny`."),
+        );
+        assert!(
+            asked.contains("\nThis computer runs local models: `tiny`.\n\nStages are the order"),
+            "{asked}"
+        );
     }
 
     #[test]
@@ -460,7 +474,10 @@ mod tests {
             asked.contains("- \"unwanted\": What unwanted is for.\n\nStages are the order"),
             "{asked}"
         );
-        assert!(asked.contains("\"library\": [\"the-name-of-a-library-agent\"]"), "{asked}");
+        assert!(
+            asked.contains("\"library\": [\"the-name-of-a-library-agent\"]"),
+            "{asked}"
+        );
         // With nothing in the library, nothing is said of one.
         assert!(!prompt("Add a dark theme.", &models(), &[], None).contains("library"));
 

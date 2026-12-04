@@ -170,7 +170,10 @@ async fn models_of(
         })
         .collect();
     // Each runtime signs the models it lists in its own way.
-    let owner = entries.first().and_then(|entry| entry["owned_by"].as_str()).unwrap_or_default();
+    let owner = entries
+        .first()
+        .and_then(|entry| entry["owned_by"].as_str())
+        .unwrap_or_default();
     let label = match owner.to_lowercase().as_str() {
         "library" | "ollama" => Some("Ollama"),
         "llamacpp" | "llama.cpp" => Some("llama.cpp"),
@@ -204,7 +207,9 @@ async fn ollama_details(http: &Client, url: &str, models: &mut [FoundModel]) {
         let Some(model) = models.iter_mut().find(|model| model.id == name) else {
             continue;
         };
-        model.elsewhere = entry["remote_host"].as_str().is_some_and(|host| !host.is_empty());
+        model.elsewhere = entry["remote_host"]
+            .as_str()
+            .is_some_and(|host| !host.is_empty());
         let details = &entry["details"];
         let note: Vec<&str> = [&details["parameter_size"], &details["quantization_level"]]
             .into_iter()
@@ -217,7 +222,12 @@ async fn ollama_details(http: &Client, url: &str, models: &mut [FoundModel]) {
     }
 }
 
-async fn get(http: &Client, url: &str, key: Option<&str>, within: Duration) -> Result<Value, String> {
+async fn get(
+    http: &Client,
+    url: &str,
+    key: Option<&str>,
+    within: Duration,
+) -> Result<Value, String> {
     let site = crate::agent::origin(url);
     let mut request = http.get(url).timeout(within);
     if let Some(key) = key.filter(|key| !key.is_empty()) {
@@ -232,11 +242,22 @@ async fn get(http: &Client, url: &str, key: Option<&str>, within: Duration) -> R
     })?;
     match response.status().as_u16() {
         200..300 => {}
-        401 | 403 => return Err(format!("The server at {site} wants a key, or does not take this one.")),
-        404 => return Err(format!("The server at {site} has no list of models at this address.")),
+        401 | 403 => {
+            return Err(format!(
+                "The server at {site} wants a key, or does not take this one."
+            ));
+        }
+        404 => {
+            return Err(format!(
+                "The server at {site} has no list of models at this address."
+            ));
+        }
         status => return Err(format!("The server at {site} answered {status}.")),
     }
-    let body = response.bytes().await.map_err(|_| format!("The answer from {site} broke off."))?;
+    let body = response
+        .bytes()
+        .await
+        .map_err(|_| format!("The answer from {site} broke off."))?;
     serde_json::from_slice(&body).map_err(|_| {
         format!("Something answers at {site}, but not with a list of models. Is that a model server's address?")
     })
@@ -321,7 +342,9 @@ pub async fn try_model(http: &Client, at: &Endpoint, effort: Option<&str>) -> Tr
     }
 
     // How fast it writes, now that it is loaded: from its first word to its last.
-    let count = [json!({ "role": "user", "content": "Count from 1 to 40, with a space between the numbers." })];
+    let count = [
+        json!({ "role": "user", "content": "Count from 1 to 40, with a space between the numbers." }),
+    ];
     let ask = Ask {
         messages: &count,
         tools: &[],
@@ -333,8 +356,10 @@ pub async fn try_model(http: &Client, at: &Endpoint, effort: Option<&str>) -> Tr
     let mut heard = |_: Piece<'_>| {
         first.get_or_insert_with(Instant::now);
     };
-    if let Ok(Ok(reply)) = tokio::time::timeout(TRY, chat::complete(http, at, ask, &mut heard)).await
-        && let (Some(first), Some(written)) = (first, reply.tokens_out.filter(|written| *written >= 8))
+    if let Ok(Ok(reply)) =
+        tokio::time::timeout(TRY, chat::complete(http, at, ask, &mut heard)).await
+        && let (Some(first), Some(written)) =
+            (first, reply.tokens_out.filter(|written| *written >= 8))
     {
         let took = first.elapsed().as_secs_f64();
         if took > 0.05 {
@@ -361,16 +386,20 @@ pub async fn try_model(http: &Client, at: &Endpoint, effort: Option<&str>) -> Tr
 /// Ollama does, and only of a model it has loaded: it gives a model far less room than the
 /// model could use unless it is told otherwise.
 pub(crate) async fn room_of(http: &Client, at: &Endpoint) -> Option<u64> {
-    let running = get(http, &format!("{}/api/ps", ollama_root(&at.url)), None, LOOK).await.ok()?;
-    running["models"]
-        .as_array()?
-        .iter()
-        .find(|model| {
-            [&model["name"], &model["model"]]
-                .into_iter()
-                .filter_map(Value::as_str)
-                .any(|name| same_model(name, &at.model))
-        })?["context_length"]
+    let running = get(
+        http,
+        &format!("{}/api/ps", ollama_root(&at.url)),
+        None,
+        LOOK,
+    )
+    .await
+    .ok()?;
+    running["models"].as_array()?.iter().find(|model| {
+        [&model["name"], &model["model"]]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .any(|name| same_model(name, &at.model))
+    })?["context_length"]
         .as_u64()
 }
 
@@ -385,7 +414,8 @@ mod tests {
     /// A pretend Ollama: its list of models in both of the ways it gives it, and what it is
     /// running. Returns where it takes chat completions from.
     fn ollama(room: u64) -> String {
-        let listener = std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let listener =
+            std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         let listener = tokio::net::TcpListener::from_std(listener).unwrap();
@@ -431,10 +461,22 @@ mod tests {
         assert_eq!(
             found.models,
             [
-                FoundModel { id: "qwen3:4b".into(), note: Some("4.0B, Q4_K_M".into()), elsewhere: false },
+                FoundModel {
+                    id: "qwen3:4b".into(),
+                    note: Some("4.0B, Q4_K_M".into()),
+                    elsewhere: false
+                },
                 // Passed on to a service elsewhere: not this computer's own.
-                FoundModel { id: "kimi:cloud".into(), note: Some("1T".into()), elsewhere: true },
-                FoundModel { id: "tiny:latest".into(), note: None, elsewhere: false },
+                FoundModel {
+                    id: "kimi:cloud".into(),
+                    note: Some("1T".into()),
+                    elsewhere: true
+                },
+                FoundModel {
+                    id: "tiny:latest".into(),
+                    note: None,
+                    elsewhere: false
+                },
             ]
         );
 
@@ -442,12 +484,26 @@ mod tests {
         let plain = stand_in::serve(Vec::new());
         let found = models_at(&http, &plain.url, None).await.unwrap();
         assert_eq!(found.label, "A model server");
-        assert_eq!(found.models, [FoundModel { id: "stand-in".into(), note: None, elsewhere: false }]);
+        assert_eq!(
+            found.models,
+            [FoundModel {
+                id: "stand-in".into(),
+                note: None,
+                elsewhere: false
+            }]
+        );
 
-        let nobody = models_at(&http, "http://127.0.0.1:1/v1", None).await.unwrap_err();
-        assert!(nobody.contains("Nothing is answering at http://127.0.0.1:1"), "{nobody}");
+        let nobody = models_at(&http, "http://127.0.0.1:1/v1", None)
+            .await
+            .unwrap_err();
+        assert!(
+            nobody.contains("Nothing is answering at http://127.0.0.1:1"),
+            "{nobody}"
+        );
         // Something that is not a model server at all.
-        let wrong = models_at(&http, &format!("{}/chat", plain.url), None).await.unwrap_err();
+        let wrong = models_at(&http, &format!("{}/chat", plain.url), None)
+            .await
+            .unwrap_err();
         assert!(wrong.contains("no list of models"), "{wrong}");
     }
 
@@ -455,15 +511,33 @@ mod tests {
     async fn a_model_is_there_or_what_is_wrong_is_said() {
         let http = chat::client().unwrap();
         let url = ollama(4096);
-        let at = |model: &str| Endpoint { url: url.clone(), model: model.into(), key: None };
+        let at = |model: &str| Endpoint {
+            url: url.clone(),
+            model: model.into(),
+            key: None,
+        };
         assert_eq!(reach(&http, &at("qwen3:4b")).await, Ok(()));
         // With or without the tag Ollama leaves off.
         assert_eq!(reach(&http, &at("tiny")).await, Ok(()));
         assert_eq!(reach(&http, &at("QWEN3:4b")).await, Ok(()));
         let missing = reach(&http, &at("inkling-2-mini")).await.unwrap_err();
-        assert!(missing.contains("no model called inkling-2-mini. It has: qwen3:4b, kimi:cloud, tiny:latest."), "{missing}");
-        let gone = Endpoint { url: "http://127.0.0.1:1/v1".into(), model: "m".into(), key: None };
-        assert!(reach(&http, &gone).await.unwrap_err().contains("Nothing is answering"));
+        assert!(
+            missing.contains(
+                "no model called inkling-2-mini. It has: qwen3:4b, kimi:cloud, tiny:latest."
+            ),
+            "{missing}"
+        );
+        let gone = Endpoint {
+            url: "http://127.0.0.1:1/v1".into(),
+            model: "m".into(),
+            key: None,
+        };
+        assert!(
+            reach(&http, &gone)
+                .await
+                .unwrap_err()
+                .contains("Nothing is answering")
+        );
     }
 
     #[tokio::test]
@@ -489,30 +563,58 @@ mod tests {
         assert_eq!(server.left(), 0);
 
         // Its server will not give it tools at all.
-        let server = stand_in::serve(vec![Turn::Fails(400, r#"{"error":{"message":"stand-in does not support tools"}}"#.into())]);
+        let server = stand_in::serve(vec![Turn::Fails(
+            400,
+            r#"{"error":{"message":"stand-in does not support tools"}}"#.into(),
+        )]);
         let tried = try_model(&http, &server.endpoint(), None).await;
         assert_eq!(tried.tools, Some(false));
         assert!(tried.problem.unwrap().contains("cannot be given tools"));
 
         // Something else is wrong: nothing is concluded about tools.
-        let server = stand_in::serve(vec![
-            Turn::Fails(500, r#"{"error":{"message":"out of memory"}}"#.into()),
-        ]);
+        let server = stand_in::serve(vec![Turn::Fails(
+            500,
+            r#"{"error":{"message":"out of memory"}}"#.into(),
+        )]);
         let tried = try_model(&http, &server.endpoint(), None).await;
         assert_eq!(tried.tools, None);
-        assert_eq!(tried.problem.as_deref(), Some("out of memory (the server answered 500)"));
+        assert_eq!(
+            tried.problem.as_deref(),
+            Some("out of memory (the server answered 500)")
+        );
     }
 
     #[tokio::test]
     async fn too_little_room_in_ollama_is_pointed_out() {
         let http = chat::client().unwrap();
-        let at = |room| Endpoint { url: ollama(room), model: "stand-in".into(), key: None };
+        let at = |room| Endpoint {
+            url: ollama(room),
+            model: "stand-in".into(),
+            key: None,
+        };
         assert_eq!(room_of(&http, &at(4096)).await, Some(4096));
-        assert_eq!(room_of(&http, &Endpoint { model: "other".into(), ..at(4096) }).await, None);
+        assert_eq!(
+            room_of(
+                &http,
+                &Endpoint {
+                    model: "other".into(),
+                    ..at(4096)
+                }
+            )
+            .await,
+            None
+        );
         // Not Ollama: nothing to ask.
         let plain = stand_in::serve(Vec::new());
         assert_eq!(room_of(&http, &plain.endpoint()).await, None);
-        assert_eq!(ollama_root("http://127.0.0.1:11434/v1"), "http://127.0.0.1:11434");
-        assert!(same_model("tiny:latest", "tiny") && same_model("Tiny", "tiny:latest") && !same_model("tiny:4b", "tiny"));
+        assert_eq!(
+            ollama_root("http://127.0.0.1:11434/v1"),
+            "http://127.0.0.1:11434"
+        );
+        assert!(
+            same_model("tiny:latest", "tiny")
+                && same_model("Tiny", "tiny:latest")
+                && !same_model("tiny:4b", "tiny")
+        );
     }
 }

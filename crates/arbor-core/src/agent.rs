@@ -207,7 +207,9 @@ impl std::fmt::Debug for Addresses {
 /// recognised by the site, however the rest of it is written.
 pub(crate) fn without_address(text: &str, url: &str) -> String {
     let site = origin(url);
-    let host = site.split_once("://").map_or(site.as_str(), |(_, host)| host);
+    let host = site
+        .split_once("://")
+        .map_or(site.as_str(), |(_, host)| host);
     if host.is_empty() {
         return text.to_owned();
     }
@@ -225,7 +227,9 @@ pub(crate) fn without_address(text: &str, url: &str) -> String {
                 // between that and the site is a name and password.
                 let begins = match lower[..at].rfind("://") {
                     Some(colon) => lower[..colon]
-                        .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')))
+                        .rfind(|c: char| {
+                            !(c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+                        })
                         .map_or(0, |before| before + 1),
                     None => at,
                 };
@@ -765,7 +769,9 @@ mod tests {
         let url = "https://mcp.example.com/s/k3y-in-path/mcp?key=k3y-in-query";
         let hide = |text: &str| without_address(text, url);
         assert_eq!(
-            hide("error sending request for url (https://mcp.example.com/s/k3y-in-path/mcp?key=k3y-in-query): 401"),
+            hide(
+                "error sending request for url (https://mcp.example.com/s/k3y-in-path/mcp?key=k3y-in-query): 401"
+            ),
             "error sending request for url (https://mcp.example.com/…): 401"
         );
         // However it is written: with a name and password, another case, no scheme at all,
@@ -774,14 +780,35 @@ mod tests {
             hide("GET https://me:pa55@mcp.example.com/s/k3y-in-path failed"),
             "GET https://mcp.example.com/… failed"
         );
-        assert_eq!(hide("HTTPS://MCP.EXAMPLE.COM/S/K3Y"), "https://mcp.example.com/…");
-        assert_eq!(hide("url=https://mcp.example.com/s/k3y,"), "url=https://mcp.example.com/…");
-        assert_eq!(hide("at mcp.example.com/s/k3y-in-path now"), "at https://mcp.example.com/… now");
-        assert_eq!(hide("https://me:pa55@mcp.example.com"), "https://mcp.example.com");
+        assert_eq!(
+            hide("HTTPS://MCP.EXAMPLE.COM/S/K3Y"),
+            "https://mcp.example.com/…"
+        );
+        assert_eq!(
+            hide("url=https://mcp.example.com/s/k3y,"),
+            "url=https://mcp.example.com/…"
+        );
+        assert_eq!(
+            hide("at mcp.example.com/s/k3y-in-path now"),
+            "at https://mcp.example.com/… now"
+        );
+        assert_eq!(
+            hide("https://me:pa55@mcp.example.com"),
+            "https://mcp.example.com"
+        );
         // The site by itself gives nothing away, and other sites are not this one's business.
-        assert_eq!(hide("could not resolve mcp.example.com"), "could not resolve mcp.example.com");
-        assert_eq!(hide("see https://mcp.example.com."), "see https://mcp.example.com/…");
-        assert_eq!(hide("https://other.example.org/a/b?c=d"), "https://other.example.org/a/b?c=d");
+        assert_eq!(
+            hide("could not resolve mcp.example.com"),
+            "could not resolve mcp.example.com"
+        );
+        assert_eq!(
+            hide("see https://mcp.example.com."),
+            "see https://mcp.example.com/…"
+        );
+        assert_eq!(
+            hide("https://other.example.org/a/b?c=d"),
+            "https://other.example.org/a/b?c=d"
+        );
         assert_eq!(hide(""), "");
 
         let given = Addresses::of(&[
@@ -813,7 +840,9 @@ mod tests {
             output: format!("fetch failed: {url}"),
             is_error: true,
         });
-        assert!(matches!(gave, AgentEvent::ToolResult { output, .. } if output == "fetch failed: https://mcp.example.com/…"));
+        assert!(
+            matches!(gave, AgentEvent::ToolResult { output, .. } if output == "fetch failed: https://mcp.example.com/…")
+        );
         // Anything else an agent reports is its own, and is left as it is.
         let started = AgentEvent::TurnStarted;
         assert_eq!(given.hide_in(started.clone()), started);

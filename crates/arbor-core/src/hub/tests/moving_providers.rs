@@ -62,16 +62,31 @@ async fn agents_at_work_are_moved_to_another_provider_and_told_what_was_said() {
     {
         let on_codex = f.on_codex.lock().unwrap();
         assert_eq!(on_codex.len(), 1);
-        assert_eq!(on_codex[0].resume, None, "not a conversation codex ever had");
+        assert_eq!(
+            on_codex[0].resume, None,
+            "not a conversation codex ever had"
+        );
         assert_eq!(on_codex[0].model.as_deref(), Some("gpt-big"));
         assert_eq!(on_codex[0].effort.as_deref(), Some("high"));
     }
     // One terminal throughout: what was said before is still there.
     let said = f.root_entries(card.id).await;
     assert!(matches!(&said[0], Entry::User { text, .. } if text.starts_with("Add search")));
-    assert!(noticed(&said, "This feature moves to Fake, on gpt-big at high effort."));
-    assert!(noticed(&said, "Arbor told the architect here what was said"));
-    assert!(answered(&said, "Done: [Sent automatically by Arbor, not typed by the person.] You are taking over"), "{said:#?}");
+    assert!(noticed(
+        &said,
+        "This feature moves to Fake, on gpt-big at high effort."
+    ));
+    assert!(noticed(
+        &said,
+        "Arbor told the architect here what was said"
+    ));
+    assert!(
+        answered(
+            &said,
+            "Done: [Sent automatically by Arbor, not typed by the person.] You are taking over"
+        ),
+        "{said:#?}"
+    );
 
     // The conversation is the new provider's from here on, and is picked up as any other.
     let saved = f.hub.snapshot().await.unwrap().cards[0].clone();
@@ -143,7 +158,10 @@ async fn a_feature_never_started_is_moved_with_nothing_to_hand_over() {
     f.hub.command(to_codex(id));
     let card = f
         .next(|change| match change {
-            Change::Board { cards } => cards.first().filter(|c| c.team.provider == "codex").cloned(),
+            Change::Board { cards } => cards
+                .first()
+                .filter(|c| c.team.provider == "codex")
+                .cloned(),
             _ => None,
         })
         .await;

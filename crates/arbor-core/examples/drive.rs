@@ -24,8 +24,8 @@ use std::time::Duration;
 
 use arbor_core::claude::ClaudeCode;
 use arbor_core::codex::Codex;
-use arbor_core::gemini::Gemini;
 use arbor_core::event::AgentEvent;
+use arbor_core::gemini::Gemini;
 use arbor_core::{AgentSpec, PermissionMode, Provider, Role, ToolServer};
 
 #[tokio::main]
@@ -142,7 +142,11 @@ async fn main() {
         for report in trying.await {
             match report.problem {
                 Some(problem) => println!("{}: not reached. {problem}", report.name),
-                None => println!("{}: reached. Tools: {}", report.name, report.tools.join(", ")),
+                None => println!(
+                    "{}: reached. Tools: {}",
+                    report.name,
+                    report.tools.join(", ")
+                ),
             }
         }
         return;

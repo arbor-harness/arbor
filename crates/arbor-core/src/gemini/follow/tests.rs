@@ -35,8 +35,12 @@ fn result(index: u64, content: &str) -> Value {
 }
 
 fn report(index: u64, to: &str) -> Value {
-    says(index, None, json!([{ "name": "send_message", "args": {
-        "Message": "\"The bug is on line 2.\"", "Recipient": format!("\"{to}\"") } }]))
+    says(
+        index,
+        None,
+        json!([{ "name": "send_message", "args": {
+        "Message": "\"The bug is on line 2.\"", "Recipient": format!("\"{to}\"") } }]),
+    )
 }
 
 fn reader() -> Reader {
@@ -55,17 +59,30 @@ fn read(reader: &mut Reader, steps: &[Value]) -> Vec<Seen> {
 fn told(seen: &[Seen]) -> Vec<String> {
     seen.iter()
         .filter_map(|seen| match seen {
-            Seen::Found { worker, conversation } => Some(format!("{worker} is {conversation}")),
+            Seen::Found {
+                worker,
+                conversation,
+            } => Some(format!("{worker} is {conversation}")),
             Seen::Done { worker } => Some(format!("{worker} done")),
             Seen::Resumed { worker } => Some(format!("{worker} resumed")),
-            Seen::Event(AgentEvent::ToolCall { id, name, summary, parent, .. }) => Some(format!(
+            Seen::Event(AgentEvent::ToolCall {
+                id,
+                name,
+                summary,
+                parent,
+                ..
+            }) => Some(format!(
                 "{} calls {name} ({summary}) as {id}",
                 parent.as_deref().unwrap_or("nobody")
             )),
-            Seen::Event(AgentEvent::ToolResult { id, output, is_error }) => {
-                Some(format!("{id} came to {output:?}, failed: {is_error}"))
-            }
-            Seen::Event(AgentEvent::Text { kind, text, parent, .. }) => Some(format!(
+            Seen::Event(AgentEvent::ToolResult {
+                id,
+                output,
+                is_error,
+            }) => Some(format!("{id} came to {output:?}, failed: {is_error}")),
+            Seen::Event(AgentEvent::Text {
+                kind, text, parent, ..
+            }) => Some(format!(
                 "{} {kind:?}: {text}",
                 parent.as_deref().unwrap_or("nobody")
             )),
@@ -81,13 +98,23 @@ fn a_sub_agents_steps_are_what_it_did_and_its_report_is_its_end() {
         &mut reader,
         &[
             brief(),
-            says(1, None, json!([
-                { "name": "read_file", "args": { "Path": "\"/work/calc.py\"" } },
-                { "name": "run_command", "args": { "CommandLine": "\"ls -la /work\"",
-                    "WaitMsBeforeAsync": "5000", "toolSummary": "\"Check all files\"" } },
-            ])),
-            result(2, "Showing lines 1-2 of 2\n1: def add(a,b):\n2:     return a-b"),
-            result(3, "Command exited with code 2.\n\nCommand output:\nls: no such"),
+            says(
+                1,
+                None,
+                json!([
+                    { "name": "read_file", "args": { "Path": "\"/work/calc.py\"" } },
+                    { "name": "run_command", "args": { "CommandLine": "\"ls -la /work\"",
+                        "WaitMsBeforeAsync": "5000", "toolSummary": "\"Check all files\"" } },
+                ]),
+            ),
+            result(
+                2,
+                "Showing lines 1-2 of 2\n1: def add(a,b):\n2:     return a-b",
+            ),
+            result(
+                3,
+                "Command exited with code 2.\n\nCommand output:\nls: no such",
+            ),
             report(4, SESSION),
             result(5, &format!("Message sent to \"{SESSION}\".")),
             says(6, Some("Report sent to parent agent."), json!([])),
@@ -120,16 +147,32 @@ fn a_sub_agents_steps_are_what_it_did_and_its_report_is_its_end() {
     let progress: Vec<_> = seen
         .iter()
         .filter_map(|seen| match seen {
-            Seen::Event(AgentEvent::SubagentProgress { id, activity, model, tokens, tool_uses }) => {
-                Some((id.as_str(), activity.as_deref(), model.as_deref(), *tokens, *tool_uses))
-            }
+            Seen::Event(AgentEvent::SubagentProgress {
+                id,
+                activity,
+                model,
+                tokens,
+                tool_uses,
+            }) => Some((
+                id.as_str(),
+                activity.as_deref(),
+                model.as_deref(),
+                *tokens,
+                *tool_uses,
+            )),
             _ => None,
         })
         .collect();
     assert_eq!(
         progress,
         [
-            ("call-1", Some("ls -la /work"), Some("gemini-4-hydrogen-high"), Some(11200), Some(2)),
+            (
+                "call-1",
+                Some("ls -la /work"),
+                Some("gemini-4-hydrogen-high"),
+                Some(11200),
+                Some(2)
+            ),
             ("call-1", None, None, Some(11200), Some(2)),
             ("call-1", None, None, Some(11200), Some(2)),
         ]
@@ -143,7 +186,11 @@ fn a_sub_agent_that_waits_without_having_reported_is_still_at_work() {
         &mut reader,
         &[
             brief(),
-            says(1, None, json!([{ "name": "run_command", "args": { "CommandLine": "\"sleep 75\"" } }])),
+            says(
+                1,
+                None,
+                json!([{ "name": "run_command", "args": { "CommandLine": "\"sleep 75\"" } }]),
+            ),
             json!({ "step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "RUNNING",
                 "content": "Created At: 2026-12-03T09:49:55-08:00\nTool is running as a background task with task id: x/task-2" }),
             // Nothing to call for while its command runs.
@@ -156,13 +203,19 @@ fn a_sub_agent_that_waits_without_having_reported_is_still_at_work() {
             says(7, Some("Told them."), json!([])),
         ],
     );
-    assert!(!told(&seen).iter().any(|line| line.ends_with("done")), "{:?}", told(&seen));
+    assert!(
+        !told(&seen).iter().any(|line| line.ends_with("done")),
+        "{:?}",
+        told(&seen)
+    );
 
     // The model could not be reached: that is where it is, until the CLI gets through.
     let seen = read(
         &mut reader,
-        &[json!({ "step_index": 8, "source": "SYSTEM", "type": "ERROR_MESSAGE", "status": "DONE",
-            "error": "API error (attempt 1): transport error (ResourceExhausted, HTTP 429): You have exhausted your capacity on this model.\nmore" })],
+        &[
+            json!({ "step_index": 8, "source": "SYSTEM", "type": "ERROR_MESSAGE", "status": "DONE",
+            "error": "API error (attempt 1): transport error (ResourceExhausted, HTTP 429): You have exhausted your capacity on this model.\nmore" }),
+        ],
     );
     assert!(matches!(
         &seen[..],
@@ -180,7 +233,10 @@ fn a_sub_agent_written_back_to_is_at_work_again() {
         result(2, "Message sent."),
         says(3, Some("Asked the architect."), json!([])),
     ];
-    assert_eq!(told(&read(&mut reader, &steps)).last().unwrap(), "call-1 done");
+    assert_eq!(
+        told(&read(&mut reader, &steps)).last().unwrap(),
+        "call-1 done"
+    );
     // Steps it has had are not made anything of twice.
     assert!(read(&mut reader, &steps).is_empty());
 
@@ -188,7 +244,11 @@ fn a_sub_agent_written_back_to_is_at_work_again() {
         &mut reader,
         &[
             json!({ "step_index": 4, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "Go on." }),
-            says(5, None, json!([{ "name": "write_file", "args": { "Path": "\"/work/one.txt\"" } }])),
+            says(
+                5,
+                None,
+                json!([{ "name": "write_file", "args": { "Path": "\"/work/one.txt\"" } }]),
+            ),
             // The answer to that call never came: the next turn is the end of it.
             report(6, SESSION),
             result(7, "Message sent."),
@@ -233,16 +293,32 @@ fn the_notes_on_disk_are_followed_as_they_grow() {
 
     // One sub-agent of an earlier run, which is nobody's, and one whose brief is a worker's.
     std::fs::write(listed.join("old-one.json"), "{}").unwrap();
-    write("old-one", &[json!({ "step_index": 0, "content": "content=Something else." })], 0);
+    write(
+        "old-one",
+        &[json!({ "step_index": 0, "content": "content=Something else." })],
+        0,
+    );
     std::fs::write(listed.join(format!("{CONVERSATION}.json")), "{}").unwrap();
     let read_file = json!([{ "name": "read_file", "args": { "Path": "\"/work/calc.py\"" } }]);
     // Its second step is still being written.
-    write(CONVERSATION, &[brief(), says(1, None, read_file.clone())], 10);
-    assert_eq!(told(&follower.look(SESSION, &workers)), [format!("call-1 is {CONVERSATION}")]);
+    write(
+        CONVERSATION,
+        &[brief(), says(1, None, read_file.clone())],
+        10,
+    );
+    assert_eq!(
+        told(&follower.look(SESSION, &workers)),
+        [format!("call-1 is {CONVERSATION}")]
+    );
 
     write(
         CONVERSATION,
-        &[brief(), says(1, None, read_file), result(2, "1: def add(a,b):"), report(3, SESSION)],
+        &[
+            brief(),
+            says(1, None, read_file),
+            result(2, "1: def add(a,b):"),
+            report(3, SESSION),
+        ],
         0,
     );
     // The other worker has still to be found; this one is not looked for again.

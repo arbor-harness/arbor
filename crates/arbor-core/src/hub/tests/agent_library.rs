@@ -62,7 +62,10 @@ impl Fixture {
             request: Some(7),
         });
         self.next(|change| match change {
-            Change::AgentSaved { request: 7, problem } => problem.clone(),
+            Change::AgentSaved {
+                request: 7,
+                problem,
+            } => problem.clone(),
             _ => None,
         })
         .await
@@ -107,7 +110,11 @@ impl Fixture {
     /// The agents of `card` as its tree has them, and each one's terminal.
     async fn agents_of(&self, card: u64) -> (Vec<NodeView>, Vec<Vec<Entry>>) {
         let snapshot = self.hub.snapshot().await.unwrap();
-        let run = snapshot.runs.into_iter().find(|run| run.card == card).unwrap();
+        let run = snapshot
+            .runs
+            .into_iter()
+            .find(|run| run.card == card)
+            .unwrap();
         (run.run.nodes, run.transcripts)
     }
 }
@@ -207,9 +214,8 @@ async fn a_feature_is_started_with_the_library_agents_its_team_uses() {
     let card = f.started_with("Add search", ids).await;
 
     let spec = f.spawned.lock().unwrap()[0].clone();
-    let names = |roles: &[Role]| -> Vec<String> {
-        roles.iter().map(|role| role.name.clone()).collect()
-    };
+    let names =
+        |roles: &[Role]| -> Vec<String> { roles.iter().map(|role| role.name.clone()).collect() };
     // The one on the feature's own provider is a worker of the architect's like any other.
     assert_eq!(names(&spec.team), ["builder", "docs"]);
     assert_eq!(spec.team[1].instructions, "You merge.");
@@ -217,7 +223,10 @@ async fn a_feature_is_started_with_the_library_agents_its_team_uses() {
     assert_eq!(names(&spec.outside), ["pr-merger"]);
     let told = spec.instructions.unwrap();
     assert!(told.contains("call the hand_to_worker tool"), "{told}");
-    assert!(told.contains("- pr-merger (runs on Fake): Merges what is approved."), "{told}");
+    assert!(
+        told.contains("- pr-merger (runs on Fake): Merges what is approved."),
+        "{told}"
+    );
     // And it wraps the work up: the last stage is its own.
     assert_eq!(
         spec.stages,
@@ -243,20 +252,38 @@ async fn a_feature_is_started_with_the_library_agents_its_team_uses() {
 
     // The architect hands the library's agent a task, and it runs as the library has it: on
     // its own provider and model, with its own instructions.
-    let task = json!({ "worker": "PR-Merger", "task": "Merge what is approved.\nReport the numbers." });
-    let report = call_tool(&f.tools_of(0), "hand_to_worker", task).await.unwrap();
-    assert!(report.starts_with("Report from pr-merger (on Fake)."), "{report}");
-    assert!(report.ends_with("Done: Merge what is approved."), "{report}");
+    let task =
+        json!({ "worker": "PR-Merger", "task": "Merge what is approved.\nReport the numbers." });
+    let report = call_tool(&f.tools_of(0), "hand_to_worker", task)
+        .await
+        .unwrap();
+    assert!(
+        report.starts_with("Report from pr-merger (on Fake)."),
+        "{report}"
+    );
+    assert!(
+        report.ends_with("Done: Merge what is approved."),
+        "{report}"
+    );
     let ran = f.on_codex.lock().unwrap().clone();
     assert_eq!(ran.len(), 1);
     assert_eq!(ran[0].model.as_deref(), Some("gpt-small"));
     assert_eq!(ran[0].effort.as_deref(), Some("low"));
-    assert!(ran[0].instructions.as_deref().unwrap().starts_with("You merge."));
+    assert!(
+        ran[0]
+            .instructions
+            .as_deref()
+            .unwrap()
+            .starts_with("You merge.")
+    );
     // It shows in the feature's tree as the agent it is, in the stage that is its own.
     let run = f
         .run_where(|run| node_of(&run.nodes, "pr-merger").state == NodeState::Done)
         .await;
-    assert_eq!(node_of(&run.nodes, "pr-merger").title, "Merge what is approved.");
+    assert_eq!(
+        node_of(&run.nodes, "pr-merger").title,
+        "Merge what is approved."
+    );
     assert_eq!(run.plan.unwrap().current, Some(0));
 
     // Changed in the library, it is what the next feature to start is given.
@@ -273,7 +300,12 @@ async fn a_feature_is_started_with_the_library_agents_its_team_uses() {
     f.finished("Fix a typo").await;
     let plain = f.spawned.lock().unwrap()[2].clone();
     assert!(plain.team.is_empty() && plain.outside.is_empty() && plain.stages.is_empty());
-    assert!(!plain.instructions.unwrap_or_default().contains("Some workers of your team"));
+    assert!(
+        !plain
+            .instructions
+            .unwrap_or_default()
+            .contains("Some workers of your team")
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -286,7 +318,11 @@ async fn a_library_agent_on_a_provider_that_is_gone_keeps_the_feature_from_start
     f.hub.shutdown().await;
     let path = f.dir.path().join("board.json");
     let board = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, board.replace("\"provider\": \"codex\"", "\"provider\": \"nowhere\"")).unwrap();
+    std::fs::write(
+        &path,
+        board.replace("\"provider\": \"codex\"", "\"provider\": \"nowhere\""),
+    )
+    .unwrap();
     let hub = start(&f.dir);
     let mut updates = hub.subscribe();
     hub.command(Command::CreateCard {
@@ -304,7 +340,10 @@ async fn a_library_agent_on_a_provider_that_is_gone_keeps_the_feature_from_start
             break text;
         }
     };
-    assert!(why.contains("\"pr-merger\" is set to run on \"nowhere\""), "{why}");
+    assert!(
+        why.contains("\"pr-merger\" is set to run on \"nowhere\""),
+        "{why}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -316,7 +355,11 @@ async fn new_features_are_given_the_library_agents_meant_for_every_feature() {
         ..agent("pr-merger")
     };
     let library = f.save_agent(None, always).await;
-    let library = f.save_agent(None, agent("docs")).await.len().max(library.len());
+    let library = f
+        .save_agent(None, agent("docs"))
+        .await
+        .len()
+        .max(library.len());
     assert_eq!(library, 2);
 
     // A team the architect proposes comes with them.
@@ -332,7 +375,9 @@ async fn new_features_are_given_the_library_agents_meant_for_every_feature() {
     // So does a feature an agent adds with Arbor's tools.
     f.finished("Add search").await;
     let added = json!({ "title": "Add filters", "description": "Filter the results." });
-    call_tool(&f.tools_of(1), "add_feature", added).await.unwrap();
+    call_tool(&f.tools_of(1), "add_feature", added)
+        .await
+        .unwrap();
     let card = f
         .next(|change| match change {
             Change::Board { cards } => cards.iter().find(|c| c.title == "Add filters").cloned(),

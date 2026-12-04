@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use arbor_core::codex::Codex;
 use arbor_core::event::{AgentEvent, Auth, NoticeLevel, TurnOutcome};
-use arbor_core::{AgentHandle, AgentSpec, Provider, ProviderStatus, SpawnError, ToolServer, Transport};
+use arbor_core::{
+    AgentHandle, AgentSpec, Provider, ProviderStatus, SpawnError, ToolServer, Transport,
+};
 use tempfile::TempDir;
 
 /// Speaks just enough of the app server's protocol to open a conversation and run one turn
@@ -484,12 +486,18 @@ async fn trying_servers_says_what_codex_made_of_each() {
         said,
         [
             ("linear", &found[..], None),
-            ("notes", &[][..], Some("Its command was not found on this computer.")),
+            (
+                "notes",
+                &[][..],
+                Some("Its command was not found on this computer.")
+            ),
             (
                 "refused",
                 &[][..],
                 // In Codex's words. Whoever shows this cuts the address back to its site.
-                Some("error sending request for url (https://mcp.example.com/s/k3y-in-the-address/mcp): 401 Unauthorized")
+                Some(
+                    "error sending request for url (https://mcp.example.com/s/k3y-in-the-address/mcp): 401 Unauthorized"
+                )
             ),
         ]
     );

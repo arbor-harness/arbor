@@ -348,23 +348,39 @@ async fn request(app: &App, text: &str) -> Option<Value> {
                 .map_err(|error| format!("not a command: {error}"))
         }
         Some("read_document") => {
-            let field = |name| request.get(name).and_then(Value::as_str).unwrap_or_default();
+            let field = |name| {
+                request
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            };
             arbor_core::document::read(field("folder"), field("path"))
                 .await
                 .map(|document| serde_json::to_value(document).unwrap_or(Value::Null))
         }
         Some("keep_image") => {
-            let field = |name| request.get(name).and_then(Value::as_str).unwrap_or_default();
+            let field = |name| {
+                request
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            };
             hub.keep_image(field("name"), field("data"))
                 .await
                 .map(|image| serde_json::to_value(image).unwrap_or(Value::Null))
         }
         Some("read_image") => {
-            let image = request.get("image").and_then(Value::as_str).unwrap_or_default();
+            let image = request
+                .get("image")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             hub.read_image(image).await.map(Value::String)
         }
         Some("read_changes") => {
-            let folder = request.get("folder").and_then(Value::as_str).unwrap_or_default();
+            let folder = request
+                .get("folder")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             let scope = request.get("scope").cloned().unwrap_or(Value::Null);
             match serde_json::from_value::<arbor_core::changes::Scope>(scope) {
                 Ok(scope) => arbor_core::changes::read(folder, &scope)

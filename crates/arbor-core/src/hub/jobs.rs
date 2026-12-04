@@ -90,7 +90,10 @@ impl State {
         }
         if let Err(why) = self.start_job(schedule) {
             let note = format!("Not started: {why}");
-            self.notify(NoticeLevel::Warn, &format!("A scheduled agent was not run. {why}"));
+            self.notify(
+                NoticeLevel::Warn,
+                &format!("A scheduled agent was not run. {why}"),
+            );
             if let Some(saved) = self.board.schedule_mut(schedule.id) {
                 saved.ran(ScheduleRun::noted(now_ms(), false, note));
             }
@@ -110,7 +113,13 @@ impl State {
             return Err(format!("The folder {} does not exist.", job.cwd));
         }
         if agent.provider.as_deref() == Some(crate::local::PROVIDER) {
-            return self.start_local_job(schedule.id, schedule.task(), &agent, &job.cwd, job.permission_mode);
+            return self.start_local_job(
+                schedule.id,
+                schedule.task(),
+                &agent,
+                &job.cwd,
+                job.permission_mode,
+            );
         }
         // An agent set to run on whatever its feature runs on has no feature here: it runs on
         // the first CLI that is ready.
@@ -159,7 +168,8 @@ impl State {
             ..AgentSpec::new(job.cwd.as_str())
         };
         spec.tool_servers = own.into_iter().map(|(server, _)| server).collect();
-        spec.tool_servers.extend(self.servers_for(provider.as_ref()).0);
+        spec.tool_servers
+            .extend(self.servers_for(provider.as_ref()).0);
 
         let started = match provider.spawn(&spec) {
             Ok(started) => started,
@@ -187,9 +197,12 @@ impl State {
         tokio::spawn(async move {
             control.prompt(task);
             let tell = |message: Message| {
-                messages.upgrade().is_some_and(|messages| messages.send(message).is_ok())
+                messages
+                    .upgrade()
+                    .is_some_and(|messages| messages.send(message).is_ok())
             };
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(outside::DEADLINE_SECS);
+            let deadline =
+                tokio::time::Instant::now() + Duration::from_secs(outside::DEADLINE_SECS);
             // Its last word is its report.
             let mut report = String::new();
             let mut steps: Vec<String> = Vec::new();
@@ -204,7 +217,12 @@ impl State {
                         TurnOutcome::Interrupted => break Err("it was stopped".to_owned()),
                         TurnOutcome::Failed(why) => break Err(why),
                     },
-                    Ok(Some(AgentEvent::Text { kind: TextKind::Assistant, text, parent: None, .. })) => {
+                    Ok(Some(AgentEvent::Text {
+                        kind: TextKind::Assistant,
+                        text,
+                        parent: None,
+                        ..
+                    })) => {
                         report = text;
                         continue;
                     }
@@ -213,21 +231,34 @@ impl State {
                         control.permission(request.id, false);
                         format!("{REFUSED}: {}", request.summary.trim())
                     }
-                    Ok(Some(AgentEvent::ToolCall { name, summary, parent: None, .. })) => {
-                        match summary.trim() {
-                            "" => name,
-                            summary => format!("{name}: {summary}"),
-                        }
-                    }
+                    Ok(Some(AgentEvent::ToolCall {
+                        name,
+                        summary,
+                        parent: None,
+                        ..
+                    })) => match summary.trim() {
+                        "" => name,
+                        summary => format!("{name}: {summary}"),
+                    },
                     Ok(Some(_)) => continue,
                 };
                 let step = kept(&mut steps, &step);
-                if !tell(Message::JobDoing { schedule: id, generation, doing: step }) {
+                if !tell(Message::JobDoing {
+                    schedule: id,
+                    generation,
+                    doing: step,
+                }) {
                     break Err("the application closed".to_owned());
                 }
             };
             control.shutdown();
-            tell(Message::JobFinished { schedule: id, generation, outcome, report, steps });
+            tell(Message::JobFinished {
+                schedule: id,
+                generation,
+                outcome,
+                report,
+                steps,
+            });
         });
         Ok(())
     }
@@ -259,7 +290,11 @@ impl State {
         report: String,
         steps: Vec<String>,
     ) {
-        if self.jobs.get(&schedule).is_none_or(|job| job.generation != generation) {
+        if self
+            .jobs
+            .get(&schedule)
+            .is_none_or(|job| job.generation != generation)
+        {
             return;
         }
         let Some(job) = self.jobs.remove(&schedule) else {
@@ -267,7 +302,10 @@ impl State {
         };
         self.withdraw(job.token.as_deref());
         // What it asked leave for and was refused, which the person may want to allow.
-        let refused = steps.iter().filter(|step| step.starts_with(REFUSED)).count();
+        let refused = steps
+            .iter()
+            .filter(|step| step.starts_with(REFUSED))
+            .count();
         let note = match &outcome {
             Ok(()) if refused == 1 => "Finished, with one thing refused.".to_owned(),
             Ok(()) if refused > 1 => format!("Finished, with {refused} things refused."),
@@ -281,9 +319,15 @@ impl State {
             .iter()
             .find(|saved| saved.id == schedule)
             .and_then(|saved| self.board.agent(saved.job.as_ref()?.agent))
-            .map_or_else(|| "A scheduled agent".to_owned(), |agent| agent.name.clone());
+            .map_or_else(
+                || "A scheduled agent".to_owned(),
+                |agent| agent.name.clone(),
+            );
         if outcome.is_err() && !job.stopped {
-            self.notify(NoticeLevel::Warn, &format!("{who}, run by a schedule: {note}"));
+            self.notify(
+                NoticeLevel::Warn,
+                &format!("{who}, run by a schedule: {note}"),
+            );
         }
         if let Some(saved) = self.board.schedule_mut(schedule) {
             saved.ran(ScheduleRun {
@@ -335,7 +379,9 @@ impl State {
         let messages = self.messages.clone();
         tokio::spawn(async move {
             let tell = |message: Message| {
-                messages.upgrade().is_some_and(|messages| messages.send(message).is_ok())
+                messages
+                    .upgrade()
+                    .is_some_and(|messages| messages.send(message).is_ok())
             };
             // What it does as it does it, until it is done and has no more to say.
             let watching = async {
@@ -359,7 +405,11 @@ impl State {
                         _ => continue,
                     };
                     let doing = kept(&mut steps, &step);
-                    tell(Message::JobDoing { schedule, generation, doing });
+                    tell(Message::JobDoing {
+                        schedule,
+                        generation,
+                        doing,
+                    });
                 }
                 steps
             };
@@ -369,10 +419,19 @@ impl State {
                 SubagentOutcome::Stopped | SubagentOutcome::Failed => {
                     let why = done.report.trim().trim_end_matches('.');
                     let why = if why.is_empty() { "It gave up" } else { why };
-                    (Err(format!("{why} (it runs on the local model {model})")), String::new())
+                    (
+                        Err(format!("{why} (it runs on the local model {model})")),
+                        String::new(),
+                    )
                 }
             };
-            tell(Message::JobFinished { schedule, generation, outcome, report, steps });
+            tell(Message::JobFinished {
+                schedule,
+                generation,
+                outcome,
+                report,
+                steps,
+            });
         });
         Ok(())
     }

@@ -73,7 +73,10 @@ async fn a_local_model_is_set_up_tried_and_told_to_every_architect() {
     });
     let refused = f
         .next(|change| match change {
-            Change::LocalSaved { request: 7, problem } => Some(problem.clone()),
+            Change::LocalSaved {
+                request: 7,
+                problem,
+            } => Some(problem.clone()),
             _ => None,
         })
         .await;
@@ -86,16 +89,32 @@ async fn a_local_model_is_set_up_tried_and_told_to_every_architect() {
     });
     let saved = f
         .next(|change| match change {
-            Change::LocalSaved { request: 8, problem } => Some(problem.clone()),
+            Change::LocalSaved {
+                request: 8,
+                problem,
+            } => Some(problem.clone()),
             _ => None,
         })
         .await;
     assert_eq!(saved, None);
     // It is tried at once, with the key it was given, and found to use tools.
-    let tried = f.local(|local| local.models.first().is_some_and(|model| model.tried.is_some())).await;
-    assert_eq!(tried.models[0].model.url, server.url, "the address is kept as where it is asked");
+    let tried = f
+        .local(|local| {
+            local
+                .models
+                .first()
+                .is_some_and(|model| model.tried.is_some())
+        })
+        .await;
+    assert_eq!(
+        tried.models[0].model.url, server.url,
+        "the address is kept as where it is asked"
+    );
     let model = &tried.models[0];
-    assert_eq!((model.problem.as_deref(), model.model.tools), (None, Some(true)));
+    assert_eq!(
+        (model.problem.as_deref(), model.model.tools),
+        (None, Some(true))
+    );
     assert!(model.has_key && model.on_this_computer && !model.trying);
     assert_eq!(server.keys(), ["Bearer s3cret", "Bearer s3cret"]);
     // The person is shown what architects will be told of it.
@@ -105,7 +124,10 @@ async fn a_local_model_is_set_up_tried_and_told_to_every_architect() {
 
     // The model is kept with the board, and its key apart from it.
     let board = std::fs::read_to_string(f.dir.path().join("board.json")).unwrap();
-    assert!(board.contains("\"tiny\"") && !board.contains("s3cret"), "{board}");
+    assert!(
+        board.contains("\"tiny\"") && !board.contains("s3cret"),
+        "{board}"
+    );
     let secrets = std::fs::read_to_string(f.dir.path().join("board.secrets.json")).unwrap();
     assert!(secrets.contains("s3cret"));
 
@@ -121,10 +143,25 @@ async fn a_local_model_is_set_up_tried_and_told_to_every_architect() {
         request: None,
     });
     let local = f
-        .local(|local| local.models.iter().any(|model| model.model.name == "absent" && model.tried.is_some()))
+        .local(|local| {
+            local
+                .models
+                .iter()
+                .any(|model| model.model.name == "absent" && model.tried.is_some())
+        })
         .await;
-    let absent = local.models.iter().find(|model| model.model.name == "absent").unwrap();
-    assert!(absent.problem.as_ref().unwrap().contains("Nothing is answering"));
+    let absent = local
+        .models
+        .iter()
+        .find(|model| model.model.name == "absent")
+        .unwrap();
+    assert!(
+        absent
+            .problem
+            .as_ref()
+            .unwrap()
+            .contains("Nothing is answering")
+    );
     assert_eq!(absent.model.tools, None);
     let brief = local.brief.clone().unwrap();
     assert!(brief.contains("`tiny`") && !brief.contains("`wordy`") && !brief.contains("`absent`"));
@@ -188,16 +225,27 @@ async fn a_local_model_is_set_up_tried_and_told_to_every_architect() {
     .await;
     let spec = f.spawned.lock().unwrap()[1].clone();
     let theirs = &spec.team[0].instructions;
-    assert!(theirs.starts_with("You only build.\n\nLocal models. This computer runs"), "{theirs}");
-    assert!(theirs.contains("with the local_task tool of the arbor tools") && theirs.contains("`model`: `tiny`."), "{theirs}");
+    assert!(
+        theirs.starts_with("You only build.\n\nLocal models. This computer runs"),
+        "{theirs}"
+    );
+    assert!(
+        theirs.contains("with the local_task tool of the arbor tools")
+            && theirs.contains("`model`: `tiny`."),
+        "{theirs}"
+    );
 
     // Switched off, it is told to nobody; removed, it is gone, and its key with it.
     let id = tried.models[0].model.id;
     for other in local.models.iter().filter(|model| model.model.id != id) {
-        f.hub.command(Command::DeleteLocalModel { id: other.model.id });
+        f.hub
+            .command(Command::DeleteLocalModel { id: other.model.id });
     }
-    f.hub.command(Command::SetLocalModelEnabled { id, enabled: false });
-    let off = f.local(|local| local.models.len() == 1 && !local.models[0].model.enabled).await;
+    f.hub
+        .command(Command::SetLocalModelEnabled { id, enabled: false });
+    let off = f
+        .local(|local| local.models.len() == 1 && !local.models[0].model.enabled)
+        .await;
     assert_eq!(off.brief, None);
     f.hub.command(Command::CreateCard {
         draft: draft("Another"),
@@ -213,10 +261,19 @@ async fn a_local_model_is_set_up_tried_and_told_to_every_architect() {
     .await;
     let spec = f.spawned.lock().unwrap()[2].clone();
     let told = spec.instructions.unwrap();
-    assert!(told.starts_with(PROGRESS_BRIEF) && !told.contains("Local models. This computer"), "{told}");
-    assert!(!told.contains("A local model, which costs nothing"), "{told}");
+    assert!(
+        told.starts_with(PROGRESS_BRIEF) && !told.contains("Local models. This computer"),
+        "{told}"
+    );
+    assert!(
+        !told.contains("A local model, which costs nothing"),
+        "{told}"
+    );
     // Only as long as a worker on another provider may take, which is all it is left with.
-    assert_eq!(spec.tool_servers[0].call_timeout_secs, crate::outside::DEADLINE_SECS + 60);
+    assert_eq!(
+        spec.tool_servers[0].call_timeout_secs,
+        crate::outside::DEADLINE_SECS + 60
+    );
 
     f.hub.command(Command::DeleteLocalModel { id });
     let gone = f.local(|local| local.models.is_empty()).await;
@@ -235,7 +292,10 @@ async fn whoever_plans_a_team_with_the_tools_is_told_of_the_local_models() {
     let outside = outside_of(&mut f, true).await;
 
     let listed = call_tool(&outside, "list_models", json!({})).await.unwrap();
-    assert!(!listed.contains("s3cret"), "its key is nobody's to read: {listed}");
+    assert!(
+        !listed.contains("s3cret"),
+        "its key is nobody's to read: {listed}"
+    );
     let listed: Value = serde_json::from_str(&listed).unwrap();
     assert_eq!(listed["providers"][0]["provider"], "claude");
     let local = &listed["local_models"];
@@ -248,37 +308,57 @@ async fn whoever_plans_a_team_with_the_tools_is_told_of_the_local_models() {
     assert_eq!(local[0]["on_this_computer"], true);
     assert_eq!(local[0]["the_person_says"], "Git, and running the tests.");
     let how = listed["how_local_models_are_used"].as_str().unwrap();
-    assert!(how.contains("local_task") && how.contains("\"local\" as its provider"), "{how}");
+    assert!(
+        how.contains("local_task") && how.contains("\"local\" as its provider"),
+        "{how}"
+    );
 
     // An agent can be set to run on it: by "local" and its name, or by its name alone, or
     // by what its server calls it. It is kept one way.
-    let on_it = json!({ "name": "tester", "description": "Runs the tests.", "provider": "Inkling" });
+    let on_it =
+        json!({ "name": "tester", "description": "Runs the tests.", "provider": "Inkling" });
     let added = call_tool(&outside, "add_agent", on_it).await.unwrap();
     assert!(added.contains("runs on a local model"), "{added}");
     let spelled = json!({ "name": "linter", "description": "Lints.", "provider": "local", "model": "stand-in", "effort": "low" });
     call_tool(&outside, "add_agent", spelled).await.unwrap();
     let agents = f.hub.snapshot().await.unwrap().agents;
     for agent in &agents {
-        assert_eq!((agent.provider.as_deref(), agent.model.as_deref()), (Some("local"), Some("inkling")));
+        assert_eq!(
+            (agent.provider.as_deref(), agent.model.as_deref()),
+            (Some("local"), Some("inkling"))
+        );
     }
     assert_eq!(agents[1].effort.as_deref(), Some("low"));
-    let nowhere = json!({ "name": "lost", "description": "Runs.", "provider": "local", "model": "nope" });
+    let nowhere =
+        json!({ "name": "lost", "description": "Runs.", "provider": "local", "model": "nope" });
     let why = call_tool(&outside, "add_agent", nowhere).await.unwrap_err();
-    assert_eq!(why, "There is no local model called \"nope\". The ones there are: `inkling`.");
+    assert_eq!(
+        why,
+        "There is no local model called \"nope\". The ones there are: `inkling`."
+    );
     // So can a worker of a workflow. Its architect cannot.
     let worker = json!({ "name": "Tested", "description": "Tests.", "workers": [{ "name": "checker", "description": "Runs the tests.", "runs_on": "local" }] });
     call_tool(&outside, "add_workflow", worker).await.unwrap();
     let workflows = f.hub.snapshot().await.unwrap().workflows;
     let checker = &workflows[0].team.workers[0];
-    assert_eq!((checker.runs_on.as_deref(), checker.model.as_deref()), (Some("local"), Some("inkling")));
+    assert_eq!(
+        (checker.runs_on.as_deref(), checker.model.as_deref()),
+        (Some("local"), Some("inkling"))
+    );
     let led = json!({ "name": "Led", "description": "Led by it.", "provider": "inkling" });
     let why = call_tool(&outside, "add_workflow", led).await.unwrap_err();
-    assert!(why.contains("`inkling` is a local model, and one cannot lead a team"), "{why}");
+    assert!(
+        why.contains("`inkling` is a local model, and one cannot lead a team"),
+        "{why}"
+    );
     // Changing something else about the agent leaves it where it runs.
     let change = json!({ "agent": "tester", "instructions": "Run cargo test." });
     call_tool(&outside, "update_agent", change).await.unwrap();
     let tester = f.hub.snapshot().await.unwrap().agents[0].clone();
-    assert_eq!((tester.provider.as_deref(), tester.model.as_deref()), (Some("local"), Some("inkling")));
+    assert_eq!(
+        (tester.provider.as_deref(), tester.model.as_deref()),
+        (Some("local"), Some("inkling"))
+    );
 
     // Called something else, the model is still what they run on.
     f.hub.command(Command::SaveLocalModel {
@@ -291,8 +371,16 @@ async fn whoever_plans_a_team_with_the_tools_is_told_of_the_local_models() {
     });
     f.local(|local| local.models[0].model.name == "ink").await;
     let snapshot = f.hub.snapshot().await.unwrap();
-    assert!(snapshot.agents.iter().all(|agent| agent.model.as_deref() == Some("ink")));
-    assert_eq!(snapshot.workflows[0].team.workers[0].model.as_deref(), Some("ink"));
+    assert!(
+        snapshot
+            .agents
+            .iter()
+            .all(|agent| agent.model.as_deref() == Some("ink"))
+    );
+    assert_eq!(
+        snapshot.workflows[0].team.workers[0].model.as_deref(),
+        Some("ink")
+    );
 
     // Switched off, it is still listed, and said not to be ready.
     f.hub.command(Command::SetLocalModelEnabled {
@@ -323,16 +411,27 @@ async fn an_architect_hands_a_task_to_a_local_model_and_gets_its_report() {
 
     // The call does not return until the task is done, and the task waits on the person.
     let call = tokio::spawn(async move {
-        call_tool(&tools, "local_task", json!({ "task": "Make made.txt.", "title": "Make a file" })).await
+        call_tool(
+            &tools,
+            "local_task",
+            json!({ "task": "Make made.txt.", "title": "Make a file" }),
+        )
+        .await
     });
     // Looking was not asked about. Writing is: this feature asks first.
     let asking = f.run_where(|run| !run.approvals.is_empty()).await;
     let approval = &asking.approvals[0];
-    assert_eq!((approval.tool.as_str(), approval.detail.as_str()), ("Bash", "echo made > made.txt"));
+    assert_eq!(
+        (approval.tool.as_str(), approval.detail.as_str()),
+        ("Bash", "echo made > made.txt")
+    );
     let worker = &asking.nodes[approval.node];
     assert_eq!(worker.role.as_deref(), Some("tiny"));
     assert_eq!(worker.model.as_deref(), Some("stand-in (local)"));
-    assert_eq!((worker.state, worker.parent), (NodeState::Working, Some(ROOT)));
+    assert_eq!(
+        (worker.state, worker.parent),
+        (NodeState::Working, Some(ROOT))
+    );
     assert!(worker.awaiting_approval);
     assert!(!f.dir.path().join("made.txt").exists());
 
@@ -342,23 +441,42 @@ async fn an_architect_hands_a_task_to_a_local_model_and_gets_its_report() {
         allow: true,
     });
     let told = call.await.unwrap().unwrap();
-    assert!(told.starts_with("The local model `tiny` (stand-in) reports:\n\nMade made.txt.\n"), "{told}");
+    assert!(
+        told.starts_with("The local model `tiny` (stand-in) reports:\n\nMade made.txt.\n"),
+        "{told}"
+    );
     assert!(told.contains("- ran `git status`: exit"), "{told}");
     assert!(told.contains("- ran `echo made > made.txt`: exit 0\n"));
     assert!(told.contains("It took 3 of its 30 steps."));
-    assert_eq!(std::fs::read_to_string(f.dir.path().join("made.txt")).unwrap(), "made\n");
+    assert_eq!(
+        std::fs::read_to_string(f.dir.path().join("made.txt")).unwrap(),
+        "made\n"
+    );
 
     // It shows as a worker of that feature, with a terminal of its own.
     let done = f
-        .run_where(|run| run.nodes.iter().any(|node| node.role.as_deref() == Some("tiny") && node.state == NodeState::Done))
+        .run_where(|run| {
+            run.nodes
+                .iter()
+                .any(|node| node.role.as_deref() == Some("tiny") && node.state == NodeState::Done)
+        })
         .await;
     assert!(done.approvals.is_empty());
-    let node = done.nodes.iter().find(|node| node.role.as_deref() == Some("tiny")).unwrap();
+    let node = done
+        .nodes
+        .iter()
+        .find(|node| node.role.as_deref() == Some("tiny"))
+        .unwrap();
     assert_eq!(node.title, "Make a file");
     assert_eq!(node.tool_uses, Some(2));
     assert!(node.tokens.is_some_and(|tokens| tokens > 0));
     let snapshot = f.hub.snapshot().await.unwrap();
-    let said = &snapshot.runs.iter().find(|run| run.card == card.id).unwrap().transcripts[node.id];
+    let said = &snapshot
+        .runs
+        .iter()
+        .find(|run| run.card == card.id)
+        .unwrap()
+        .transcripts[node.id];
     assert_eq!(
         said[0],
         Entry::User {
@@ -378,9 +496,21 @@ async fn an_architect_hands_a_task_to_a_local_model_and_gets_its_report() {
     let commands: Vec<(&str, &str, bool)> = said
         .iter()
         .filter_map(|entry| match entry {
-            Entry::Tool { name, summary, state } => {
-                Some((name.as_str(), summary.as_str(), matches!(state, ToolState::Done { is_error: false, .. })))
-            }
+            Entry::Tool {
+                name,
+                summary,
+                state,
+            } => Some((
+                name.as_str(),
+                summary.as_str(),
+                matches!(
+                    state,
+                    ToolState::Done {
+                        is_error: false,
+                        ..
+                    }
+                ),
+            )),
             _ => None,
         })
         .collect();
@@ -390,9 +520,21 @@ async fn an_architect_hands_a_task_to_a_local_model_and_gets_its_report() {
     // All of it is kept: opened again, the worker is there with what it did.
     let reopened = reopened(f);
     let snapshot = reopened.hub.snapshot().await.unwrap();
-    let run = snapshot.runs.iter().find(|run| run.card == card.id).unwrap();
-    let node = run.run.nodes.iter().find(|node| node.role.as_deref() == Some("tiny")).unwrap();
-    assert_eq!((node.state, node.title.as_str()), (NodeState::Done, "Make a file"));
+    let run = snapshot
+        .runs
+        .iter()
+        .find(|run| run.card == card.id)
+        .unwrap();
+    let node = run
+        .run
+        .nodes
+        .iter()
+        .find(|node| node.role.as_deref() == Some("tiny"))
+        .unwrap();
+    assert_eq!(
+        (node.state, node.title.as_str()),
+        (NodeState::Done, "Make a file")
+    );
     assert!(run.transcripts[node.id].len() >= 5);
     assert_eq!(snapshot.local.models[0].model.name, "tiny");
 }
@@ -410,10 +552,16 @@ async fn a_task_stops_with_the_turn_and_one_that_cannot_be_given_says_why() {
     // Its model never answers. The person stops the turn, and the task goes with it.
     let call = {
         let tools = tools.clone();
-        tokio::spawn(async move { call_tool(&tools, "local_task", json!({ "task": "Wait for ever." })).await })
+        tokio::spawn(async move {
+            call_tool(&tools, "local_task", json!({ "task": "Wait for ever." })).await
+        })
     };
     let working = f
-        .run_where(|run| run.nodes.iter().any(|node| node.role.as_deref() == Some("tiny") && node.state == NodeState::Working))
+        .run_where(|run| {
+            run.nodes.iter().any(|node| {
+                node.role.as_deref() == Some("tiny") && node.state == NodeState::Working
+            })
+        })
         .await;
     assert_eq!(working.nodes.last().unwrap().title, "Wait for ever.");
     f.hub.command(Command::Interrupt { id: card.id });
@@ -423,15 +571,27 @@ async fn a_task_stops_with_the_turn_and_one_that_cannot_be_given_says_why() {
         "{stopped}"
     );
     assert!(stopped.contains("- nothing: it ran no command and changed no file"));
-    f.run_where(|run| run.nodes.iter().any(|node| node.role.as_deref() == Some("tiny") && node.state == NodeState::Stopped))
-        .await;
+    f.run_where(|run| {
+        run.nodes
+            .iter()
+            .any(|node| node.role.as_deref() == Some("tiny") && node.state == NodeState::Stopped)
+    })
+    .await;
 
     // What cannot be handed over is refused with the reason, for the architect to act on.
     let refused = |arguments: Value| {
         let tools = tools.clone();
-        async move { call_tool(&tools, "local_task", arguments).await.unwrap_err() }
+        async move {
+            call_tool(&tools, "local_task", arguments)
+                .await
+                .unwrap_err()
+        }
     };
-    assert!(refused(json!({ "task": "  " })).await.contains("Give the task"));
+    assert!(
+        refused(json!({ "task": "  " }))
+            .await
+            .contains("Give the task")
+    );
     assert_eq!(
         refused(json!({ "task": "x", "model": "nope" })).await,
         "There is no local model called nope. The ones there are: `tiny`."
@@ -441,7 +601,11 @@ async fn a_task_stops_with_the_turn_and_one_that_cannot_be_given_says_why() {
         enabled: false,
     });
     f.local(|local| !local.models[0].model.enabled).await;
-    assert!(refused(json!({ "task": "x" })).await.contains("No local model is set up"));
+    assert!(
+        refused(json!({ "task": "x" }))
+            .await
+            .contains("No local model is set up")
+    );
 }
 
 #[tokio::test]
@@ -467,7 +631,10 @@ async fn an_agent_set_to_run_on_a_local_model_is_run_by_it_when_handed_a_task() 
     call_tool(&outside, "add_feature", feature).await.unwrap();
     let card = f
         .next(|change| match change {
-            Change::Board { cards } => cards.iter().find(|c| c.title == "Tested" && c.column == Column::Review).cloned(),
+            Change::Board { cards } => cards
+                .iter()
+                .find(|c| c.title == "Tested" && c.column == Column::Review)
+                .cloned(),
             _ => None,
         })
         .await;
@@ -479,9 +646,13 @@ async fn an_agent_set_to_run_on_a_local_model_is_run_by_it_when_handed_a_task() 
     assert!(spec.team.iter().all(|role| role.name != "tester"));
 
     let tools = f.tools_of(0);
-    let report = call_tool(&tools, "hand_to_worker", json!({ "worker": "Tester", "task": "Run the tests.\nAll of them." }))
-        .await
-        .unwrap();
+    let report = call_tool(
+        &tools,
+        "hand_to_worker",
+        json!({ "worker": "Tester", "task": "Run the tests.\nAll of them." }),
+    )
+    .await
+    .unwrap();
     assert!(
         report.starts_with("From your worker tester, which runs on a local model.\n\nThe local model `tiny` (stand-in) reports:\n\nAll 12 tests pass.\n"),
         "{report}"
@@ -495,25 +666,48 @@ async fn an_agent_set_to_run_on_a_local_model_is_run_by_it_when_handed_a_task() 
     assert_eq!(first[1]["content"], "Run the tests.\nAll of them.");
     // It shows as that worker of the feature.
     let done = f
-        .run_where(|run| run.nodes.iter().any(|node| node.role.as_deref() == Some("tester") && node.state == NodeState::Done))
+        .run_where(|run| {
+            run.nodes
+                .iter()
+                .any(|node| node.role.as_deref() == Some("tester") && node.state == NodeState::Done)
+        })
         .await;
-    let node = done.nodes.iter().find(|node| node.role.as_deref() == Some("tester")).unwrap();
-    assert_eq!((node.title.as_str(), node.model.as_deref()), ("Run the tests.", Some("stand-in (local)")));
+    let node = done
+        .nodes
+        .iter()
+        .find(|node| node.role.as_deref() == Some("tester"))
+        .unwrap();
+    assert_eq!(
+        (node.title.as_str(), node.model.as_deref()),
+        ("Run the tests.", Some("stand-in (local)"))
+    );
     assert_eq!(card.team.library.len(), 1);
 
     // With the model gone, the worker says why it took no task, and the feature cannot be
     // started again until it is given something to run on.
     let id = f.hub.snapshot().await.unwrap().local.models[0].model.id;
-    f.hub.command(Command::SetLocalModelEnabled { id, enabled: false });
+    f.hub
+        .command(Command::SetLocalModelEnabled { id, enabled: false });
     f.local(|local| !local.models[0].model.enabled).await;
-    let why = call_tool(&tools, "hand_to_worker", json!({ "worker": "tester", "task": "Again." }))
-        .await
-        .unwrap_err();
-    assert!(why.starts_with("tester was not given the task. No local model is set up"), "{why}");
+    let why = call_tool(
+        &tools,
+        "hand_to_worker",
+        json!({ "worker": "tester", "task": "Again." }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        why.starts_with("tester was not given the task. No local model is set up"),
+        "{why}"
+    );
     // A local model is not brought in as a provider is.
-    let why = call_tool(&tools, "hand_to_worker", json!({ "provider": "local", "task": "Again." }))
-        .await
-        .unwrap_err();
+    let why = call_tool(
+        &tools,
+        "hand_to_worker",
+        json!({ "provider": "local", "task": "Again." }),
+    )
+    .await
+    .unwrap_err();
     assert!(why.contains("local_task"), "{why}");
 }
 
@@ -543,12 +737,24 @@ async fn a_schedule_runs_an_agent_on_a_local_model_and_refuses_what_it_would_ask
         })
         .await;
     assert_eq!(run.note, "Finished, with one thing refused.");
-    assert_eq!(run.report.as_deref(), Some("Looked. Could not write out.txt."));
+    assert_eq!(
+        run.report.as_deref(),
+        Some("Looked. Could not write out.txt.")
+    );
     assert_eq!(run.steps.len(), 3, "{:?}", run.steps);
     assert!(run.steps[0].contains("git status"), "{:?}", run.steps);
-    assert!(run.steps.iter().any(|step| step.starts_with("Refused, with nobody there to ask: Write out.txt")), "{:?}", run.steps);
+    assert!(
+        run.steps
+            .iter()
+            .any(|step| step.starts_with("Refused, with nobody there to ask: Write out.txt")),
+        "{:?}",
+        run.steps
+    );
     assert!(!f.dir.path().join("out.txt").exists());
-    let standing = server.asked()[2]["messages"][0]["content"].as_str().unwrap().to_owned();
+    let standing = server.asked()[2]["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(standing.ends_with("\nLook."), "{standing}");
 }
 
@@ -556,7 +762,11 @@ async fn a_schedule_runs_an_agent_on_a_local_model_and_refuses_what_it_would_ask
 async fn tiny_workers(f: &Fixture, card: u64) -> usize {
     let snapshot = f.hub.snapshot().await.unwrap();
     let run = snapshot.runs.iter().find(|run| run.card == card).unwrap();
-    run.run.nodes.iter().filter(|node| node.role.as_deref() == Some("tiny")).count()
+    run.run
+        .nodes
+        .iter()
+        .filter(|node| node.role.as_deref() == Some("tiny"))
+        .count()
 }
 
 #[tokio::test]
@@ -600,12 +810,24 @@ async fn a_task_beyond_what_a_server_does_at_once_waits_its_turn() {
 
     // One that waits stops with the turn, as one at work does, and says it never started.
     let third = hand("Wait for ever.");
-    f.run_where(|run| run.nodes.iter().filter(|node| node.state == NodeState::Working && node.role.as_deref() == Some("tiny")).count() == 1)
-        .await;
+    f.run_where(|run| {
+        run.nodes
+            .iter()
+            .filter(|node| node.state == NodeState::Working && node.role.as_deref() == Some("tiny"))
+            .count()
+            == 1
+    })
+    .await;
     let fourth = hand("Never begun.");
     tokio::time::sleep(Duration::from_millis(300)).await;
     f.hub.command(Command::Interrupt { id: card.id });
-    assert!(third.await.unwrap().unwrap_err().contains("did not finish the task"));
+    assert!(
+        third
+            .await
+            .unwrap()
+            .unwrap_err()
+            .contains("did not finish the task")
+    );
     assert_eq!(
         fourth.await.unwrap().unwrap_err(),
         "The local model `tiny` (stand-in) was busy with other tasks, and this one was not started. It was stopped \
@@ -639,28 +861,81 @@ async fn a_server_set_to_do_more_at_once_is_given_that_many() {
         request: None,
     });
     let local = f
-        .local(|local| local.models.len() == 2 && local.models.iter().all(|model| model.model.at_once == 2 && model.model.tools == Some(true)))
+        .local(|local| {
+            local.models.len() == 2
+                && local
+                    .models
+                    .iter()
+                    .all(|model| model.model.at_once == 2 && model.model.tools == Some(true))
+        })
         .await;
-    assert!(local.brief.unwrap().contains("It does up to 2 tasks at once."));
+    assert!(
+        local
+            .brief
+            .unwrap()
+            .contains("It does up to 2 tasks at once.")
+    );
     let card = f.finished("Add search").await;
     let tools = f.tools_of(0);
     let hand = |model: &'static str| {
         let tools = tools.clone();
-        tokio::spawn(async move { call_tool(&tools, "local_task", json!({ "task": "Wait for ever.", "model": model })).await })
+        tokio::spawn(async move {
+            call_tool(
+                &tools,
+                "local_task",
+                json!({ "task": "Wait for ever.", "model": model }),
+            )
+            .await
+        })
     };
 
     let (first, second, third) = (hand("tiny"), hand("other"), hand("tiny"));
-    f.run_where(|run| run.nodes.iter().filter(|node| node.state == NodeState::Working && node.parent == Some(ROOT)).count() == 2)
-        .await;
+    f.run_where(|run| {
+        run.nodes
+            .iter()
+            .filter(|node| node.state == NodeState::Working && node.parent == Some(ROOT))
+            .count()
+            == 2
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let snapshot = f.hub.snapshot().await.unwrap();
-    let run = snapshot.runs.iter().find(|run| run.card == card.id).unwrap();
-    assert_eq!(run.run.nodes.iter().filter(|node| node.parent == Some(ROOT)).count(), 2);
+    let run = snapshot
+        .runs
+        .iter()
+        .find(|run| run.card == card.id)
+        .unwrap();
+    assert_eq!(
+        run.run
+            .nodes
+            .iter()
+            .filter(|node| node.parent == Some(ROOT))
+            .count(),
+        2
+    );
 
     f.hub.command(Command::Interrupt { id: card.id });
-    let ended = [first.await.unwrap().unwrap_err(), second.await.unwrap().unwrap_err(), third.await.unwrap().unwrap_err()];
-    assert_eq!(ended.iter().filter(|ended| ended.contains("did not finish the task")).count(), 2, "{ended:?}");
-    assert_eq!(ended.iter().filter(|ended| ended.contains("this one was not started")).count(), 1, "{ended:?}");
+    let ended = [
+        first.await.unwrap().unwrap_err(),
+        second.await.unwrap().unwrap_err(),
+        third.await.unwrap().unwrap_err(),
+    ];
+    assert_eq!(
+        ended
+            .iter()
+            .filter(|ended| ended.contains("did not finish the task"))
+            .count(),
+        2,
+        "{ended:?}"
+    );
+    assert_eq!(
+        ended
+            .iter()
+            .filter(|ended| ended.contains("this one was not started"))
+            .count(),
+        1,
+        "{ended:?}"
+    );
 }
 
 #[test]
@@ -671,21 +946,52 @@ fn what_is_sent_about_local_models_has_the_shape_the_interface_expects() {
                    "strength": "capable", "tasks": "", "effort": "low", "key": null },
     }))
     .unwrap();
-    let Command::SaveLocalModel { id: None, draft, request: Some(7) } = save else {
+    let Command::SaveLocalModel {
+        id: None,
+        draft,
+        request: Some(7),
+    } = save
+    else {
         panic!("{save:?}");
     };
-    assert_eq!((draft.strength, draft.effort.as_deref(), draft.key), (Strength::Capable, Some("low"), None));
+    assert_eq!(
+        (draft.strength, draft.effort.as_deref(), draft.key),
+        (Strength::Capable, Some("low"), None)
+    );
     // An interface that says nothing of how many tasks at once means one.
     assert_eq!(draft.at_once, 1);
     for (command, wanted) in [
-        (json!({ "type": "set_local_model_enabled", "id": 3, "enabled": false }), Command::SetLocalModelEnabled { id: 3, enabled: false }),
-        (json!({ "type": "delete_local_model", "id": 3 }), Command::DeleteLocalModel { id: 3 }),
-        (json!({ "type": "find_local_models" }), Command::FindLocalModels),
-        (json!({ "type": "try_local_model", "id": 3 }), Command::TryLocalModel { id: 3 }),
-        (json!({ "type": "check_local_models" }), Command::CheckLocalModels),
+        (
+            json!({ "type": "set_local_model_enabled", "id": 3, "enabled": false }),
+            Command::SetLocalModelEnabled {
+                id: 3,
+                enabled: false,
+            },
+        ),
+        (
+            json!({ "type": "delete_local_model", "id": 3 }),
+            Command::DeleteLocalModel { id: 3 },
+        ),
+        (
+            json!({ "type": "find_local_models" }),
+            Command::FindLocalModels,
+        ),
+        (
+            json!({ "type": "try_local_model", "id": 3 }),
+            Command::TryLocalModel { id: 3 },
+        ),
+        (
+            json!({ "type": "check_local_models" }),
+            Command::CheckLocalModels,
+        ),
         (
             json!({ "type": "list_local_models", "request": 4, "url": "localhost:1234", "key": null, "id": null }),
-            Command::ListLocalModels { request: 4, url: "localhost:1234".into(), key: None, id: None },
+            Command::ListLocalModels {
+                request: 4,
+                url: "localhost:1234".into(),
+                key: None,
+                id: None,
+            },
         ),
     ] {
         assert_eq!(serde_json::from_value::<Command>(command).unwrap(), wanted);
@@ -741,11 +1047,21 @@ fn what_is_sent_about_local_models_has_the_shape_the_interface_expects() {
             },
         })
     );
-    let listed = Change::LocalListed { request: 4, server: None, problem: Some("Nobody there.".into()) };
+    let listed = Change::LocalListed {
+        request: 4,
+        server: None,
+        problem: Some("Nobody there.".into()),
+    };
     assert_eq!(
         serde_json::to_value(&listed).unwrap(),
         json!({ "type": "local_listed", "request": 4, "server": null, "problem": "Nobody there." })
     );
-    let saved = Change::LocalSaved { request: 7, problem: None };
-    assert_eq!(serde_json::to_value(&saved).unwrap(), json!({ "type": "local_saved", "request": 7, "problem": null }));
+    let saved = Change::LocalSaved {
+        request: 7,
+        problem: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&saved).unwrap(),
+        json!({ "type": "local_saved", "request": 7, "problem": null })
+    );
 }

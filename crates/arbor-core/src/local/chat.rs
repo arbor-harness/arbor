@@ -105,9 +105,15 @@ impl Failure {
         let said = self.message.to_lowercase();
         matches!(self.status, Some(400 | 404 | 422 | 500 | 501))
             && said.contains("tool")
-            && ["not support", "unsupported", "no support", "cannot use", "not available"]
-                .iter()
-                .any(|sign| said.contains(sign))
+            && [
+                "not support",
+                "unsupported",
+                "no support",
+                "cannot use",
+                "not available",
+            ]
+            .iter()
+            .any(|sign| said.contains(sign))
     }
 
     /// Whether the server is simply not there.
@@ -159,7 +165,10 @@ pub async fn complete(
         // how hard to think, is asked again without either.
         Err(refused) if matches!(refused.status, Some(400 | 422)) && !refused.no_tools() => {
             match attempt(http, at, ask, false, heard).await {
-                Ok(reply) => Ok(Reply { plain: true, ..reply }),
+                Ok(reply) => Ok(Reply {
+                    plain: true,
+                    ..reply
+                }),
                 Err(_) => Err(refused),
             }
         }
@@ -241,8 +250,9 @@ async fn attempt(
         }
     }
     if !streamed {
-        let answer: Value = serde_json::from_slice(&whole)
-            .map_err(|_| Failure::plain("The server answered with something that is not a chat completion."))?;
+        let answer: Value = serde_json::from_slice(&whole).map_err(|_| {
+            Failure::plain("The server answered with something that is not a chat completion.")
+        })?;
         reading.event(&answer, heard)?;
     }
     Ok(reading.finish(heard))
@@ -256,7 +266,10 @@ fn plainly(error: reqwest::Error, url: &str) -> String {
     } else if error.is_timeout() {
         format!("The server at {site} took too long to answer.")
     } else {
-        format!("Talking to the server at {site} failed: {}.", error.without_url())
+        format!(
+            "Talking to the server at {site} failed: {}.",
+            error.without_url()
+        )
     }
 }
 
@@ -334,7 +347,10 @@ impl Reading {
     ) -> Result<(), Failure> {
         if !event["error"].is_null() {
             let error = &event["error"];
-            let said = error["message"].as_str().or(error.as_str()).unwrap_or("The model failed part-way.");
+            let said = error["message"]
+                .as_str()
+                .or(error.as_str())
+                .unwrap_or("The model failed part-way.");
             return Err(Failure::plain(said));
         }
         if let Some(read) = event["usage"]["prompt_tokens"].as_u64() {
@@ -369,11 +385,18 @@ impl Reading {
                 heard(piece);
             });
         }
-        for (position, call) in said["tool_calls"].as_array().into_iter().flatten().enumerate() {
+        for (position, call) in said["tool_calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
             let index = call["index"].as_u64().unwrap_or(position as u64);
             let id = call["id"].as_str().unwrap_or_default();
             let function = &call["function"];
-            let named = function["name"].as_str().is_some_and(|name| !name.is_empty());
+            let named = function["name"]
+                .as_str()
+                .is_some_and(|name| !name.is_empty());
             // More of the call the server last spoke of under this number, unless this is
             // plainly another: it gives another id, or it names a tool when the call before is
             // already whole. Some servers number every call 0, and some give no ids.
@@ -579,7 +602,9 @@ pub(crate) mod tests {
             delta(json!({ "content": "It is " })),
             delta(json!({ "content": "five — fünf." })),
             data(json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] })),
-            data(json!({ "choices": [], "usage": { "prompt_tokens": 12, "completion_tokens": 7 } })),
+            data(
+                json!({ "choices": [], "usage": { "prompt_tokens": 12, "completion_tokens": 7 } }),
+            ),
             "data: [DONE]\n\n".to_owned(),
             delta(json!({ "content": "never read" })),
         ]
@@ -589,7 +614,10 @@ pub(crate) mod tests {
             let (reply, text, thought) = read(&stream, size);
             assert_eq!(reply.text, "It is five — fünf.", "in pieces of {size}");
             assert_eq!(reply.reasoning, "Two and three.");
-            assert_eq!((text.as_str(), thought.as_str()), ("It is five — fünf.", "Two and three."));
+            assert_eq!(
+                (text.as_str(), thought.as_str()),
+                ("It is five — fünf.", "Two and three.")
+            );
             assert_eq!((reply.tokens_in, reply.tokens_out), (Some(12), Some(7)));
             assert!(!reply.cut_short && reply.calls.is_empty());
         }
@@ -610,8 +638,16 @@ pub(crate) mod tests {
         assert_eq!(
             reply.calls,
             [
-                Call { id: "call_a".into(), name: "run".into(), arguments: "{\"command\":\"ls\"}".into() },
-                Call { id: "call_b".into(), name: "read".into(), arguments: "{\"path\":\"a\"}".into() },
+                Call {
+                    id: "call_a".into(),
+                    name: "run".into(),
+                    arguments: "{\"command\":\"ls\"}".into()
+                },
+                Call {
+                    id: "call_b".into(),
+                    name: "read".into(),
+                    arguments: "{\"path\":\"a\"}".into()
+                },
             ]
         );
 
@@ -672,13 +708,25 @@ pub(crate) mod tests {
         let both = ("Five.".to_owned(), "Two and three.".to_owned());
         assert_eq!(told(&["<think>Two and three.</think>\n\nFive."]), both);
         // The tags cut anywhere.
-        assert_eq!(told(&["\n<th", "ink>Two and", " three.</thi", "nk>", "\n\nFive."]), both);
+        assert_eq!(
+            told(&["\n<th", "ink>Two and", " three.</thi", "nk>", "\n\nFive."]),
+            both
+        );
         assert_eq!(told(&["<", "think>Two and three.<", "/think>Five."]), both);
         // No thinking: the text is the answer, tags later in it and all.
-        assert_eq!(told(&["Five. <think>not thinking</think>"]).0, "Five. <think>not thinking</think>");
-        assert_eq!(told(&["<", "b>bold"]), ("<b>bold".to_owned(), String::new()));
+        assert_eq!(
+            told(&["Five. <think>not thinking</think>"]).0,
+            "Five. <think>not thinking</think>"
+        );
+        assert_eq!(
+            told(&["<", "b>bold"]),
+            ("<b>bold".to_owned(), String::new())
+        );
         // Cut off in the middle of thinking: it is still thinking.
-        assert_eq!(told(&["<think>Two and"]), (String::new(), "Two and".to_owned()));
+        assert_eq!(
+            told(&["<think>Two and"]),
+            (String::new(), "Two and".to_owned())
+        );
         assert_eq!(told(&["<thi"]), ("<thi".to_owned(), String::new()));
     }
 
@@ -693,24 +741,45 @@ pub(crate) mod tests {
         assert!(read(&short, 4096).0.cut_short);
 
         let mut reading = Reading::default();
-        let failed = reading.take(data(json!({ "error": { "message": "out of memory" } })).as_bytes(), &mut |_| {});
+        let failed = reading.take(
+            data(json!({ "error": { "message": "out of memory" } })).as_bytes(),
+            &mut |_| {},
+        );
         assert_eq!(failed.unwrap_err().message, "out of memory");
     }
 
     #[test]
     fn what_a_server_says_when_it_refuses_is_boiled_down() {
-        assert_eq!(said_wrong(r#"{"error":{"message":"model not found"}}"#, 404), "model not found");
-        assert_eq!(said_wrong(r#"{"error":"no such model"}"#, 404), "no such model");
+        assert_eq!(
+            said_wrong(r#"{"error":{"message":"model not found"}}"#, 404),
+            "model not found"
+        );
+        assert_eq!(
+            said_wrong(r#"{"error":"no such model"}"#, 404),
+            "no such model"
+        );
         assert_eq!(said_wrong(r#"{"detail":"bad"}"#, 400), "bad");
         assert_eq!(said_wrong("plain words\n", 500), "plain words");
         assert!(said_wrong("", 401).contains("key"));
         assert!(said_wrong("", 404).contains("no chat completions"));
 
-        let refused = |status, message: &str| Failure { status: Some(status), message: message.into() };
-        assert!(refused(400, "registry.ollama.ai/library/gemma3:4b does not support tools").no_tools());
+        let refused = |status, message: &str| Failure {
+            status: Some(status),
+            message: message.into(),
+        };
+        assert!(
+            refused(
+                400,
+                "registry.ollama.ai/library/gemma3:4b does not support tools"
+            )
+            .no_tools()
+        );
         assert!(refused(400, "Tool calling is not supported for this model").no_tools());
         assert!(!refused(400, "unknown field stream_options").no_tools());
-        assert!(!Failure::plain("does not support tools").no_tools(), "nobody answered");
+        assert!(
+            !Failure::plain("does not support tools").no_tools(),
+            "nobody answered"
+        );
         assert!(Failure::plain("x").unreachable());
     }
 
@@ -719,19 +788,34 @@ pub(crate) mod tests {
         let server = stand_in::serve(vec![
             Turn::thinks_then_says("Hm.", "Hello."),
             Turn::calls(&[("run", json!({ "command": "ls" }))]),
-            Turn::Whole(json!({ "choices": [{ "message": { "content": "All at once.", "tool_calls": [
+            Turn::Whole(
+                json!({ "choices": [{ "message": { "content": "All at once.", "tool_calls": [
                 { "id": "w1", "function": { "name": "read", "arguments": "{\"path\":\"x\"}" } }
-            ] }, "finish_reason": "tool_calls" }], "usage": { "prompt_tokens": 3, "completion_tokens": 4 } })),
+            ] }, "finish_reason": "tool_calls" }], "usage": { "prompt_tokens": 3, "completion_tokens": 4 } }),
+            ),
         ]);
         let http = client().unwrap();
         let at = server.endpoint();
         let messages = [json!({ "role": "user", "content": "Hi" })];
         let tools = [json!({ "type": "function", "function": { "name": "run" } })];
-        let ask = Ask { messages: &messages, tools: &tools, most_tokens: 99, effort: Some("low"), plain: false };
+        let ask = Ask {
+            messages: &messages,
+            tools: &tools,
+            most_tokens: 99,
+            effort: Some("low"),
+            plain: false,
+        };
 
         let mut heard = Vec::new();
-        let reply = complete(&http, &at, ask, &mut |piece| heard.push(format!("{piece:?}"))).await.unwrap();
-        assert_eq!((reply.text.as_str(), reply.reasoning.as_str()), ("Hello.", "Hm."));
+        let reply = complete(&http, &at, ask, &mut |piece| {
+            heard.push(format!("{piece:?}"))
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            (reply.text.as_str(), reply.reasoning.as_str()),
+            ("Hello.", "Hm.")
+        );
         assert_eq!(heard, ["Reasoning(\"Hm.\")", "Text(\"Hello.\")"]);
         assert!(reply.tokens_out.is_some());
 
@@ -753,7 +837,10 @@ pub(crate) mod tests {
         assert_eq!(asked[0]["reasoning_effort"], "low");
         assert_eq!(asked[0]["tools"][0]["function"]["name"], "run");
         assert_eq!(asked[0]["messages"][0]["content"], "Hi");
-        assert_eq!(server.keys(), ["Bearer s3cret", "Bearer s3cret", "Bearer s3cret"]);
+        assert_eq!(
+            server.keys(),
+            ["Bearer s3cret", "Bearer s3cret", "Bearer s3cret"]
+        );
 
         // With nothing on offer, no tools are spoken of at all.
         let bare = Ask { tools: &[], ..ask };
@@ -765,50 +852,98 @@ pub(crate) mod tests {
     async fn a_refusal_says_why_and_one_over_what_was_asked_is_tried_again_without() {
         let http = client().unwrap();
         let messages = [json!({ "role": "user", "content": "Hi" })];
-        let ask = Ask { messages: &messages, tools: &[], most_tokens: 9, effort: Some("low"), plain: false };
+        let ask = Ask {
+            messages: &messages,
+            tools: &[],
+            most_tokens: 9,
+            effort: Some("low"),
+            plain: false,
+        };
 
         let server = stand_in::serve(vec![
-            Turn::Fails(400, r#"{"error":{"message":"unknown field stream_options"}}"#.into()),
+            Turn::Fails(
+                400,
+                r#"{"error":{"message":"unknown field stream_options"}}"#.into(),
+            ),
             Turn::says("Fine without."),
         ]);
-        let reply = complete(&http, &server.endpoint(), ask, &mut |_| {}).await.unwrap();
+        let reply = complete(&http, &server.endpoint(), ask, &mut |_| {})
+            .await
+            .unwrap();
         assert_eq!(reply.text, "Fine without.");
         assert!(reply.plain, "it is known now to want asking plainly");
         let asked = server.asked();
-        assert!(asked[0].get("stream_options").is_some() && asked[1].get("stream_options").is_none());
-        assert!(asked[0].get("reasoning_effort").is_some() && asked[1].get("reasoning_effort").is_none());
+        assert!(
+            asked[0].get("stream_options").is_some() && asked[1].get("stream_options").is_none()
+        );
+        assert!(
+            asked[0].get("reasoning_effort").is_some()
+                && asked[1].get("reasoning_effort").is_none()
+        );
 
         // Known to want that, it is asked plainly from the start.
         let server = stand_in::serve(vec![Turn::says("Plainly.")]);
         let plainly = Ask { plain: true, ..ask };
-        let reply = complete(&http, &server.endpoint(), plainly, &mut |_| {}).await.unwrap();
+        let reply = complete(&http, &server.endpoint(), plainly, &mut |_| {})
+            .await
+            .unwrap();
         assert!(!reply.plain);
         let asked = server.asked();
-        assert!(asked[0].get("stream_options").is_none() && asked[0].get("reasoning_effort").is_none());
+        assert!(
+            asked[0].get("stream_options").is_none() && asked[0].get("reasoning_effort").is_none()
+        );
 
         // One that refuses either way gives its first reason, and no tools is not tried twice.
         let server = stand_in::serve(vec![
             Turn::Fails(400, r#"{"error":{"message":"model is broken"}}"#.into()),
             Turn::Fails(400, r#"{"error":{"message":"still broken"}}"#.into()),
-            Turn::Fails(400, r#"{"error":{"message":"m does not support tools"}}"#.into()),
+            Turn::Fails(
+                400,
+                r#"{"error":{"message":"m does not support tools"}}"#.into(),
+            ),
         ]);
-        let failed = complete(&http, &server.endpoint(), ask, &mut |_| {}).await.unwrap_err();
-        assert_eq!(failed.to_string(), "model is broken (the server answered 400)");
-        let failed = complete(&http, &server.endpoint(), ask, &mut |_| {}).await.unwrap_err();
+        let failed = complete(&http, &server.endpoint(), ask, &mut |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failed.to_string(),
+            "model is broken (the server answered 400)"
+        );
+        let failed = complete(&http, &server.endpoint(), ask, &mut |_| {})
+            .await
+            .unwrap_err();
         assert!(failed.no_tools());
         assert_eq!(server.asked().len(), 3);
 
         // Nobody there at all.
-        let nowhere = Endpoint { url: "http://127.0.0.1:1/v1".into(), model: "m".into(), key: None };
-        let failed = complete(&http, &nowhere, ask, &mut |_| {}).await.unwrap_err();
+        let nowhere = Endpoint {
+            url: "http://127.0.0.1:1/v1".into(),
+            model: "m".into(),
+            key: None,
+        };
+        let failed = complete(&http, &nowhere, ask, &mut |_| {})
+            .await
+            .unwrap_err();
         assert!(failed.unreachable());
-        assert!(failed.message.contains("Nothing is answering at http://127.0.0.1:1"), "{failed}");
+        assert!(
+            failed
+                .message
+                .contains("Nothing is answering at http://127.0.0.1:1"),
+            "{failed}"
+        );
     }
 
     #[test]
     fn an_endpoint_is_printed_without_its_key() {
-        let at = Endpoint { url: "http://me:pa55@box.example/v1".into(), model: "m".into(), key: Some("s3cret".into()) };
+        let at = Endpoint {
+            url: "http://me:pa55@box.example/v1".into(),
+            model: "m".into(),
+            key: Some("s3cret".into()),
+        };
         let printed = format!("{at:?}");
-        assert!(!printed.contains("s3cret") && !printed.contains("pa55"), "{printed}");
+        assert!(
+            !printed.contains("s3cret") && !printed.contains("pa55"),
+            "{printed}"
+        );
     }
 }

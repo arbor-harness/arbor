@@ -8,9 +8,9 @@ mod decode;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -111,8 +111,7 @@ impl ClaudeCode {
                 command.args(["--permission-mode", "bypassPermissions"]);
             }
         }
-        if let Some(brief) =
-            architect_brief(&spec.team, &spec.stages, spec.instructions.as_deref())
+        if let Some(brief) = architect_brief(&spec.team, &spec.stages, spec.instructions.as_deref())
         {
             command.args(["--append-system-prompt", &brief]);
         }
@@ -243,7 +242,10 @@ impl ClaudeCode {
 /// and what it is referred to it takes as it is. That holds for an address and for a command's
 /// program, arguments and environment. A header's value it looks through a second time, so no
 /// header is saved with such a value in the first place: see [`crate::servers`].
-fn give_servers(command: &mut Command, servers: &[ToolServer]) -> std::io::Result<Option<PrivateFile>> {
+fn give_servers(
+    command: &mut Command,
+    servers: &[ToolServer],
+) -> std::io::Result<Option<PrivateFile>> {
     if servers.is_empty() {
         return Ok(None);
     }
@@ -412,7 +414,10 @@ fn login_from(status: &str) -> Option<Login> {
 /// The models in the CLI's answer to being initialised: what its own model picker offers the
 /// account that is signed in, each with the effort levels it can be asked for.
 fn models_from(answer: &Value) -> Vec<ModelChoice> {
-    let listed = answer["models"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let listed = answer["models"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     listed
         .iter()
         .filter_map(|model| {
@@ -791,7 +796,9 @@ impl Provider for ClaudeCode {
         let mut session = self.session();
         Some(Box::pin(async move {
             let child = session.spawn().ok()?;
-            let answer = timeout(DESCRIBE_DEADLINE, ask_once(child, "get_usage")).await.ok()??;
+            let answer = timeout(DESCRIBE_DEADLINE, ask_once(child, "get_usage"))
+                .await
+                .ok()??;
             decode::limits_from(&answer)
         }))
     }
@@ -862,12 +869,11 @@ impl Provider for ClaudeCode {
         }
         let binary = self.binary.display().to_string();
         let mut command = self.command(spec);
-        let told = give_servers(&mut command, &spec.tool_servers).map_err(|source| {
-            SpawnError::Io {
+        let told =
+            give_servers(&mut command, &spec.tool_servers).map_err(|source| SpawnError::Io {
                 binary: binary.clone(),
                 source,
-            }
-        })?;
+            })?;
         let mut child = command.spawn().map_err(|source| {
             if source.kind() == std::io::ErrorKind::NotFound {
                 SpawnError::NotFound {
@@ -1077,7 +1083,10 @@ mod tests {
             ..AgentSpec::new("/work")
         };
         let args = args(&spec);
-        assert!(args.windows(2).any(|pair| pair == ["--model", "claude-opus-5-5"]));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--model", "claude-opus-5-5"])
+        );
         assert!(args.windows(2).any(|pair| pair == ["--effort", "xhigh"]));
         let at = args.iter().position(|arg| arg == "--agents").unwrap();
         let agents: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
@@ -1171,7 +1180,10 @@ mod tests {
                 .is_ok_and(|meta| meta.file_type().is_symlink())
         };
         assert!(linked("settings.json") && linked("skills"));
-        assert!(!home.join("CLAUDE.md").exists(), "the usual account has none");
+        assert!(
+            !home.join("CLAUDE.md").exists(),
+            "the usual account has none"
+        );
         assert!(!home.join(".credentials.json").exists());
 
         // Everything the second account runs is pointed at its own home, whatever the
@@ -1233,14 +1245,21 @@ mod tests {
             { "displayName": "Nameless" },
         ] });
         let models = models_from(&answer);
-        assert_eq!(models.len(), 2, "one without a name to pass cannot be chosen");
+        assert_eq!(
+            models.len(),
+            2,
+            "one without a name to pass cannot be chosen"
+        );
         assert_eq!(models[0].id, "default");
         assert!(models[0].default);
         assert_eq!(models[0].resolved.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(models[0].efforts, ["low", "medium", "high", "xhigh", "max"]);
         assert_eq!(models[1].label, "Haiku");
         assert!(!models[1].default);
-        assert!(models[1].efforts.is_empty(), "it says it takes no effort level");
+        assert!(
+            models[1].efforts.is_empty(),
+            "it says it takes no effort level"
+        );
         assert!(models_from(&serde_json::json!({})).is_empty());
     }
 
@@ -1317,14 +1336,29 @@ mod tests {
         let agents: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
         for worker in ["builder", "checker"] {
             let prompt = agents[worker]["prompt"].as_str().unwrap();
-            assert!(prompt.contains("Begin your answer with the line \"Needs more:\""), "{prompt}");
+            assert!(
+                prompt.contains("Begin your answer with the line \"Needs more:\""),
+                "{prompt}"
+            );
         }
         // The architect is told how to grant it for one task, and what each worker has now.
-        let at = args.iter().position(|arg| arg == "--append-system-prompt").unwrap();
+        let at = args
+            .iter()
+            .position(|arg| arg == "--append-system-prompt")
+            .unwrap();
         let brief = &args[at + 1];
-        assert!(brief.contains("the Agent tool's `effort` or `model` parameter"), "{brief}");
-        assert!(brief.contains("\n- builder: sonnet, effort low\n"), "{brief}");
-        assert!(brief.contains("\n- checker: the model you run on, effort the usual\n"), "{brief}");
+        assert!(
+            brief.contains("the Agent tool's `effort` or `model` parameter"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("\n- builder: sonnet, effort low\n"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("\n- checker: the model you run on, effort the usual\n"),
+            "{brief}"
+        );
 
         // With no workers of the person's design, nothing is said of any of it.
         assert_eq!(architect_brief(&[], &[], None), None);
@@ -1401,9 +1435,20 @@ mod tests {
             .collect();
         // Nothing they are trusted with is where another user, or anything the CLI starts,
         // could read it.
-        for hidden in ["s3cret-token", "k3y-in-the-address", "h3ader-key", "env-k3y"] {
-            assert!(args.iter().all(|arg| !arg.contains(hidden)), "{hidden} in {args:?}");
-            assert!(env.iter().all(|(_, value)| !value.contains(hidden)), "{hidden} in {env:?}");
+        for hidden in [
+            "s3cret-token",
+            "k3y-in-the-address",
+            "h3ader-key",
+            "env-k3y",
+        ] {
+            assert!(
+                args.iter().all(|arg| !arg.contains(hidden)),
+                "{hidden} in {args:?}"
+            );
+            assert!(
+                env.iter().all(|(_, value)| !value.contains(hidden)),
+                "{hidden} in {env:?}"
+            );
         }
         let approved: Vec<&str> = args
             .windows(2)
@@ -1463,7 +1508,12 @@ mod tests {
             // Only what every run of the CLI gets: the key it is kept from.
             value.is_none() && key == OsStr::new("ANTHROPIC_API_KEY")
         }));
-        assert!(plain.as_std().get_args().all(|arg| arg != OsStr::new("--mcp-config")));
+        assert!(
+            plain
+                .as_std()
+                .get_args()
+                .all(|arg| arg != OsStr::new("--mcp-config"))
+        );
     }
 
     #[test]

@@ -9,9 +9,9 @@ mod decode;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -482,7 +482,10 @@ impl Tried {
             tools: Vec::new(),
             problem: Some(problem),
         };
-        let listed = self.listed.iter().find(|server| server["name"] == name.as_str());
+        let listed = self
+            .listed
+            .iter()
+            .find(|server| server["name"] == name.as_str());
         let wants_sign_in = listed.is_some_and(|server| {
             server["runtimeStatus"] == "authenticationRequired"
                 || server["authStatus"] == "notLoggedIn"
@@ -561,7 +564,11 @@ async fn try_servers(
             // reported as not answering.
             let _ = tokio::time::timeout_at(deadline, talk.until_started(&mut tried)).await;
             // Asked once, and given a little while of its own: it is what says which tools.
-            let list = talk.ask("mcpServerStatus/list", json!({ "threadId": thread }), &mut tried);
+            let list = talk.ask(
+                "mcpServerStatus/list",
+                json!({ "threadId": thread }),
+                &mut tried,
+            );
             if let Ok(Ok(listed)) = timeout(LIST_DEADLINE, list).await {
                 tried.listed = listed["data"].as_array().cloned().unwrap_or_default();
             }
@@ -608,7 +615,12 @@ impl Talk<'_> {
     }
 
     /// Ask for `method` and return its result, or why it was refused.
-    async fn ask(&mut self, method: &str, params: Value, tried: &mut Tried) -> Result<Value, String> {
+    async fn ask(
+        &mut self,
+        method: &str,
+        params: Value,
+        tried: &mut Tried,
+    ) -> Result<Value, String> {
         self.next += 1;
         let id = self.next;
         self.say(json!({ "id": id, "method": method, "params": params }))
@@ -813,12 +825,19 @@ fn models_from(
     set_model: Option<&str>,
     set_effort: Option<&str>,
 ) -> Vec<ModelChoice> {
-    let id_of = |model: &Value| model["id"].as_str().or(model["model"].as_str()).map(str::to_owned);
+    let id_of = |model: &Value| {
+        model["id"]
+            .as_str()
+            .or(model["model"].as_str())
+            .map(str::to_owned)
+    };
     // A model the settings name that the account does not have is not what Codex runs: it
     // falls back to the list's default.
-    let set_model = set_model
-        .map(str::trim)
-        .filter(|set| listed.iter().any(|model| id_of(model).as_deref() == Some(*set)));
+    let set_model = set_model.map(str::trim).filter(|set| {
+        listed
+            .iter()
+            .any(|model| id_of(model).as_deref() == Some(*set))
+    });
     let set_effort = set_effort.map(str::trim).filter(|set| !set.is_empty());
     let mut shown = Vec::new();
     let mut kept_back = Vec::new();
@@ -1067,7 +1086,10 @@ mod tests {
         assert_eq!(opening.trusted_servers, ["arbor", "notes"]);
         // What they are sent is not in anything that gets printed.
         let printed = format!("{opening:?}");
-        assert!(!printed.contains("k3y") && !printed.contains("s3cret"), "{printed}");
+        assert!(
+            !printed.contains("k3y") && !printed.contains("s3cret"),
+            "{printed}"
+        );
         assert!(printed.contains("linear"), "{printed}");
 
         // An agent that asks nothing of anyone would be refused every tool it had to ask
@@ -1085,7 +1107,12 @@ mod tests {
 
     #[test]
     fn what_codex_says_of_the_servers_it_tried_becomes_a_report_for_each() {
-        let names = ["linear".to_owned(), "notes".to_owned(), "slow".to_owned(), "locked".to_owned()];
+        let names = [
+            "linear".to_owned(),
+            "notes".to_owned(),
+            "slow".to_owned(),
+            "locked".to_owned(),
+        ];
         let mut tried = Tried::default();
         let started = |name: &str, status: &str, error: Value| {
             json!({ "method": "mcpServer/startupStatus/updated",
@@ -1094,7 +1121,11 @@ mod tests {
         for message in [
             started("linear", "starting", Value::Null),
             started("linear", "ready", Value::Null),
-            started("notes", "failed", json!("MCP startup failed: No such file or directory (os error 2)")),
+            started(
+                "notes",
+                "failed",
+                json!("MCP startup failed: No such file or directory (os error 2)"),
+            ),
             started("locked", "ready", Value::Null),
             // A server of the person's own Codex settings, which nobody asked about.
             started("node_repl", "failed", json!("boom")),
@@ -1122,7 +1153,11 @@ mod tests {
         assert_eq!(tried.started.len(), 3, "{:?}", tried.started);
 
         // Failing after having started is what counts, and the reason is Codex's own.
-        note_start(&started("linear", "failed", json!(" HTTP 401 ")), &names, &mut tried);
+        note_start(
+            &started("linear", "failed", json!(" HTTP 401 ")),
+            &names,
+            &mut tried,
+        );
         assert_eq!(problem(&tried, "linear"), "HTTP 401");
     }
 
@@ -1156,10 +1191,22 @@ mod tests {
         assert!(brief.contains("fork_turns set to \"none\""));
         // Each worker's message ends with what to do when the task is beyond it, and the
         // architect is told how to give one more.
-        assert!(brief.contains("word for word: \"If a task turns out to be more"), "{brief}");
-        assert!(brief.contains("Begin your answer with the line 'Needs more:'"), "{brief}");
-        assert!(brief.contains("a higher reasoning_effort or a more capable model"), "{brief}");
-        assert!(!brief.contains("The models there are"), "none are known here");
+        assert!(
+            brief.contains("word for word: \"If a task turns out to be more"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("Begin your answer with the line 'Needs more:'"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("a higher reasoning_effort or a more capable model"),
+            "{brief}"
+        );
+        assert!(
+            !brief.contains("The models there are"),
+            "none are known here"
+        );
         let models = [ModelChoice {
             id: "gpt-big".into(),
             label: "GPT Big".into(),
@@ -1197,9 +1244,11 @@ mod tests {
         // A worker's is passed on by the architect when it starts one.
         let brief = architect_brief(std::slice::from_ref(&worker), &[], None).unwrap();
         assert!(brief.contains("- reasoning_effort: the effort given for that worker"));
-        assert!(brief.contains(
-            "\n- `checker`: Checks.\n  model: `gpt-small`\n  reasoning_effort: `low`\n"
-        ));
+        assert!(
+            brief.contains(
+                "\n- `checker`: Checks.\n  model: `gpt-small`\n  reasoning_effort: `low`\n"
+            )
+        );
 
         // The architect's own is a setting of the CLI it runs in.
         let spec = AgentSpec {
@@ -1245,7 +1294,9 @@ mod tests {
         // Another account is the same CLI told to keep everything in a home of its own.
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("codex-2");
-        let second = Codex::default().another("codex-2", "Codex 2", &home).unwrap();
+        let second = Codex::default()
+            .another("codex-2", "Codex 2", &home)
+            .unwrap();
         assert_eq!((second.name(), second.kind()), ("codex-2", "codex"));
         let sign_in = second.sign_in().unwrap();
         let at = sign_in
@@ -1290,7 +1341,14 @@ mod tests {
         let models = models_from(&listed, None, None);
         let seen: Vec<(&str, &str, bool, bool)> = models
             .iter()
-            .map(|model| (model.id.as_str(), model.label.as_str(), model.default, model.delegates))
+            .map(|model| {
+                (
+                    model.id.as_str(),
+                    model.label.as_str(),
+                    model.default,
+                    model.delegates,
+                )
+            })
             .collect();
         assert_eq!(
             seen,

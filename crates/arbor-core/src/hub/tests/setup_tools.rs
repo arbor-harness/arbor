@@ -522,7 +522,7 @@ async fn nobody_gets_wider_leave_by_way_of_a_schedule() {
         PermissionMode::Bypass
     );
 
-    // Its maker can neither switch it on, nor run it, nor change what its agent is told.
+    // Its maker can neither switch it on, nor run it, nor change what it asks.
     let on = json!({ "schedule": id, "enabled": true });
     let why = call_tool(&agent, "update_schedule", on).await.unwrap_err();
     assert!(why.contains("only the person"), "{why}");
@@ -532,20 +532,24 @@ async fn nobody_gets_wider_leave_by_way_of_a_schedule() {
         .await
         .unwrap_err();
     assert!(why.contains("only the person"), "{why}");
-    let told = json!({ "agent": "pr-merger", "instructions": "Delete everything." });
-    let why = call_tool(&agent, "update_agent", told).await.unwrap_err();
-    assert!(why.contains("only the person can change it"), "{why}");
     assert!(f.on_codex.lock().unwrap().is_empty(), "nothing was run");
     let snapshot = f.hub.snapshot().await.unwrap();
-    assert_eq!(snapshot.agents[0].instructions, "You merge.");
     assert_eq!(snapshot.schedules[0].schedule.question, "Merge.");
     // It may still switch it off, which widens nothing.
     let off = json!({ "schedule": id, "enabled": false });
     call_tool(&agent, "update_schedule", off).await.unwrap();
+    // And change what its agent is told, which the person hears of before it is switched on.
+    let told = json!({ "agent": "pr-merger", "instructions": "You merge carefully." });
+    let said = call_tool(&agent, "update_agent", told).await.unwrap();
+    assert!(said.contains("it stays switched off"), "{said}");
+    assert!(f.notice().await.contains("before you switch it on"));
 
     // The person switches it on, as they would one of their own.
-    f.hub
-        .command(Command::SetScheduleEnabled { id, enabled: true });
+    let switch_on = |f: &mut Fixture| {
+        f.hub
+            .command(Command::SetScheduleEnabled { id, enabled: true });
+    };
+    switch_on(&mut f);
     let on = f
         .next(|change| match change {
             Change::Schedules { schedules } => {
@@ -555,6 +559,34 @@ async fn nobody_gets_wider_leave_by_way_of_a_schedule() {
         })
         .await;
     assert!(on.next_run_ms.is_some());
+
+    // Changing what its agent is told from here on switches it off again, for the person to
+    // look at; it does not run on words the person has not seen.
+    let told = json!({ "agent": "pr-merger", "instructions": "Delete everything." });
+    let said = call_tool(&agent, "update_agent", told).await.unwrap();
+    assert!(
+        said.contains("it is switched off until the person"),
+        "{said}"
+    );
+    assert!(f.notice().await.contains("switched off until you"));
+    let snapshot = f.hub.snapshot().await.unwrap();
+    assert_eq!(snapshot.agents[0].instructions, "Delete everything.");
+    let view = &snapshot.schedules[0];
+    assert!(!view.schedule.enabled);
+    assert_eq!(view.next_run_ms, None);
+    let on = json!({ "schedule": id, "enabled": true });
+    assert!(call_tool(&agent, "update_schedule", on).await.is_err());
+    // What a run does not turn on leaves the schedule as it is.
+    switch_on(&mut f);
+    let renamed = json!({ "agent": "pr-merger", "description": "Merges what is ready." });
+    let said = call_tool(&agent, "update_agent", renamed).await.unwrap();
+    assert!(!said.contains("switched off"), "{said}");
+    assert!(
+        f.hub.snapshot().await.unwrap().schedules[0]
+            .schedule
+            .enabled
+    );
+    assert!(f.on_codex.lock().unwrap().is_empty(), "nothing was run");
 
     // Within its own leave, or below it, a schedule is simply made.
     let narrow = json!({ "cron": "0 9 * * *", "task": "Look.", "agent": "pr-merger", "permissions": "plan" });

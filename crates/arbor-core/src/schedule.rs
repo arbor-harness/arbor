@@ -103,7 +103,9 @@ impl Schedule {
     /// Keep how a run went as the latest. The one before joins the earlier ones, which are
     /// kept without their steps and only so many of them.
     pub fn ran(&mut self, mut run: ScheduleRun) {
-        run.report = run.report.map(|report| shortened(report.trim(), MOST_OF_A_REPORT));
+        run.report = run
+            .report
+            .map(|report| shortened(report.trim(), MOST_OF_A_REPORT));
         run.steps.truncate(MOST_STEPS);
         if let Some(mut previous) = self.last_run.replace(run) {
             previous.steps = Vec::new();
@@ -313,7 +315,10 @@ mod tests {
         assert_eq!(schedule.earlier_runs[0].at_ms, 3);
         assert_eq!(schedule.earlier_runs.last().unwrap().at_ms, 12);
         assert!(schedule.earlier_runs.iter().all(|run| run.steps.is_empty()));
-        assert_eq!(schedule.earlier_runs[0].report.as_deref(), Some("Merged #3."));
+        assert_eq!(
+            schedule.earlier_runs[0].report.as_deref(),
+            Some("Merged #3.")
+        );
 
         let again = schedule.task();
         assert!(again.contains("The last time this task was run"), "{again}");

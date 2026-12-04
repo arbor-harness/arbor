@@ -19,7 +19,13 @@ async fn images_go_to_the_architect_with_the_brief_and_with_a_message() {
     let mut f = fixture();
     let sketch = f.hub.keep_image("sketch.png", PIXEL).await.unwrap();
     assert!(f.dir.path().join("images").join(&sketch.id).is_file());
-    assert!(f.hub.read_image(&sketch.id).await.unwrap().starts_with("data:image/png;base64,"));
+    assert!(
+        f.hub
+            .read_image(&sketch.id)
+            .await
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
 
     f.hub.command(Command::CreateCard {
         draft: CardDraft {

@@ -94,8 +94,17 @@ impl Follower {
 
     /// Match the sub-agents `session` has started to the workers they are. A sub-agent's
     /// conversation opens with the brief it was given, which is how it is known.
-    fn find(&mut self, brain: &Path, session: &str, unfound: &[(String, String)], seen: &mut Vec<Seen>) {
-        let listed = brain.join(session).join(".system_generated").join("subagents");
+    fn find(
+        &mut self,
+        brain: &Path,
+        session: &str,
+        unfound: &[(String, String)],
+        seen: &mut Vec<Seen>,
+    ) {
+        let listed = brain
+            .join(session)
+            .join(".system_generated")
+            .join("subagents");
         let Ok(entries) = std::fs::read_dir(listed) else {
             return;
         };
@@ -106,7 +115,12 @@ impl Follower {
                 name.strip_suffix(".json").map(str::to_owned)
             })
             .filter(|name| is_name(name))
-            .filter(|name| !self.followed.iter().any(|known| known.reader.conversation == *name))
+            .filter(|name| {
+                !self
+                    .followed
+                    .iter()
+                    .any(|known| known.reader.conversation == *name)
+            })
             .filter(|name| self.passed.get(name).is_none_or(|tries| *tries < TRIES))
             .collect();
         conversations.sort();
@@ -165,7 +179,11 @@ impl Followed {
             return;
         }
         let mut added = Vec::new();
-        if file.take(length - self.read).read_to_end(&mut added).is_err() {
+        if file
+            .take(length - self.read)
+            .read_to_end(&mut added)
+            .is_err()
+        {
             return;
         }
         self.read += added.len() as u64;
@@ -311,7 +329,10 @@ impl Reader {
             seen.push(text(TextKind::Assistant, "said", &wrote));
         }
 
-        let calls = step["tool_calls"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let calls = step["tool_calls"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let mut doing = None;
         for (at, call) in calls.iter().enumerate() {
             let name = str_of(&call["name"]);
@@ -322,7 +343,11 @@ impl Reader {
                     self.reported = true;
                 }
                 if let Some(message) = owned(&input["Message"]) {
-                    seen.push(text(TextKind::Assistant, &format!("message-{at}"), &message));
+                    seen.push(text(
+                        TextKind::Assistant,
+                        &format!("message-{at}"),
+                        &message,
+                    ));
                 }
                 self.waiting.push_back(None);
                 continue;
@@ -408,11 +433,22 @@ fn call_shown(name: &str, input: &Value) -> (&'static str, String) {
         "Tool"
     };
     let field = |names: &[&str]| names.iter().find_map(|name| owned(&input[*name]));
-    let path = || field(&["Path", "AbsolutePath", "TargetFile", "File", "DirectoryPath"]);
+    let path = || {
+        field(&[
+            "Path",
+            "AbsolutePath",
+            "TargetFile",
+            "File",
+            "DirectoryPath",
+        ])
+    };
     let summary = match shown {
         "Run" => field(&["CommandLine", "Command"]),
         "Read" | "Edit" | "Delete" => path().map(|path| {
-            format!("File {}", path.rsplit(['/', '\\']).next().unwrap_or_default())
+            format!(
+                "File {}",
+                path.rsplit(['/', '\\']).next().unwrap_or_default()
+            )
         }),
         _ => None,
     }

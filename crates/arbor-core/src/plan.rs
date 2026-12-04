@@ -116,7 +116,11 @@ pub fn brief(stages: &[Stage], team: &[Role], called: impl Fn(&str) -> String) -
     }
     let spare: Vec<String> = team
         .iter()
-        .filter(|role| !stages.iter().any(|stage| stage.workers.contains(&role.name)))
+        .filter(|role| {
+            !stages
+                .iter()
+                .any(|stage| stage.workers.contains(&role.name))
+        })
         .map(|role| called(&role.name))
         .collect();
     if !spare.is_empty() {
@@ -466,7 +470,11 @@ mod tests {
         assert_eq!(problem(&[], &[]), None);
 
         let nameless = vec![stage("  ", &[])];
-        assert!(problem(&nameless, &team()).unwrap().contains("needs a name"));
+        assert!(
+            problem(&nameless, &team())
+                .unwrap()
+                .contains("needs a name")
+        );
 
         let stranger = vec![stage("Build", &["nobody"])];
         assert!(
@@ -560,7 +568,11 @@ mod tests {
         progress.worker_started(Some("implementer"));
         assert!(matches!(progress.handed_over(), Gate::Ask(_)));
         progress.turn_started();
-        assert_eq!(progress.handed_over(), Gate::Open, "reminded as often as it will be");
+        assert_eq!(
+            progress.handed_over(),
+            Gate::Open,
+            "reminded as often as it will be"
+        );
         progress.person_spoke();
         assert!(
             matches!(progress.handed_over(), Gate::Ask(_)),
@@ -604,7 +616,12 @@ mod tests {
         let mut team = team();
         team.push(role("pr-merger"));
         let brief = brief(&stages, &team, str::to_owned).unwrap();
-        assert!(brief.contains("\n4. Wrap up: pr-merger. This is how the person has every feature wrapped up"), "{brief}");
+        assert!(
+            brief.contains(
+                "\n4. Wrap up: pr-merger. This is how the person has every feature wrapped up"
+            ),
+            "{brief}"
+        );
         assert!(
             brief.ends_with("each of these stages has run on the work as it finally stands, in this order: Review, Wrap up."),
             "{brief}"
@@ -617,13 +634,19 @@ mod tests {
         let Gate::Ask(told) = progress.handed_over() else {
             panic!("the work went out unreviewed");
         };
-        assert!(told.contains("The plan's stage \"Review\" (reviewer) has not run"), "{told}");
+        assert!(
+            told.contains("The plan's stage \"Review\" (reviewer) has not run"),
+            "{told}"
+        );
         progress.turn_started();
         progress.worker_started(Some("reviewer"));
         let Gate::Ask(told) = progress.handed_over() else {
             panic!("the work went out without being wrapped up");
         };
-        assert!(told.contains("The plan's last stage, \"Wrap up\" (pr-merger), has not run"), "{told}");
+        assert!(
+            told.contains("The plan's last stage, \"Wrap up\" (pr-merger), has not run"),
+            "{told}"
+        );
         progress.turn_started();
         progress.person_spoke();
         progress.worker_started(Some("pr-merger"));
@@ -655,9 +678,18 @@ mod tests {
         }];
         let team = [role("builder"), role("pr-merger")];
         let brief = brief(&stages, &team, |name| format!("`{name}`")).unwrap();
-        assert!(brief.starts_with("The person has every feature wrapped up the same way."), "{brief}");
-        assert!(brief.contains("hand it to `pr-merger` to wrap it up"), "{brief}");
-        assert!(!brief.contains("in stages") && !brief.contains("builder"), "{brief}");
+        assert!(
+            brief.starts_with("The person has every feature wrapped up the same way."),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("hand it to `pr-merger` to wrap it up"),
+            "{brief}"
+        );
+        assert!(
+            !brief.contains("in stages") && !brief.contains("builder"),
+            "{brief}"
+        );
 
         let mut progress = Progress::new(&stages);
         // Nothing was done, so there is nothing to wrap up.
@@ -665,7 +697,9 @@ mod tests {
         // A file changed by a command is work all the same, though it cannot be seen to be.
         progress.turn_started();
         progress.command_run(None);
-        assert!(matches!(progress.handed_over(), Gate::Ask(told) if told.contains("\"Wrap up\" (pr-merger)")));
+        assert!(
+            matches!(progress.handed_over(), Gate::Ask(told) if told.contains("\"Wrap up\" (pr-merger)"))
+        );
         progress.turn_started();
         progress.worker_started(Some("pr-merger"));
         // A command the architect runs to check the report is not more work to wrap up.

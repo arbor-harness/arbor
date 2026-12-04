@@ -65,7 +65,10 @@ fn models_told(models: &[ModelChoice]) -> String {
         if model.label.trim() != model.id {
             list.push_str(&format!(" ({})", model.label.trim()));
         }
-        if let Some(note) = model.note.as_deref().map(|note| note.trim().trim_end_matches('.'))
+        if let Some(note) = model
+            .note
+            .as_deref()
+            .map(|note| note.trim().trim_end_matches('.'))
             && !note.is_empty()
         {
             list.push_str(&format!(": {note}"));
@@ -84,7 +87,12 @@ fn models_told(models: &[ModelChoice]) -> String {
 /// started on, empty when its helpers run on whatever it runs on. `others` is the CLIs besides
 /// its own that are ready for work. `local` says whether it is also told of local models.
 /// `None` when there is nothing cheaper or other than itself to bring in.
-pub fn on_your_own(runs_on: Option<&str>, own: &[ModelChoice], others: &[Offered], local: bool) -> Option<String> {
+pub fn on_your_own(
+    runs_on: Option<&str>,
+    own: &[ModelChoice],
+    others: &[Offered],
+    local: bool,
+) -> Option<String> {
     if own.is_empty() && others.is_empty() {
         return None;
     }
@@ -149,37 +157,60 @@ pub fn seen_as(worker: &str, event: AgentEvent) -> Option<AgentEvent> {
     // Everything it names is its own, and must not be taken for the architect's or another
     // worker's of the same name.
     let own = |id: &str| format!("{worker}:{id}");
-    let under = |parent: Option<String>| Some(parent.map_or_else(|| worker.to_owned(), |p| own(&p)));
+    let under =
+        |parent: Option<String>| Some(parent.map_or_else(|| worker.to_owned(), |p| own(&p)));
     Some(match event {
-        AgentEvent::TextDelta { item, kind, text, parent } => AgentEvent::TextDelta {
+        AgentEvent::TextDelta {
+            item,
+            kind,
+            text,
+            parent,
+        } => AgentEvent::TextDelta {
             item: own(&item),
             kind,
             text,
             parent: under(parent),
         },
-        AgentEvent::Text { item, kind, text, parent } => AgentEvent::Text {
+        AgentEvent::Text {
+            item,
+            kind,
+            text,
+            parent,
+        } => AgentEvent::Text {
             item: own(&item),
             kind,
             text,
             parent: under(parent),
         },
-        AgentEvent::ToolCall { id, name, summary, input, parent } => AgentEvent::ToolCall {
+        AgentEvent::ToolCall {
+            id,
+            name,
+            summary,
+            input,
+            parent,
+        } => AgentEvent::ToolCall {
             id: own(&id),
             name,
             summary,
             input,
             parent: under(parent),
         },
-        AgentEvent::ToolResult { id, output, is_error } => AgentEvent::ToolResult {
+        AgentEvent::ToolResult {
+            id,
+            output,
+            is_error,
+        } => AgentEvent::ToolResult {
             id: own(&id),
             output,
             is_error,
         },
-        AgentEvent::PermissionRequest(request) => AgentEvent::PermissionRequest(PermissionRequest {
-            id: own(&request.id),
-            tool_call_id: request.tool_call_id.as_deref().map(own),
-            ..request
-        }),
+        AgentEvent::PermissionRequest(request) => {
+            AgentEvent::PermissionRequest(PermissionRequest {
+                id: own(&request.id),
+                tool_call_id: request.tool_call_id.as_deref().map(own),
+                ..request
+            })
+        }
         AgentEvent::PermissionCancelled { id } => AgentEvent::PermissionCancelled { id: own(&id) },
         // What it runs on and what it is doing are news of the worker itself.
         AgentEvent::SessionStarted(info) => AgentEvent::SubagentProgress {
@@ -197,25 +228,34 @@ pub fn seen_as(worker: &str, event: AgentEvent) -> Option<AgentEvent> {
             tool_uses: None,
         },
         // Workers of its own are workers under it.
-        AgentEvent::SubagentStarted { id, parent, role, title, task, model } => {
-            AgentEvent::SubagentStarted {
-                id: own(&id),
-                parent: under(parent),
-                role,
-                title,
-                task,
-                model,
-            }
-        }
-        AgentEvent::SubagentProgress { id, activity, model, tokens, tool_uses } => {
-            AgentEvent::SubagentProgress {
-                id: own(&id),
-                activity,
-                model,
-                tokens,
-                tool_uses,
-            }
-        }
+        AgentEvent::SubagentStarted {
+            id,
+            parent,
+            role,
+            title,
+            task,
+            model,
+        } => AgentEvent::SubagentStarted {
+            id: own(&id),
+            parent: under(parent),
+            role,
+            title,
+            task,
+            model,
+        },
+        AgentEvent::SubagentProgress {
+            id,
+            activity,
+            model,
+            tokens,
+            tool_uses,
+        } => AgentEvent::SubagentProgress {
+            id: own(&id),
+            activity,
+            model,
+            tokens,
+            tool_uses,
+        },
         AgentEvent::SubagentFinished { id, outcome } => AgentEvent::SubagentFinished {
             id: own(&id),
             outcome,
@@ -270,20 +310,41 @@ mod tests {
         }];
         let told = on_your_own(Some("big"), &own, &others, true).unwrap();
         assert!(told.starts_with("Help you can bring in."), "{told}");
-        assert!(told.contains("to spend less of their subscriptions"), "{told}");
-        assert!(told.contains("- A local model, which costs nothing"), "{told}");
-        assert!(told.contains("a cheaper model than yours (`big`)"), "{told}");
-        assert!(told.contains("  - `small`: Fast, for simple tasks.\n"), "{told}");
+        assert!(
+            told.contains("to spend less of their subscriptions"),
+            "{told}"
+        );
+        assert!(
+            told.contains("- A local model, which costs nothing"),
+            "{told}"
+        );
+        assert!(
+            told.contains("a cheaper model than yours (`big`)"),
+            "{told}"
+        );
+        assert!(
+            told.contains("  - `small`: Fast, for simple tasks.\n"),
+            "{told}"
+        );
         assert!(told.contains("- A worker on Codex (`codex`)"), "{told}");
         assert!(told.contains("  - `gpt-big`. Its usual one.\n"), "{told}");
-        assert!(told.contains("call the hand_to_worker tool of the arbor tools"), "{told}");
+        assert!(
+            told.contains("call the hand_to_worker tool of the arbor tools"),
+            "{told}"
+        );
 
         // A CLI whose helpers run on what it runs on is not read out models of its own, and
         // with no other provider there is no tool to tell of.
         let told = on_your_own(None, &[], &others, false).unwrap();
-        assert!(!told.contains("local model") && !told.contains("cheaper model than"), "{told}");
+        assert!(
+            !told.contains("local model") && !told.contains("cheaper model than"),
+            "{told}"
+        );
         let told = on_your_own(None, &own, &[], false).unwrap();
-        assert!(told.contains("a cheaper model than yours,") && !told.contains("hand_to_worker"), "{told}");
+        assert!(
+            told.contains("a cheaper model than yours,") && !told.contains("hand_to_worker"),
+            "{told}"
+        );
     }
 
     #[test]
@@ -313,7 +374,10 @@ mod tests {
         }) else {
             panic!("a tool call stays one");
         };
-        assert_eq!((id.as_str(), parent.as_deref()), ("outside-1:t1", Some("outside-1")));
+        assert_eq!(
+            (id.as_str(), parent.as_deref()),
+            ("outside-1:t1", Some("outside-1"))
+        );
         let Some(AgentEvent::PermissionRequest(request)) =
             seen(AgentEvent::PermissionRequest(PermissionRequest {
                 id: "req".into(),
@@ -331,17 +395,22 @@ mod tests {
         assert_eq!(own_id("outside-1", "other"), "other");
 
         // A worker of its own hangs under it.
-        let Some(AgentEvent::SubagentStarted { id, parent, .. }) = seen(AgentEvent::SubagentStarted {
-            id: "s1".into(),
-            parent: None,
-            role: None,
-            title: "Look".into(),
-            task: None,
-            model: None,
-        }) else {
+        let Some(AgentEvent::SubagentStarted { id, parent, .. }) =
+            seen(AgentEvent::SubagentStarted {
+                id: "s1".into(),
+                parent: None,
+                role: None,
+                title: "Look".into(),
+                task: None,
+                model: None,
+            })
+        else {
             panic!("a sub-agent stays one");
         };
-        assert_eq!((id.as_str(), parent.as_deref()), ("outside-1:s1", Some("outside-1")));
+        assert_eq!(
+            (id.as_str(), parent.as_deref()),
+            ("outside-1:s1", Some("outside-1"))
+        );
         assert_eq!(
             seen(AgentEvent::SubagentFinished {
                 id: "s1".into(),

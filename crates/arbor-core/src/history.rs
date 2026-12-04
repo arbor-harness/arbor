@@ -195,9 +195,13 @@ pub fn folded(records: Vec<Record>) -> Vec<Record> {
                 tools += t;
                 texts += x;
             }
-            Record::Event(AgentEvent::ToolCall { id, name, summary, parent, .. })
-                if finished.contains(&id) =>
-            {
+            Record::Event(AgentEvent::ToolCall {
+                id,
+                name,
+                summary,
+                parent,
+                ..
+            }) if finished.contains(&id) => {
                 if crate::plan::changes_files(&name) {
                     kept.push(Record::Event(AgentEvent::ToolCall {
                         id,
@@ -212,17 +216,28 @@ pub fn folded(records: Vec<Record>) -> Vec<Record> {
                 }
             }
             Record::Event(AgentEvent::ToolResult { id, .. }) if gone.contains(&id) => {}
-            Record::Event(AgentEvent::ToolResult { id, output, is_error }) => {
+            Record::Event(AgentEvent::ToolResult {
+                id,
+                output,
+                is_error,
+            }) => {
                 // A change to a file is kept as its line; what the tool said about it is not.
                 let pending = !finished.contains(&id);
                 kept.push(Record::Event(AgentEvent::ToolResult {
                     id,
-                    output: if pending || is_error { output } else { String::new() },
+                    output: if pending || is_error {
+                        output
+                    } else {
+                        String::new()
+                    },
                     is_error,
                 }));
             }
             Record::Event(AgentEvent::PermissionRequest(request))
-                if request.tool_call_id.as_ref().is_some_and(|id| gone.contains(id)) =>
+                if request
+                    .tool_call_id
+                    .as_ref()
+                    .is_some_and(|id| gone.contains(id)) =>
             {
                 gone.insert(request.id);
             }
@@ -348,7 +363,10 @@ impl History {
                 .db
                 .prepare_cached("SELECT DISTINCT card FROM records ORDER BY card")?;
             let rows = select.query_map([], |row| row.get::<_, i64>(0))?;
-            Ok(rows.filter_map(Result::ok).map(|card| card as u64).collect())
+            Ok(rows
+                .filter_map(Result::ok)
+                .map(|card| card as u64)
+                .collect())
         };
         read().unwrap_or_default()
     }
@@ -634,7 +652,12 @@ mod tests {
             said("Build the parser."),
             Record::Event(AgentEvent::TurnStarted),
             text("r1", TextKind::Reasoning, "Let me think about this.", None),
-            text("m1", TextKind::Assistant, "Handing this to the builder.", None),
+            text(
+                "m1",
+                TextKind::Assistant,
+                "Handing this to the builder.",
+                None,
+            ),
             Record::Event(AgentEvent::SubagentStarted {
                 id: "a".into(),
                 parent: None,
@@ -645,7 +668,12 @@ mod tests {
             }),
             call("t1", "Read", "src/lexer.rs", Some("a")),
             result("t1", &"a line of the lexer\n".repeat(400), false),
-            text("w1", TextKind::Assistant, "Reading the lexer first.", Some("a")),
+            text(
+                "w1",
+                TextKind::Assistant,
+                "Reading the lexer first.",
+                Some("a"),
+            ),
             progress("a", 100),
             call("t2", "Edit", "src/parser.rs", Some("a")),
             result("t2", "The file was edited, here is all of it again…", false),
@@ -664,7 +692,12 @@ mod tests {
             call("t4", "Write", "/etc/passwd", Some("a")),
             result("t4", "Permission denied.", true),
             progress("a", 900),
-            text("w2", TextKind::Assistant, "The parser is written and its tests pass.", Some("a")),
+            text(
+                "w2",
+                TextKind::Assistant,
+                "The parser is written and its tests pass.",
+                Some("a"),
+            ),
             Record::Event(AgentEvent::SubagentFinished {
                 id: "a".into(),
                 outcome: SubagentOutcome::Completed,
@@ -684,24 +717,27 @@ mod tests {
         assert_eq!(
             kept,
             [
-                &all[0],                                  // what was asked
-                &all[1],                                  // the turn
-                &all[3],                                  // what the architect said
-                &all[4],                                  // who was started, and on what
-                &all[9],                                  // the file it changed, as a line
-                &result("t2", "", false),                 // without what the tool said of it
-                &all[15],                                 // the change that failed,
-                &all[16],                                 // and why
-                &all[17],                                 // the last count of what it used
-                &all[18],                                 // the worker's report
-                &all[19],                                 // how it ended
-                &all[20],                                 // the command still running
-                &all[21],                                 // the note
-                &Record::Folded { tools: 2, texts: 2 },   // and how much went
+                &all[0],                                // what was asked
+                &all[1],                                // the turn
+                &all[3],                                // what the architect said
+                &all[4],                                // who was started, and on what
+                &all[9],                                // the file it changed, as a line
+                &result("t2", "", false),               // without what the tool said of it
+                &all[15],                               // the change that failed,
+                &all[16],                               // and why
+                &all[17],                               // the last count of what it used
+                &all[18],                               // the worker's report
+                &all[19],                               // how it ended
+                &all[20],                               // the command still running
+                &all[21],                               // the note
+                &Record::Folded { tools: 2, texts: 2 }, // and how much went
             ]
         );
         let bytes = |records: &[Record]| serde_json::to_string(records).unwrap().len();
-        assert!(bytes(&lighter) * 4 < bytes(&whole), "a quarter the size at most");
+        assert!(
+            bytes(&lighter) * 4 < bytes(&whole),
+            "a quarter the size at most"
+        );
 
         // Folding it again changes nothing, and what was folded before is counted with what
         // is folded now.
@@ -713,7 +749,10 @@ mod tests {
         ]);
         let again = folded(more);
         assert_eq!(again.last(), Some(&Record::Folded { tools: 3, texts: 3 }));
-        assert!(!again.contains(&all[20]), "the command has ended, so it goes like the rest");
+        assert!(
+            !again.contains(&all[20]),
+            "the command has ended, so it goes like the rest"
+        );
 
         // Nothing to let go: nothing is said about folding.
         let plain = vec![said("Hello."), note("Nothing yet.")];
@@ -723,11 +762,13 @@ mod tests {
     /// [`chapter`] as the `n`-th of several: the same work, by agents and calls of its own.
     fn chapter_no(n: usize) -> Vec<Record> {
         let own = serde_json::to_string(&chapter()).unwrap();
-        let own = ["\"a\"", "\"t1\"", "\"t2\"", "\"t3\"", "\"t4\"", "\"t5\"", "\"req1\""]
-            .iter()
-            .fold(own, |text, id| {
-                text.replace(id, &format!("{}-{n}\"", &id[..id.len() - 1]))
-            });
+        let own = [
+            "\"a\"", "\"t1\"", "\"t2\"", "\"t3\"", "\"t4\"", "\"t5\"", "\"req1\"",
+        ]
+        .iter()
+        .fold(own, |text, id| {
+            text.replace(id, &format!("{}-{n}\"", &id[..id.len() - 1]))
+        });
         serde_json::from_str(&own).unwrap()
     }
 
@@ -831,7 +872,10 @@ mod tests {
             parent: None,
         };
         assert_eq!(Record::of(&delta), None);
-        assert_eq!(Record::of(&AgentEvent::Activity(Some("Reading".into()))), None);
+        assert_eq!(
+            Record::of(&AgentEvent::Activity(Some("Reading".into()))),
+            None
+        );
         let passing = AgentEvent::SubagentProgress {
             id: "a".into(),
             activity: Some("Reading".into()),
@@ -880,8 +924,7 @@ mod tests {
             output: long.clone(),
             is_error: false,
         };
-        let Some(Record::Event(AgentEvent::ToolResult { output, .. })) = Record::of(&result)
-        else {
+        let Some(Record::Event(AgentEvent::ToolResult { output, .. })) = Record::of(&result) else {
             panic!("a tool's result is kept");
         };
         assert!(output.len() < long.len() / 2, "{}", output.len());

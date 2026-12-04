@@ -85,10 +85,17 @@ async fn a_schedule_runs_an_agent_from_the_library_and_keeps_its_report() {
     assert!(spec.team.is_empty());
     // It is given the application's own tools, as no feature's agent.
     assert_eq!(spec.tool_servers.len(), 1);
-    let refused = call_tool(&spec.tool_servers[0], "note_progress", json!({ "done": "x", "left": "y" }))
-        .await
-        .unwrap_err();
-    assert!(refused.contains("Only the agents of a feature"), "{refused}");
+    let refused = call_tool(
+        &spec.tool_servers[0],
+        "note_progress",
+        json!({ "done": "x", "left": "y" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.contains("Only the agents of a feature"),
+        "{refused}"
+    );
 
     // Asked again while it is at work, it is not started twice.
     f.hub.command(Command::RunSchedule { id });
@@ -109,7 +116,9 @@ async fn a_schedule_runs_an_agent_from_the_library_and_keeps_its_report() {
 
     // The next run is a new agent, and the one before is remembered.
     f.hub.command(Command::RunSchedule { id });
-    let again = f.schedule_when(|s| !s.schedule.earlier_runs.is_empty()).await;
+    let again = f
+        .schedule_when(|s| !s.schedule.earlier_runs.is_empty())
+        .await;
     assert_eq!(again.schedule.earlier_runs.len(), 1);
     assert_eq!(f.on_codex.lock().unwrap().len(), 2);
 
@@ -139,7 +148,10 @@ async fn what_a_scheduled_agent_asks_leave_for_is_refused() {
     assert_eq!(run.note, "Finished, with one thing refused.");
     assert_eq!(
         run.steps,
-        ["Bash: make deploy", "Refused, with nobody there to ask: make deploy"]
+        [
+            "Bash: make deploy",
+            "Refused, with nobody there to ask: make deploy"
+        ]
     );
     assert_eq!(run.report, None);
 }
@@ -154,7 +166,8 @@ async fn a_scheduled_agent_can_be_stopped_and_goes_with_its_schedule_or_its_agen
             ..merger()
         })
         .await;
-    f.hub.command(f.job(agent, "Build something that never finishes."));
+    f.hub
+        .command(f.job(agent, "Build something that never finishes."));
     let id = f.schedule_when(|_| true).await.schedule.id;
     f.hub.command(Command::RunSchedule { id });
     f.schedule_when(|s| s.running.is_some()).await;
@@ -205,7 +218,8 @@ async fn a_schedule_that_cannot_run_its_agent_says_why() {
     assert!(f.notice().await.contains("no longer in the library"));
     f.hub.command(with(agent, "  ".into(), "Merge."));
     assert!(f.notice().await.contains("needs a folder"));
-    f.hub.command(with(agent, format!("{here}/nowhere"), "Merge."));
+    f.hub
+        .command(with(agent, format!("{here}/nowhere"), "Merge."));
     assert!(f.notice().await.contains("does not exist"));
     f.hub.command(with(agent, here.clone(), " "));
     assert!(f.notice().await.contains("needs a task"));
@@ -213,7 +227,8 @@ async fn a_schedule_that_cannot_run_its_agent_says_why() {
     // Its folder gone by the time it comes due: nothing is started, and the schedule says so.
     let folder = f.dir.path().join("project");
     std::fs::create_dir(&folder).unwrap();
-    f.hub.command(with(agent, folder.display().to_string(), "Merge."));
+    f.hub
+        .command(with(agent, folder.display().to_string(), "Merge."));
     let id = f.schedule_when(|_| true).await.schedule.id;
     std::fs::remove_dir(&folder).unwrap();
     f.hub.command(Command::RunSchedule { id });
@@ -224,6 +239,10 @@ async fn a_schedule_that_cannot_run_its_agent_says_why() {
         .last_run
         .unwrap();
     assert!(!run.delivered);
-    assert!(run.note.starts_with("Not started: The folder"), "{}", run.note);
+    assert!(
+        run.note.starts_with("Not started: The folder"),
+        "{}",
+        run.note
+    );
     assert!(f.on_codex.lock().unwrap().is_empty());
 }

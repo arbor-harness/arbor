@@ -135,7 +135,12 @@ pub fn make(folder: &Path, id: u64, title: &str) -> Result<OwnCopy, String> {
     let _ = git(&repo, &["worktree", "prune"]);
     let exists = git(
         &repo,
-        &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")],
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
     )
     .is_ok();
     if exists {
@@ -279,7 +284,10 @@ pub fn merge(copy: &OwnCopy) -> Result<String, String> {
     let into = checked_out(repo);
     let branch = format!("refs/heads/{}", copy.branch);
     if git(repo, &["merge-base", "--is-ancestor", &branch, "HEAD"]).is_ok() {
-        return Err(format!("There is nothing on {} that {into} is without.", copy.branch));
+        return Err(format!(
+            "There is nothing on {} that {into} is without.",
+            copy.branch
+        ));
     }
     match git(repo, &["merge", "--no-edit", &copy.branch]) {
         Ok(_) => Ok(into),
@@ -341,8 +349,16 @@ mod tests {
         let copy = make(&folder, 7, "Add search!").expect("a copy");
 
         assert_eq!(copy.branch, "arbor/7-add-search");
-        assert!(copy.root.ends_with("shop-arbor/7-add-search"), "{}", copy.root);
-        assert!(copy.place.ends_with("shop-arbor/7-add-search/api"), "{}", copy.place);
+        assert!(
+            copy.root.ends_with("shop-arbor/7-add-search"),
+            "{}",
+            copy.root
+        );
+        assert!(
+            copy.place.ends_with("shop-arbor/7-add-search/api"),
+            "{}",
+            copy.place
+        );
         assert!(Path::new(&copy.place).join("main.txt").is_file());
         assert!(!uncommitted(Path::new(&copy.root)));
     }
@@ -360,8 +376,22 @@ mod tests {
         remove(&copy).expect("removed");
 
         assert!(!Path::new(&copy.root).exists());
-        assert!(!dir.path().join("shop-arbor").exists(), "the shared folder goes too");
-        assert!(git(&repo, &["rev-parse", "--verify", "--quiet", "refs/heads/arbor/1-tidy"]).is_err());
+        assert!(
+            !dir.path().join("shop-arbor").exists(),
+            "the shared folder goes too"
+        );
+        assert!(
+            git(
+                &repo,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "refs/heads/arbor/1-tidy"
+                ]
+            )
+            .is_err()
+        );
     }
 
     #[test]
