@@ -162,7 +162,7 @@ impl Provider for Lead {
         };
         let theirs = theirs(spec);
         let named: Vec<&str> = theirs.iter().map(|server| server.name.as_str()).collect();
-        Some(system(spec, &offered, &named))
+        Some(system(spec, &offered, served::told_of(&named).as_deref()))
     }
 
     fn takes_servers(&self) -> bool {
@@ -241,8 +241,8 @@ fn theirs(spec: &AgentSpec) -> Vec<ToolServer> {
 
 /// What a lead is told before anything else. Short, and spelled out: a small model follows
 /// what it is shown far better than what it is told. `offered` are the application's tools it
-/// has, and `theirs` the person's tool servers whose tools it has.
-fn standing(cwd: &Path, offered: &[&str], theirs: &[&str]) -> String {
+/// has, and `theirs` what it is told of the person's tool servers, if it has any.
+fn standing(cwd: &Path, offered: &[&str], theirs: Option<&str>) -> String {
     let has = |tool: &str| offered.contains(&tool);
     let mut standing = format!(
         "You lead the work on a feature for the person, on their own computer. You work in the \
@@ -284,8 +284,8 @@ fn standing(cwd: &Path, offered: &[&str], theirs: &[&str]) -> String {
          - edit: a small change to a file that exists.\n\
          - write: a new file, or a file written again from its first line to its last.\n\n",
     );
-    if let Some(told) = served::told_of(theirs) {
-        standing.push_str(&told);
+    if let Some(told) = theirs {
+        standing.push_str(told);
         standing.push_str("\n\n");
     }
     standing.push_str(
@@ -301,7 +301,7 @@ fn standing(cwd: &Path, offered: &[&str], theirs: &[&str]) -> String {
 
 /// The whole of what a lead started with `spec` is told before the person's first message:
 /// how to lead, what the application says of this work, and the stages, if there are any.
-fn system(spec: &AgentSpec, offered: &[&str], theirs: &[&str]) -> String {
+fn system(spec: &AgentSpec, offered: &[&str], theirs: Option<&str>) -> String {
     let mut told = standing(&spec.cwd, offered, theirs);
     if let Some(own) = spec
         .instructions
@@ -510,7 +510,8 @@ struct Conversation {
 
 impl Conversation {
     /// Every tool the model is offered: its own four, the application's, and those of the
-    /// person's servers.
+    /// person's servers, or the tool it looks those up with and the ones it found. Asked for
+    /// again at every step, since what it found changes.
     fn tools(&self) -> Vec<Value> {
         let mut tools = worker::tool_definitions();
         if let Some(arbor) = &self.arbor {
@@ -551,7 +552,7 @@ impl Conversation {
                 Ok(reply) => reply,
                 Err(why) => return TurnOutcome::Failed(why),
             };
-            self.hands.fit().await;
+            self.hands.fit(&mut self.messages).await;
             self.messages.push(worker::as_message(&reply));
             if reply.calls.is_empty() {
                 if !reply.text.trim().is_empty() {
@@ -737,7 +738,7 @@ async fn session(
     let offered: Vec<&str> = arbor.as_ref().map(Arbor::names).unwrap_or_default();
     let system = json!({
         "role": "system",
-        "content": system(&spec, &offered, &servers.named()),
+        "content": system(&spec, &offered, servers.told().as_deref()),
     });
 
     // The conversation it carries on, if it carries one on.

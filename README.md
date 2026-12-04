@@ -502,10 +502,10 @@ every feature are given it, whichever of Claude Code, Codex and Gemini runs them
   model's behalf: a local worker, a local lead, and an agent a schedule runs on a local model
   are all given the same servers, and the model sees each tool as `mcp__server__tool`. Asking
   first works as above: a server not marked to be used without asking is asked about first,
-  unless the tool only reads. A small model has little room, so if a server's tools would
-  take up too much of it Arbor shortens their descriptions, and if that is not enough it
-  leaves some tools out and says so in the terminal. A server that cannot be reached is said
-  there too, and the model goes on without it.
+  unless the tool only reads. A small model has little room, so when the servers' tools would
+  take up more than a little of it the model is not shown them all: it is told which servers
+  there are, looks up the tools it needs in a few words, and is shown how to call those. A
+  server that cannot be reached is said in the terminal, and the model goes on without it.
 - **Who is not given them.** A copy of a session made to answer another session's question is
   to change nothing anywhere, so it gets Arbor's own tools and no others.
 - **Not yet.** Signing in to a server from a browser on another computer than the one Arbor
@@ -654,8 +654,9 @@ computer can do that, and what it does there costs nothing. Arbor hands it those
 - **Tool servers.** The [tool servers](#tool-servers-mcp) you set up are given to local models
   too: to a worker, to a lead, and to an agent a schedule runs on one. The model sees their
   tools as `mcp__server__tool` beside its own four. One from a server not marked to be used
-  without asking is asked about first, unless it only reads. For a model with little room,
-  Arbor shortens the tools' descriptions, and may leave some tools out, and says so.
+  without asking is asked about first, unless it only reads. When there are too many tools
+  for the model's room, it is given one more tool instead, to look up the ones it needs, and
+  is shown how to call just those.
 - **Permissions** are the feature's own. On *Ask first*, reading files in the folder and
   commands that only look (`git status`, `git log`, `git diff`, `ls`, `grep` and the like,
   with nothing chained to them and no path that leads out of the folder) go ahead, and

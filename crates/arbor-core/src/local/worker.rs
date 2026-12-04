@@ -525,23 +525,29 @@ impl Hands {
     }
 
     /// Now that its server has the model loaded: how much room was it given? Asked once. The
-    /// tools of the person's servers are fitted into what it was given, and if fewer of them
-    /// fit than did, the person is told.
-    pub async fn fit(&mut self) {
+    /// tools of the person's servers are fitted into what it was given. If that leaves the
+    /// model to look them up where it was offered them all, what `messages` begin with, which
+    /// told it of them, is changed to say so.
+    pub async fn fit(&mut self, messages: &mut [Value]) {
         if !std::mem::replace(&mut self.fitted, true)
             && let Some(tokens) = super::find::room_of(&self.http, &self.at).await
         {
             self.limits = self.limits.fitted(tokens);
-            for problem in self.servers.fit(self.limits.room) {
-                self.say(AgentEvent::Notice {
-                    level: NoticeLevel::Warn,
-                    text: problem,
-                });
+            let before = self.servers.told();
+            self.servers.fit(self.limits.room);
+            if let (Some(before), Some(after)) = (before, self.servers.told())
+                && let Some(first) = messages.first_mut()
+                && let Some(told) = first["content"]
+                    .as_str()
+                    .map(|told| told.replace(&before, &after))
+            {
+                first["content"] = told.into();
             }
         }
     }
 
-    /// The tools the model is offered: its own four, and those of the person's servers.
+    /// The tools the model is offered: its own four, and those of the person's servers, or the
+    /// tool it looks those up with and the ones it found.
     pub fn tools(&self) -> Vec<Value> {
         let mut tools = tool_definitions();
         tools.extend(self.servers.tools().iter().cloned());
@@ -647,6 +653,14 @@ impl Hands {
     /// Do one thing the model asked for, and return what it is told came of it, and whether
     /// that is a mistake of its own making: something it could put right.
     pub async fn call(&mut self, tool: &str, arguments: &str) -> (String, bool) {
+        // Looking up the tools of the person's servers. Some other name for it will do too,
+        // unless one of their tools goes by that name.
+        if !self.servers.is_empty()
+            && (tool.trim() == served::FIND
+                || (served::means_find(tool) && self.servers.find(tool, true).is_none()))
+        {
+            return self.look_up(arguments);
+        }
         // One of the person's servers' tools. A name a little wrong is taken for the one it
         // can only mean, unless it is the name of one of its own.
         if let Some(found) = self.servers.find(tool, !OWN_TOOLS.contains(&tool)) {
@@ -660,7 +674,7 @@ impl Hands {
                 let why = if self.servers.is_empty() || OWN_TOOLS.contains(&tool) {
                     why
                 } else {
-                    no_such_tool(tool, self.servers.tools())
+                    no_such_tool(tool, &self.servers)
                 };
                 // Shown as what it was, so that the person sees the model fumble.
                 self.say(AgentEvent::ToolCall {
@@ -745,6 +759,43 @@ impl Hands {
             is_error: failed,
         });
         (output, failed && mistaken)
+    }
+
+    /// Look up the tools of the person's servers that answer to what the model asks in
+    /// `arguments`. It only reads, so the person is never asked about it.
+    fn look_up(&mut self, arguments: &str) -> (String, bool) {
+        let id = self.name("t");
+        self.tool_uses += 1;
+        let query = match serde_json::from_str::<Value>(arguments.trim()) {
+            Ok(Value::Object(given)) => ["query", "q", "text", "search", "name", "keywords"]
+                .iter()
+                .find_map(|name| given.get(*name).and_then(Value::as_str))
+                .unwrap_or_default()
+                .to_owned(),
+            Ok(Value::String(query)) => query,
+            _ => arguments.to_owned(),
+        };
+        let query = query.trim().to_owned();
+        self.say(AgentEvent::ToolCall {
+            id: id.clone(),
+            name: served::FIND.to_owned(),
+            summary: one_line(&query, 120),
+            input: json!({ "query": query }),
+            parent: self.parent.clone(),
+        });
+        self.doing(if query.is_empty() {
+            "Looking for tools".to_owned()
+        } else {
+            format!("Looking for tools: {}", one_line(&query, 60))
+        });
+        let output = self.servers.look_up(&query);
+        self.did.push(format!("looked for tools: `{query}`"));
+        self.say(AgentEvent::ToolResult {
+            id,
+            output: output.clone(),
+            is_error: false,
+        });
+        (output, false)
     }
 
     /// Call a tool of one of the person's servers, as `found`, with the model's `arguments`.
@@ -941,7 +992,7 @@ impl Worker {
                 text: problem,
             });
         }
-        let servers = served::told_of(&self.hands.servers.named());
+        let servers = self.hands.servers.told();
         self.messages = vec![
             json!({
                 "role": "system",
@@ -965,7 +1016,7 @@ impl Worker {
                 Ok(reply) => reply,
                 Err(why) => return self.done(SubagentOutcome::Failed, why),
             };
-            self.hands.fit().await;
+            self.hands.fit(&mut self.messages).await;
             self.messages.push(as_message(&reply));
             if reply.calls.is_empty() {
                 let said = reply.text.trim();
@@ -1078,9 +1129,18 @@ const OWN_TOOLS: [&str; 11] = [
     "replace",
 ];
 
-/// What a model that called `tool`, which there is none of, is told when it has `theirs`, the
-/// tools of the person's servers, besides its own.
-fn no_such_tool(tool: &str, theirs: &[Value]) -> String {
+/// What a model that called `tool`, which there is none of, is told when it has the tools of
+/// the person's `servers` besides its own.
+fn no_such_tool(tool: &str, servers: &Servers) -> String {
+    if servers.looked_up() {
+        return format!(
+            "There is no tool named `{tool}`. Your own tools are `run`, `read`, `write` and \
+             `edit`. To find a tool of the person's tool servers, call `{}` with a few words \
+             on what you need.",
+            served::FIND
+        );
+    }
+    let theirs = servers.tools();
     let names: Vec<String> = theirs
         .iter()
         .filter_map(|tool| tool["function"]["name"].as_str())
@@ -2949,6 +3009,88 @@ mod tests {
                 "milk\n"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_worker_given_many_tools_looks_up_the_one_it_needs_without_asking() {
+        let mut bench = set_up(vec![
+            Turn::calls(&[("find_tools", json!({ "query": "close an issue" }))]),
+            Turn::calls(&[("delete_issue", json!({}))]),
+            Turn::calls(&[("mcp__tracker__close_issue", json!({ "title": "Old" }))]),
+            Turn::says("Closed it."),
+        ]);
+        let mut job = bench.job(PermissionMode::Default);
+        let mut many: Vec<Value> = (0..40)
+            .map(|n| served::stub::tool(&format!("tool_{n}"), &"Does a thing. ".repeat(40)))
+            .collect();
+        many.push(served::stub::tool("close_issue", "Close an issue."));
+        job.servers = vec![served::stub::at_address(many)];
+        let person = person(&mut bench, |_| true);
+        let done = bench.run(job).await;
+        bench.outside.events = mpsc::unbounded_channel().0;
+        let (asked, _) = person.await.unwrap();
+
+        assert_eq!(done.outcome, SubagentOutcome::Completed);
+        let asked_model = bench.server.asked();
+        let offered = |nth: usize| -> Vec<String> {
+            asked_model[nth]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        // At first only its own and the tool to find the others with, and told why.
+        assert_eq!(offered(0), ["run", "read", "write", "edit", "find_tools"]);
+        let standing = asked_model[0]["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            standing.contains("tool servers: tracker (41 tools).")
+                && standing.contains("call `find_tools`"),
+            "{standing}"
+        );
+        // Then what it found as well, with all it takes.
+        assert_eq!(
+            offered(1),
+            [
+                "run",
+                "read",
+                "write",
+                "edit",
+                "find_tools",
+                "mcp__tracker__close_issue"
+            ]
+        );
+        assert!(
+            asked_model[1]["tools"][5]["function"]["parameters"]["properties"]
+                .get("title")
+                .is_some()
+        );
+        assert_eq!(
+            bench.shown(0),
+            "mcp__tracker__close_issue(title?: string) - Close an issue.\n\
+             You can call the tools above from now on."
+        );
+        assert_eq!(bench.shown(2), r#"called close_issue with {"title":"Old"}"#);
+        let unknown = bench.shown(1);
+        assert!(
+            unknown.contains("no tool named `delete_issue`") && unknown.contains("`find_tools`"),
+            "{unknown}"
+        );
+        // Looking only reads, and was not asked about. Closing the issue was.
+        assert_eq!(
+            asked,
+            [(
+                "mcp__tracker__close_issue".to_owned(),
+                "{\n  \"title\": \"Old\"\n}".to_owned()
+            )]
+        );
+        assert_eq!(
+            done.did,
+            [
+                "looked for tools: `close an issue`",
+                "called `close_issue` of `tracker`"
+            ]
+        );
     }
 
     #[test]

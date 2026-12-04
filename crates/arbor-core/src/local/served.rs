@@ -5,9 +5,11 @@
 //! a program, or reaches one at a web address, asks what tools it has, offers them to the
 //! model under names of their own, and calls them when the model asks.
 //!
-//! A small model has little room, and a server can offer a great many tools. What they are
-//! offered as is kept to a part of that room: their descriptions are shortened first, and if
-//! that is not enough some tools are left out, and the person is told which server's.
+//! A small model has little room, and a server can offer a great many tools. When all of them
+//! together take no more than a small part of that room, the model is offered them all. When
+//! they would take more, it is offered none of them to begin with, only `find_tools`: it asks
+//! for what it needs in a few words, is told of the tools that answer, and is offered those
+//! from then on, as many as a part of its room holds.
 //!
 //! - [`Connection`]: one server, reached.
 //! - [`Servers`]: the person's servers as one model is given them.
@@ -42,6 +44,25 @@ const DESCRIPTION: usize = 1_000;
 const SHORT_DESCRIPTION: usize = 200;
 /// The most pages of tools a server is asked for, in case one never stops.
 const MOST_PAGES: usize = 50;
+/// The tool a model looks the tools of servers up with, when there are too many to offer.
+pub(crate) const FIND: &str = "find_tools";
+/// The other names a model may call it by.
+const FIND_ALSO: [&str; 7] = [
+    "find_tool",
+    "search_tools",
+    "search_tool",
+    "lookup_tools",
+    "look_up_tools",
+    "list_tools",
+    "tools",
+];
+/// How many tools a look-up shows in full, and offers from then on; how many more it names;
+/// and how many of each server's it names when nothing answers.
+const MOST_SHOWN: usize = 8;
+const MOST_ALSO: usize = 20;
+const MOST_NAMED: usize = 30;
+/// How much of a tool's description a look-up shows.
+const SUMMARY: usize = 120;
 
 /// One tool server, reached.
 pub(crate) struct Connection {
@@ -515,6 +536,152 @@ pub(crate) fn told_of(servers: &[&str]) -> Option<String> {
     ))
 }
 
+/// What the model is told of `servers`, each with how many tools it has, when it looks their
+/// tools up rather than being offered them.
+pub(crate) fn told_to_look_up(servers: &[(&str, usize)]) -> Option<String> {
+    if servers.is_empty() {
+        return None;
+    }
+    let each: Vec<String> = servers
+        .iter()
+        .map(|(server, tools)| match tools {
+            1 => format!("{server} (1 tool)"),
+            _ => format!("{server} ({tools} tools)"),
+        })
+        .collect();
+    Some(format!(
+        "The person set up tool servers: {}. Their tools are not listed here, to save room. \
+         When one could help, call `{FIND}` with a few words on what you need. The tools it \
+         finds can then be called like any other, by names that begin `{PREFIX}`.",
+        each.join(", ")
+    ))
+}
+
+/// The definition of [`FIND`], as a model is offered it.
+fn find_definition() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": FIND,
+            "description": "Find the tools of the person's tool servers that could help, and \
+                            how to call them. The tools found can be called from then on.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "A few words on what you need, or a server's name.",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    })
+}
+
+/// Whether a model that called `name` meant [`FIND`], however it put it.
+pub(crate) fn means_find(name: &str) -> bool {
+    let name = name.trim();
+    name.eq_ignore_ascii_case(FIND) || FIND_ALSO.iter().any(|also| name.eq_ignore_ascii_case(also))
+}
+
+/// The words of `text` that are worth looking for: in small letters, and longer than two.
+fn words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut last: Option<char> = None;
+    for c in text.chars() {
+        // A capital after a small letter starts a word of its own, as in `createIssue`.
+        let starts = c.is_uppercase() && last.is_some_and(char::is_lowercase);
+        if !c.is_alphanumeric() || starts {
+            words.push(std::mem::take(&mut word));
+        }
+        if c.is_alphanumeric() {
+            word.extend(c.to_lowercase());
+        }
+        last = Some(c);
+    }
+    words.push(word);
+    words.retain(|word| word.chars().count() > 2);
+    words
+}
+
+/// Whether `asked` and `word` are as good as one word: the same, or one the start of the other,
+/// as `issue` and `issues` are.
+fn alike(asked: &str, word: &str) -> bool {
+    asked == word || word.starts_with(asked) || asked.starts_with(word)
+}
+
+/// What a tool given `schema` is called with, in short: `(repo: string, body?: string)`.
+fn signature(schema: &Value) -> String {
+    let Some(properties) = schema["properties"].as_object() else {
+        return "()".to_owned();
+    };
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|name| properties.contains_key(*name))
+        .collect();
+    let kind = |property: &Value| -> String {
+        let one = |kind: &Value| match kind.as_str() {
+            Some("array") => match property["items"]["type"].as_str() {
+                Some(item) => format!("{item}[]"),
+                None => "array".to_owned(),
+            },
+            Some(kind) => kind.to_owned(),
+            None => "any".to_owned(),
+        };
+        match &property["type"] {
+            Value::Array(kinds) => {
+                let kinds: Vec<String> = kinds
+                    .iter()
+                    .filter(|kind| kind.as_str() != Some("null"))
+                    .map(one)
+                    .collect();
+                if kinds.is_empty() {
+                    "any".to_owned()
+                } else {
+                    kinds.join(" | ")
+                }
+            }
+            kind => one(kind),
+        }
+    };
+    let mut each: Vec<String> = required
+        .iter()
+        .map(|name| format!("{name}: {}", kind(&properties[*name])))
+        .collect();
+    each.extend(
+        properties
+            .iter()
+            .filter(|(name, _)| !required.contains(&name.as_str()))
+            .map(|(name, property)| format!("{name}?: {}", kind(property))),
+    );
+    format!("({})", each.join(", "))
+}
+
+/// The first sentence of `description`, cut to a line.
+fn summary(description: &str) -> String {
+    let description = description.trim();
+    let line = description.lines().next().unwrap_or_default();
+    let sentence = match line.find(". ") {
+        Some(at) => &line[..=at],
+        None => line,
+    };
+    cut(sentence.trim(), SUMMARY)
+}
+
+/// `names`, a comma between each, and how many more there are after the first `most`.
+fn some_of(names: &[&str], most: usize) -> String {
+    let mut listed = names[..names.len().min(most)].join(", ");
+    if names.len() > most {
+        listed.push_str(&format!(" and {} more", names.len() - most));
+    }
+    listed
+}
+
 /// One tool of the person's servers, as a model is offered it.
 struct Tool {
     /// What the model calls it.
@@ -592,16 +759,21 @@ pub(crate) struct Found {
 pub(crate) struct Servers {
     connections: Vec<Connection>,
     tools: Vec<Tool>,
-    /// What the model is offered: the first so many of `tools`, as tool definitions.
+    /// Whether there are too many tools to offer the model all of them, so that it looks up
+    /// the ones it needs with [`FIND`].
+    looked_up: bool,
+    /// The room the tools were last fitted into, in characters.
+    room: usize,
+    /// The tools it looked up or called, by their places among the tools, the latest last.
+    recent: Vec<usize>,
+    /// What the model is offered, as tool definitions.
     offered: Vec<Value>,
-    /// How many tools of each server were left out for room when it was last fitted.
-    left_out: Vec<usize>,
 }
 
 impl Servers {
     /// Reach every one of `servers` at once, from `cwd`, and fit their tools into a model with
     /// `room` characters of room. Also returns, a sentence each, what the person is to be
-    /// told: the servers that could not be reached, and any whose tools were left out.
+    /// told: the servers that could not be reached.
     pub async fn connect(
         http: &Client,
         servers: &[ToolServer],
@@ -640,102 +812,243 @@ impl Servers {
                 });
             }
             set.connections.push(connection);
-            set.left_out.push(0);
         }
-        problems.extend(set.fit(room));
+        set.fit(room);
         (set, problems)
     }
 
     /// Whether there are no tools from any server.
     pub fn is_empty(&self) -> bool {
-        self.offered.is_empty()
+        self.tools.is_empty()
     }
 
-    /// Offer the model as many of the tools as fit in a third of its `room`, in characters:
-    /// all of them if they can be, with shorter descriptions if that is what it takes, and
-    /// otherwise the first so many. Returns a sentence for each server more of whose tools are
-    /// left out than were before.
-    pub fn fit(&mut self, room: usize) -> Vec<String> {
-        let share = room / 3;
-        let size = |offered: &[Value]| -> usize {
-            offered.iter().map(|tool| tool.to_string().len()).sum()
-        };
-        let mut offered: Vec<Value> = self
+    /// Whether the model looks the tools up with [`FIND`] rather than being offered them all.
+    pub fn looked_up(&self) -> bool {
+        self.looked_up
+    }
+
+    /// Fit the tools into a model with `room` characters of room. All of them are offered if
+    /// together they take no more than a tenth of it. Otherwise none are to begin with, only
+    /// [`FIND`], and the ones it finds and calls are offered in a sixth of it.
+    pub fn fit(&mut self, room: usize) {
+        let all: usize = self
             .tools
             .iter()
-            .map(|tool| tool.definition(false))
-            .collect();
-        if size(&offered) > share {
-            offered = self
-                .tools
-                .iter()
-                .map(|tool| tool.definition(true))
-                .collect();
-            let mut total = size(&offered);
-            while total > share {
-                let Some(last) = offered.pop() else {
-                    break;
-                };
-                total -= last.to_string().len();
-            }
-        }
-        let mut problems = Vec::new();
-        for (at, connection) in self.connections.iter().enumerate() {
-            let of = self.tools.iter().filter(|tool| tool.server == at).count();
-            let kept = self.tools[..offered.len()]
-                .iter()
-                .filter(|tool| tool.server == at)
-                .count();
-            let out = of - kept;
-            if out > self.left_out[at] {
-                problems.push(if kept == 0 {
-                    format!(
-                        "`{}` offers more tools than the local model has room for: all {of} of \
-                         them were left out.",
-                        connection.name
-                    )
-                } else {
-                    format!(
-                        "`{}` offers more tools than the local model has room for: {out} of its \
-                         {of} were left out.",
-                        connection.name
-                    )
-                });
-            }
-            self.left_out[at] = out;
-        }
-        self.offered = offered;
-        problems
+            .map(|tool| tool.definition(false).to_string().len())
+            .sum();
+        self.room = room;
+        self.looked_up = all > room / 10;
+        self.offer();
     }
 
-    /// The tools the model is offered, as chat-completions tool definitions.
+    /// Work out again what the model is offered: every tool, or [`FIND`] and the tools it used
+    /// last, as many of them as there is room for. The ones used longest ago go first.
+    fn offer(&mut self) {
+        if !self.looked_up {
+            self.offered = self
+                .tools
+                .iter()
+                .map(|tool| tool.definition(false))
+                .collect();
+            return;
+        }
+        let share = self.room / 6;
+        let defined = |recent: &[usize], short: bool| -> Vec<Value> {
+            let mut kept = recent.to_vec();
+            kept.sort_unstable();
+            kept.iter()
+                .map(|at| self.tools[*at].definition(short))
+                .collect()
+        };
+        let size = |defined: &[Value]| -> usize {
+            defined.iter().map(|tool| tool.to_string().len()).sum()
+        };
+        let mut recent = self.recent.clone();
+        let mut offered = defined(&recent, false);
+        if size(&offered) > share {
+            offered = defined(&recent, true);
+            while size(&offered) > share && recent.len() > 1 {
+                recent.remove(0);
+                offered = defined(&recent, true);
+            }
+        }
+        self.recent = recent;
+        self.offered = std::iter::once(find_definition()).chain(offered).collect();
+    }
+
+    /// Note the tool at `at` as the one used last.
+    fn used(&mut self, at: usize) {
+        self.recent.retain(|other| *other != at);
+        self.recent.push(at);
+    }
+
+    /// The tools the model is offered, as chat-completions tool definitions: [`FIND`] first,
+    /// when it looks them up.
     pub fn tools(&self) -> &[Value] {
         &self.offered
     }
 
-    /// The names of the servers whose tools the model is offered, in order.
+    /// The names of the servers that have tools, in order.
     pub fn named(&self) -> Vec<&str> {
         self.connections
             .iter()
             .enumerate()
-            .filter(|(at, _)| {
-                self.tools[..self.offered.len()]
-                    .iter()
-                    .any(|tool| tool.server == *at)
-            })
+            .filter(|(at, _)| self.tools.iter().any(|tool| tool.server == *at))
             .map(|(_, connection)| connection.name.as_str())
             .collect()
     }
 
-    /// The tool the model means by `name`: the one offered under it, or, when `forgiving`, the
-    /// only one it could mean if it got the name a little wrong, as a small model can.
+    /// What the model is told of the servers before it starts, if there are any with tools.
+    pub fn told(&self) -> Option<String> {
+        if !self.looked_up {
+            return told_of(&self.named());
+        }
+        let counted: Vec<(&str, usize)> = self
+            .connections
+            .iter()
+            .enumerate()
+            .map(|(at, connection)| {
+                let of = self.tools.iter().filter(|tool| tool.server == at).count();
+                (connection.name.as_str(), of)
+            })
+            .filter(|(_, of)| *of > 0)
+            .collect();
+        told_to_look_up(&counted)
+    }
+
+    /// Look up the tools that answer to `query`, a few words or a server's name, and offer the
+    /// best of them from now on. Returns what the model is told: how to call those, the names
+    /// of the others, or, when none answer, the names of all of them.
+    pub fn look_up(&mut self, query: &str) -> String {
+        // What a tool scores when it is asked for by its name, or by its server's. A word of
+        // its name scores 3, of its server's name 2, and of its description 1.
+        const BY_NAME: usize = 100;
+        const BY_SERVER: usize = 50;
+        let query = query.trim();
+        let asked = words(query);
+        let server = plain(query).to_lowercase();
+        let mut scored: Vec<(usize, usize)> = self
+            .tools
+            .iter()
+            .enumerate()
+            .map(|(at, tool)| {
+                let from = &self.connections[tool.server].name;
+                // Its own name before anything, then its server's.
+                if tool.name.eq_ignore_ascii_case(query) || tool.answers_to(query, from) {
+                    return (at, BY_NAME);
+                }
+                if !server.is_empty() && plain(from).to_lowercase() == server {
+                    return (at, BY_SERVER);
+                }
+                let (name, of, description) = (
+                    words(&tool.tool),
+                    words(from),
+                    tool.description.to_lowercase(),
+                );
+                let score = asked
+                    .iter()
+                    .map(|asked| {
+                        if name.iter().any(|word| alike(asked, word)) {
+                            3
+                        } else if of.iter().any(|word| alike(asked, word)) {
+                            2
+                        } else if description.contains(asked.as_str()) {
+                            1
+                        } else {
+                            0
+                        }
+                    })
+                    .sum();
+                (at, score)
+            })
+            .filter(|(_, score)| *score > 0)
+            .collect();
+        // A tool asked for by its name is all that is shown. Otherwise the best first; of those
+        // as good, the first a server lists.
+        if scored.iter().any(|(_, score)| *score == BY_NAME) {
+            scored.retain(|(_, score)| *score == BY_NAME);
+        }
+        scored.sort_by_key(|(at, score)| (std::cmp::Reverse(*score), *at));
+        if scored.is_empty() {
+            return self.all_named(query);
+        }
+        let shown: Vec<usize> = scored.iter().take(MOST_SHOWN).map(|(at, _)| *at).collect();
+        let mut told: Vec<String> = shown
+            .iter()
+            .map(|at| {
+                let tool = &self.tools[*at];
+                let about = summary(&tool.description);
+                let signature = format!("{}{}", tool.name, signature(&tool.schema));
+                if about.is_empty() {
+                    signature
+                } else {
+                    format!("{signature} - {about}")
+                }
+            })
+            .collect();
+        let also: Vec<&str> = scored[shown.len()..]
+            .iter()
+            .map(|(at, _)| self.tools[*at].name.as_str())
+            .collect();
+        if also.is_empty() {
+            told.push("You can call the tools above from now on.".to_owned());
+        } else {
+            told.push(format!("Also: {}", some_of(&also, MOST_ALSO)));
+            told.push(
+                "You can call the tools above from now on. To call one named under Also, look \
+                 it up first by its name."
+                    .to_owned(),
+            );
+        }
+        // The best one ends up as the one used last.
+        for at in shown.iter().rev() {
+            self.used(*at);
+        }
+        self.offer();
+        told.join("\n")
+    }
+
+    /// What the model is told when nothing answers to `query`: every server, with the names
+    /// of its tools.
+    fn all_named(&self, query: &str) -> String {
+        let mut told = vec![if query.is_empty() {
+            "The tools of the person's tool servers, by name:".to_owned()
+        } else {
+            format!(
+                "No tool answers to `{query}`. The tools of the person's tool servers, by name:"
+            )
+        }];
+        for (at, connection) in self.connections.iter().enumerate() {
+            let names: Vec<&str> = self
+                .tools
+                .iter()
+                .filter(|tool| tool.server == at)
+                .map(|tool| tool.tool.as_str())
+                .collect();
+            if !names.is_empty() {
+                told.push(format!(
+                    "- {}: {}",
+                    connection.name,
+                    some_of(&names, MOST_NAMED)
+                ));
+            }
+        }
+        told.push(format!(
+            "Call `{FIND}` again with words from a name to see how to call that tool."
+        ));
+        told.join("\n")
+    }
+
+    /// The tool the model means by `name`: the one of all the tools that has that name, or,
+    /// when `forgiving`, the only one it could mean if it got the name a little wrong, as a
+    /// small model can. It need not have been offered.
     pub fn find(&self, name: &str, forgiving: bool) -> Option<Found> {
-        let offered = &self.tools[..self.offered.len()];
         let name = name.trim();
-        let at = match offered.iter().position(|tool| tool.name == name) {
+        let at = match self.tools.iter().position(|tool| tool.name == name) {
             Some(at) => at,
             None if forgiving => {
-                let meant: Vec<usize> = offered
+                let meant: Vec<usize> = self
+                    .tools
                     .iter()
                     .enumerate()
                     .filter(|(_, tool)| tool.answers_to(name, &self.connections[tool.server].name))
@@ -748,7 +1061,7 @@ impl Servers {
             }
             None => return None,
         };
-        let tool = &offered[at];
+        let tool = &self.tools[at];
         let connection = &self.connections[tool.server];
         Some(Found {
             at,
@@ -760,13 +1073,18 @@ impl Servers {
     }
 
     /// Call the tool at `at`, as [`Servers::find`] found it, with `arguments`: what it said,
-    /// and whether that is a failure.
+    /// and whether that is a failure. When the model looks tools up, it is offered this one
+    /// from now on.
     pub async fn call(&mut self, at: usize, arguments: Value) -> (String, bool) {
         let Some(tool) = self.tools.get(at) else {
             return ("There is no such tool.".to_owned(), true);
         };
-        let called = tool.tool.clone();
-        self.connections[tool.server].call(&called, arguments).await
+        let (server, called) = (tool.server, tool.tool.clone());
+        if self.looked_up {
+            self.used(at);
+            self.offer();
+        }
+        self.connections[server].call(&called, arguments).await
     }
 }
 
@@ -817,10 +1135,21 @@ pub(crate) async fn check(http: &Client, servers: &[ToolServer], cwd: &Path) -> 
         .collect()
 }
 
-/// A tool server for tests: a little program, run with `sh`, that offers a few tools.
+/// Tool servers for tests: a little program, run with `sh`, that offers a few tools, and one at
+/// a web address that offers whatever it is given.
 #[cfg(test)]
 pub(crate) mod stub {
+    use std::net::{Ipv4Addr, SocketAddr};
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::extract::State;
+    use axum::http::{HeaderMap, StatusCode, header};
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::post;
+    use serde_json::{Value, json};
 
     use crate::agent::{ToolServer, Transport};
 
@@ -887,25 +1216,10 @@ done
             call_timeout_secs: 20,
         }
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::net::{Ipv4Addr, SocketAddr};
-    use std::sync::Arc;
-
-    use axum::Router;
-    use axum::body::Bytes;
-    use axum::extract::State;
-    use axum::http::{HeaderMap, StatusCode, header};
-    use axum::response::{IntoResponse, Response};
-    use axum::routing::post;
-
-    use super::*;
 
     /// A tool server at a web address that offers `tools`, each of which says it was called.
     /// It wants a key, names the connection, and lists its tools as a stream of events.
-    fn at_address(tools: Vec<Value>) -> ToolServer {
+    pub fn at_address(tools: Vec<Value>) -> ToolServer {
         let listener =
             std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -953,7 +1267,7 @@ mod tests {
         }
         let result = match method {
             "initialize" => {
-                let result = json!({ "jsonrpc": "2.0", "id": id, "result": { "protocolVersion": PROTOCOL, "capabilities": { "tools": {} } } });
+                let result = json!({ "jsonrpc": "2.0", "id": id, "result": { "protocolVersion": super::PROTOCOL, "capabilities": { "tools": {} } } });
                 return ([("mcp-session-id", "s-1")], axum::Json(result)).into_response();
             }
             "tools/list" => {
@@ -981,13 +1295,19 @@ mod tests {
         axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })).into_response()
     }
 
-    fn tool(name: &str, description: &str) -> Value {
+    pub fn tool(name: &str, description: &str) -> Value {
         json!({
             "name": name,
             "description": description,
             "inputSchema": { "type": "object", "properties": { "title": { "type": "string", "description": "The title of the issue, in a few words." } } },
         })
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stub::{at_address, tool};
+    use super::*;
 
     fn names(servers: &Servers) -> Vec<String> {
         servers
@@ -1240,25 +1560,52 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn tools_that_do_not_fit_a_small_model_are_shortened_then_left_out_and_said() {
-        let dir = tempfile::tempdir().unwrap();
-        let many: Vec<Value> = (0..40)
-            .map(|n| tool(&format!("tool_{n}"), &"Does a thing. ".repeat(100)))
-            .collect();
-        let tracker = at_address(many);
+    /// A tracker with a great many tools: a few for issues, with a schema of some size, and
+    /// many more that each do a thing.
+    fn many() -> Vec<Value> {
+        let mut many = vec![
+            json!({
+                "name": "create_issue",
+                "description": "Create an issue in a repository. It is open until closed.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "repo": { "type": "string", "description": "The repository." },
+                        "title": { "type": "string" },
+                        "body": { "type": "string" },
+                        "labels": { "type": "array", "items": { "type": "string" } },
+                    },
+                    "required": ["repo", "title"],
+                },
+            }),
+            tool("list_issues", "List the issues."),
+            tool("close_issue", "Close one."),
+            tool("add_comment", "Comment on an issue or a pull request."),
+        ];
+        many.extend((0..36).map(|n| tool(&format!("tool_{n}"), &"Does a thing. ".repeat(40))));
+        many
+    }
 
-        // With room to spare, all of them, each described in no more than so much.
-        let (servers, problems) = Servers::connect(
-            &http(),
-            std::slice::from_ref(&tracker),
-            dir.path(),
-            1_000_000,
-        )
-        .await;
-        assert!(problems.is_empty());
-        assert_eq!(servers.tools().len(), 40);
-        let description = servers.tools()[0]["function"]["description"]
+    fn size(tools: &[Value]) -> usize {
+        tools.iter().map(|tool| tool.to_string().len()).sum()
+    }
+
+    #[tokio::test]
+    async fn a_few_small_tools_are_offered_up_front_and_described_in_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let tracker = at_address(vec![
+            tool("create_issue", "Create an issue."),
+            tool("search", &"Search the issues. ".repeat(100)),
+        ]);
+        let (servers, problems) = Servers::connect(&http(), &[tracker], dir.path(), 60_000).await;
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(!servers.looked_up());
+        assert_eq!(
+            names(&servers),
+            ["mcp__tracker__create_issue", "mcp__tracker__search"]
+        );
+        // Each is described in no more than so much, and so is what it is given.
+        let description = servers.tools()[1]["function"]["description"]
             .as_str()
             .unwrap();
         assert!(description.chars().count() <= DESCRIPTION && description.ends_with('…'));
@@ -1268,57 +1615,182 @@ mod tests {
                 .get("description")
                 .is_some()
         );
-
-        // With less, shorter descriptions and none for what the tools are given.
-        let (servers, problems) = Servers::connect(
-            &http(),
-            std::slice::from_ref(&tracker),
-            dir.path(),
-            3 * 20_000,
-        )
-        .await;
-        assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(servers.tools().len(), 40);
-        let first = &servers.tools()[0]["function"];
-        let shortened = first["description"].as_str().unwrap().chars().count();
-        assert!(shortened <= SHORT_DESCRIPTION && shortened > SHORT_DESCRIPTION - 5);
         assert!(
-            first["parameters"]["properties"]["title"]
+            servers
+                .told()
+                .unwrap()
+                .contains("`mcp__tracker__...` from tracker")
+        );
+    }
+
+    #[tokio::test]
+    async fn many_tools_are_looked_up_and_nothing_is_said_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let tracker = at_address(many());
+        let (mut servers, problems) =
+            Servers::connect(&http(), &[tracker], dir.path(), 60_000).await;
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(servers.looked_up() && !servers.is_empty());
+        assert_eq!(names(&servers), [FIND]);
+        assert_eq!(servers.named(), ["tracker"]);
+        assert!(servers.told().unwrap().contains("tracker (40 tools)"));
+
+        // With room to spare, all of them, up front.
+        servers.fit(10_000_000);
+        assert!(!servers.looked_up());
+        assert_eq!(servers.tools().len(), 40);
+        // And with little again, none.
+        servers.fit(6_000);
+        assert_eq!(names(&servers), [FIND]);
+    }
+
+    #[tokio::test]
+    async fn a_look_up_shows_how_to_call_what_answers_and_offers_it_from_then_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut servers, _) =
+            Servers::connect(&http(), &[at_address(many())], dir.path(), 60_000).await;
+        let told = servers.look_up("an issue");
+        let lines: Vec<&str> = told.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "mcp__tracker__create_issue(repo: string, title: string, body?: string, \
+                 labels?: string[]) - Create an issue in a repository.",
+                "mcp__tracker__list_issues(title?: string) - List the issues.",
+                "mcp__tracker__close_issue(title?: string) - Close one.",
+                // Only its description says so.
+                "mcp__tracker__add_comment(title?: string) - Comment on an issue or a pull \
+                 request.",
+                "You can call the tools above from now on.",
+            ]
+        );
+        // They are offered in full, after the tool they were found with.
+        assert_eq!(
+            names(&servers),
+            [
+                FIND,
+                "mcp__tracker__create_issue",
+                "mcp__tracker__list_issues",
+                "mcp__tracker__close_issue",
+                "mcp__tracker__add_comment",
+            ]
+        );
+        assert_eq!(
+            servers.tools()[1]["function"]["parameters"]["required"],
+            json!(["repo", "title"])
+        );
+        assert!(size(&servers.tools()[1..]) <= 60_000 / 6);
+
+        // More than so many that answer: the rest by name only.
+        let told = servers.look_up("thing");
+        assert_eq!(told.lines().count(), 8 + 2, "{told}");
+        assert!(
+            told.contains(
+                "\nAlso: mcp__tracker__tool_8, mcp__tracker__tool_9, mcp__tracker__tool_10, "
+            ) && told.contains(" and 8 more\n"),
+            "{told}"
+        );
+        // One of those asked for by its name is shown alone.
+        let told = servers.look_up("mcp__tracker__tool_30");
+        assert!(told.starts_with("mcp__tracker__tool_30(title?: string) - Does a thing.\n"));
+        assert_eq!(told.lines().count(), 2, "{told}");
+    }
+
+    #[tokio::test]
+    async fn tools_looked_up_beyond_their_room_go_the_longest_unused_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut servers, _) =
+            Servers::connect(&http(), &[at_address(many())], dir.path(), 6_000).await;
+        let loaded = |servers: &Servers| -> Vec<String> { names(servers)[1..].to_vec() };
+        for n in 0..6 {
+            servers.look_up(&format!("tracker__tool_{n}"));
+        }
+        // Shortened, and as many of the last as fit in a sixth of the room.
+        let kept = loaded(&servers);
+        assert!(kept.len() > 1 && kept.len() < 6, "{kept:?}");
+        assert!(size(&servers.tools()[1..]) <= 1_000);
+        assert!(
+            servers.tools()[1]["function"]["parameters"]["properties"]["title"]
                 .get("description")
                 .is_none()
         );
+        assert!(kept.contains(&"mcp__tracker__tool_5".to_owned()));
+        assert!(!kept.contains(&"mcp__tracker__tool_0".to_owned()));
 
-        // With less still, the last of them are left out, and that is said.
-        let (mut servers, problems) =
-            Servers::connect(&http(), &[tracker], dir.path(), 3 * 5_000).await;
-        let kept = servers.tools().len();
-        assert!(kept > 0 && kept < 40, "{kept}");
-        let size: usize = servers
-            .tools()
-            .iter()
-            .map(|tool| tool.to_string().len())
-            .sum();
-        assert!(size <= 5_000, "{size}");
-        assert_eq!(
-            problems,
-            [format!(
-                "`tracker` offers more tools than the local model has room for: {} of its 40 \
-                 were left out.",
-                40 - kept
-            )]
-        );
-        assert!(servers.find("mcp__tracker__tool_39", true).is_none());
+        // One called is used last, so another goes in its place.
+        let first = kept[0].clone();
+        let called = servers.find("mcp__tracker__tool_0", false).unwrap();
+        servers.call(called.at, json!({})).await;
+        let now = loaded(&servers);
+        assert!(now.contains(&"mcp__tracker__tool_0".to_owned()));
+        assert!(!now.contains(&first), "{now:?}");
 
-        // Fitted again with the same room, nothing more is said; with none, all go.
-        assert!(servers.fit(3 * 5_000).is_empty());
-        assert_eq!(
-            servers.fit(0),
-            [
-                "`tracker` offers more tools than the local model has room for: all 40 of them \
-              were left out."
-            ]
+        // However little the room, the one used last stays.
+        servers.fit(600);
+        assert_eq!(loaded(&servers), ["mcp__tracker__tool_0"]);
+    }
+
+    #[tokio::test]
+    async fn a_servers_name_shows_its_tools_and_nothing_at_all_names_every_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = stub::server(dir.path(), "notes", false);
+        let (mut servers, _) =
+            Servers::connect(&http(), &[at_address(many()), notes], dir.path(), 6_000).await;
+        assert!(servers.looked_up());
+        assert_eq!(servers.named(), ["tracker", "notes"]);
+        assert!(
+            servers.told().unwrap().starts_with(
+                "The person set up tool servers: tracker (40 tools), notes (5 tools)."
+            )
         );
-        assert!(servers.is_empty() && servers.named().is_empty());
+        let told = servers.look_up("Notes");
+        assert!(
+            told.starts_with(
+                "mcp__notes__search(text: string) - Search the notes.\n\
+                 mcp__notes__add_note(text?: string) - Add a note.\n\
+                 mcp__notes__fail() - Always fails.\n\
+                 mcp__notes__picture()\n\
+                 mcp__notes__shape()\n"
+            ),
+            "{told}"
+        );
+
+        let all = servers.look_up("");
+        assert!(
+            all.starts_with(
+                "The tools of the person's tool servers, by name:\n\
+                 - tracker: create_issue, list_issues, close_issue, add_comment, tool_0,"
+            ),
+            "{all}"
+        );
+        assert!(
+            all.contains(
+                ", tool_25 and 10 more\n- notes: search, add_note, fail, picture, shape\n"
+            ),
+            "{all}"
+        );
+        assert!(!all.contains("string"), "no schemas: {all}");
+        let before = names(&servers);
+        let none = servers.look_up("zebra");
+        assert!(none.starts_with("No tool answers to `zebra`."), "{none}");
+        assert!(none.ends_with("with words from a name to see how to call that tool."));
+        assert_eq!(names(&servers), before, "nothing more is offered");
+    }
+
+    #[tokio::test]
+    async fn a_tool_that_was_not_looked_up_is_still_called_by_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut servers, _) =
+            Servers::connect(&http(), &[at_address(many())], dir.path(), 6_000).await;
+        assert_eq!(names(&servers), [FIND]);
+        let found = servers.find("tracker.close_issue", true).unwrap();
+        assert_eq!(found.name, "mcp__tracker__close_issue");
+        let (said, failed) = servers.call(found.at, json!({ "title": "x" })).await;
+        assert_eq!(
+            (said.as_str(), failed),
+            (r#"called close_issue with {"title":"x"}"#, false)
+        );
+        assert_eq!(names(&servers), [FIND, "mcp__tracker__close_issue"]);
     }
 
     #[tokio::test]
@@ -1375,6 +1847,16 @@ mod tests {
             told_of(&["linear", "notes", "db"])
                 .unwrap()
                 .contains("`mcp__linear__...` from linear, `mcp__notes__...` from notes and `mcp__db__...` from db.")
+        );
+
+        // When there are too many to offer, how many each server has, and how to find them.
+        assert_eq!(told_to_look_up(&[]), None);
+        assert_eq!(
+            told_to_look_up(&[("github", 41), ("db", 1)]).unwrap(),
+            "The person set up tool servers: github (41 tools), db (1 tool). Their tools are not \
+             listed here, to save room. When one could help, call `find_tools` with a few words \
+             on what you need. The tools it finds can then be called like any other, by names \
+             that begin `mcp__`."
         );
     }
 }
