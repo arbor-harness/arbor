@@ -328,7 +328,9 @@ async fn describing_reports_the_login_and_the_models() {
 /// An agent asked for no model starts on the one the person's Codex settings name, so that is
 /// the one said to be the default, not the one the CLI's list would start on by itself.
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn the_default_is_the_model_the_persons_codex_settings_name() {
+    // As in `describe`: the guard is held until the process it starts is done with.
     let _guard = SPAWN
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
