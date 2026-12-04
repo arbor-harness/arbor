@@ -166,6 +166,8 @@ export interface Card extends CardDraft {
   moves: Move[];
   /** The commit its folder was at when its agents were last started on its brief, if known. */
   started_from?: string | null;
+  /** The schedule this card is a run of; null for an ordinary feature. */
+  schedule: number | null;
 }
 
 /** A card arriving in a column: made (in the backlog), or moved there. */
@@ -200,6 +202,8 @@ export interface ScheduleRun {
   /** What the agent did, a line for each thing. Kept for the latest run only. */
   steps: string[];
   took_ms: number | null;
+  /** The run's card while it exists; null for old runs, local-model runs, or once deleted. */
+  card: number | null;
 }
 
 /** An agent from the library, run by a schedule on a task of its own. */
@@ -229,7 +233,7 @@ export interface Schedule {
   /** When it next comes due; null while switched off. */
   next_run_ms: number | null;
   /** Its agent, while that is at work. */
-  running: { since_ms: number; doing: string | null } | null;
+  running: { since_ms: number; doing: string | null; card: number | null } | null;
   /** Who set it up with Arbor's tools, when that was not the person: "an agent of the feature …". */
   made_by?: string | null;
 }

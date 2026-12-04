@@ -1,7 +1,7 @@
 // One feature: its agents as a tree with the selected agent's terminal under it, what it has
 // changed in its folder, or its brief and team design.
 
-import { ArrowDown, ArrowLeft, ArrowUp, Bot, CircleCheck, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus, Workflow } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Bot, CalendarClock, CircleCheck, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus, Workflow } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ago, count, duration, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
@@ -42,7 +42,13 @@ export function Feature({ card }: { card: Card }) {
   const toast = useStore((s) => s.toast);
   const moveCard = useStore((s) => s.moveCard);
   const { draft, change, flush, adopt } = useDraft(card);
-  const [tab, setTab] = useState<Tab>(run ? 'activity' : 'design');
+  /** A run of a schedule's agent: kept off the board, with no brief or team to design. */
+  const isRun = card.schedule != null;
+  const startedAt = useStore((s) => {
+    const schedule = s.schedules.find((x) => x.id === card.schedule);
+    return [schedule?.last_run, ...(schedule?.earlier_runs ?? [])].find((r) => r?.card === card.id)?.at_ms ?? (schedule?.running?.card === card.id ? schedule.running.since_ms : null);
+  });
+  const [tab, setTab] = useState<Tab>(run ? 'activity' : isRun ? 'changes' : 'design');
   /** Which part of the team is being edited: the architect or a worker by position. */
   const [designing, setDesigning] = useState<Part>('architect');
   /** Reading what this session's architect was told from its start. */
@@ -55,7 +61,7 @@ export function Feature({ card }: { card: Card }) {
 
   // The moment agents start, show what they are doing; someone reading the notes stays on them.
   const hasRun = run !== undefined;
-  useEffect(() => setTab((t) => (t === 'notes' ? t : hasRun ? 'activity' : 'design')), [hasRun]);
+  useEffect(() => setTab((t) => (t === 'notes' ? t : hasRun ? 'activity' : isRun ? 'changes' : 'design')), [hasRun, isRun]);
 
   // Pressed while the brief is still being talked into, it starts once the last words are in.
   const [start, starting] = useAfterSpeech(() => {
@@ -103,16 +109,22 @@ export function Feature({ card }: { card: Card }) {
   return (
     <div className="feature">
       <header className="feature-head">
-        <button type="button" className="icon-btn" onClick={() => (project === null ? open({ kind: 'board' }) : openProject(projectOf(card.cwd)))} aria-label="Back to the board">
+        <button type="button" className="icon-btn" onClick={() => (isRun ? open({ kind: 'schedules' }) : project === null ? open({ kind: 'board' }) : openProject(projectOf(card.cwd)))} aria-label={isRun ? 'Back to the schedules' : 'Back to the board'}>
           <ArrowLeft size={17} />
         </button>
         <div className="feature-title">
           <h1>{draft.title || 'Untitled feature'}</h1>
           <div className="feature-chips">
-            <Chip tone={card.column} title={doneAt !== null ? new Date(doneAt).toLocaleString() : undefined}>
-              {column.label}
-              {doneAt !== null && ` · ${when(doneAt)}`}
-            </Chip>
+            {isRun ? (
+              <Chip title={startedAt != null ? new Date(startedAt).toLocaleString() : undefined}>
+                <CalendarClock size={11} />A run of a schedule{startedAt != null && `, started ${when(startedAt)}`}
+              </Chip>
+            ) : (
+              <Chip tone={card.column} title={doneAt !== null ? new Date(doneAt).toLocaleString() : undefined}>
+                {column.label}
+                {doneAt !== null && ` · ${when(doneAt)}`}
+              </Chip>
+            )}
             {run && (
               <Chip tone={tone}>
                 <ToneDot tone={tone} />
@@ -162,7 +174,7 @@ export function Feature({ card }: { card: Card }) {
           ) : card.session || card.moved_from ? (
             <>
               {/* It has a conversation: pick that up, or throw it away and begin from the brief. */}
-              <Button onClick={restart}>Start again</Button>
+              {!isRun && <Button onClick={restart}>Start again</Button>}
               <Button variant="primary" icon={<Play size={13} fill="currentColor" />} onClick={() => send({ type: 'continue_card', id: card.id })}>
                 Continue
               </Button>
@@ -178,7 +190,7 @@ export function Feature({ card }: { card: Card }) {
               Start
             </Button>
           )}
-          {card.column !== 'done' && (
+          {!isRun && card.column !== 'done' && (
             <Button icon={<CircleCheck size={13} />} onClick={markDone} title="Move this feature to Done">
               Mark done
             </Button>
@@ -194,7 +206,7 @@ export function Feature({ card }: { card: Card }) {
               <ScrollText size={16} />
             </button>
           )}
-          <button type="button" className="icon-btn" onClick={remove} aria-label="Delete this feature" title="Delete this feature">
+          <button type="button" className="icon-btn" onClick={remove} aria-label={isRun ? 'Delete this run' : 'Delete this feature'} title={isRun ? 'Delete this run' : 'Delete this feature'}>
             <Trash2 size={16} />
           </button>
         </div>
@@ -240,9 +252,9 @@ export function Feature({ card }: { card: Card }) {
           {noteCount > 0 && <span className="tabs-count">{noteCount}</span>}
         </button>
         {/* Set once and seldom gone back to: kept to one side, out of the way of the work. */}
-        <button type="button" role="tab" aria-selected={tab === 'design'} className={`tab-quiet ${tab === 'design' ? 'is-active' : ''}`} onClick={() => setTab('design')}>
+        {!isRun && <button type="button" role="tab" aria-selected={tab === 'design'} className={`tab-quiet ${tab === 'design' ? 'is-active' : ''}`} onClick={() => setTab('design')}>
           Brief and team
-        </button>
+        </button>}
         {tab === 'design' && run && <span className="tabs-note">Changes here apply the next time this feature is started.</span>}
       </div>
 
@@ -260,7 +272,7 @@ export function Feature({ card }: { card: Card }) {
             adopt((draft) => ({ team: change(draft.team) }));
           }}
         />
-      ) : tab === 'notes' ? (
+      ) : tab === 'notes' || isRun ? (
         <NotesTab card={card} />
       ) : (
         <TeamDesigner
@@ -521,7 +533,7 @@ const boxes = new Map<number, (message: Unsent) => void>();
 function Composer({ card, run, viewingWorker }: { card: number; run: RunView; viewingWorker: boolean }) {
   const send = useStore((s) => s.send);
   // Codex and Gemini take a message into the turn under way; Claude Code holds it until the turn ends.
-  const joinsTurn = useStore((s) => ['codex', 'gemini'].includes(kindOf(s.providers, s.cards.find((c) => c.id === card)?.team.provider ?? '')));
+  const joinsTurn = useStore((s) => ['codex', 'gemini'].includes(kindOf(s.providers, [...s.cards, ...s.runCards].find((c) => c.id === card)?.team.provider ?? '')));
   const [{ text, images }, setTyped] = useState(() => unsent.get(card) ?? { text: '', images: [] });
   // Into whichever box this feature has on screen, which is not this one once it has left and
   // the feature has been opened again.

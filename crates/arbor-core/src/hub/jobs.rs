@@ -1,9 +1,19 @@
 //! Agents run by a schedule on tasks of their own: see [`crate::schedule::AgentJob`].
 //!
-//! Such an agent belongs to no feature. The application starts it afresh each time its schedule
-//! comes due, in the schedule's folder, set up as the library has the agent now; watches what
-//! it does; and keeps its last words with the schedule as its report. Nobody is there to
-//! approve anything, so whatever it asks leave for is refused, and it is told so in its task.
+//! Each time such a schedule comes due, the application makes a card for the run and starts
+//! the schedule's agent as that card's lead, in the schedule's folder itself, set up as the
+//! library has the agent now, with the task as its first message. The card is kept off the
+//! board: it belongs to its schedule, which remembers it with the run, and it goes once the
+//! schedule no longer remembers that run. What the session does is kept as any feature's is,
+//! so the person can open a run and read all of it, and continue it if they want.
+//!
+//! While the scheduled turn lasts nobody is there to approve anything, so whatever the agent
+//! asks leave for is refused, and it is told so in its task. Its last words are kept with the
+//! schedule as its report, and once it has handed over, stopped or run out of time its session
+//! is stopped. Continued by the person later, it is an ordinary session that asks them.
+//!
+//! An agent on a local model has no session of its own to show: the application runs it, and
+//! keeps only its report and what it did.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -11,13 +21,15 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{Notify, mpsc};
 
-use super::{Caller, Message, OUTSIDE, RunningJob, State, now_ms};
-use crate::agent::{AgentController, AgentSpec, PermissionMode, ProviderStatus};
+use super::{Message, RunningJob, State, now_ms};
+use crate::agent::{PermissionMode, ProviderStatus};
+use crate::board::{CardDraft, TeamDesign};
 use crate::event::{AgentEvent, NoticeLevel, SubagentOutcome, TextKind, TurnOutcome};
 use crate::library::LibraryAgent;
 use crate::local::worker::{self, Answers, Outside};
 use crate::outside;
-use crate::schedule::{MOST_STEPS, Schedule, ScheduleRun};
+use crate::schedule::{AgentJob, MOST_STEPS, Schedule, ScheduleRun};
+use crate::transcript::Entry;
 
 /// How often, at most, an interface is told what a running agent is doing now.
 const TOLD_EVERY: Duration = Duration::from_secs(1);
@@ -29,19 +41,10 @@ const REFUSED: &str = "Refused, with nobody there to ask";
 
 /// How an agent at work for a schedule is reached, which is how it is stopped.
 enum Running {
-    /// An agent of a CLI.
-    Agent(AgentController),
+    /// The lead of this card, run as any feature's is.
+    Card(u64),
     /// A model on the person's own computer, which the application runs itself.
     Local(Arc<Notify>),
-}
-
-impl Running {
-    fn stop(&self) {
-        match self {
-            Running::Agent(control) => control.shutdown(),
-            Running::Local(stop) => stop.notify_one(),
-        }
-    }
 }
 
 /// Keep `step` among the `steps` of a run, as much of it as is kept, and return that much.
@@ -61,9 +64,18 @@ fn kept(steps: &mut Vec<String>, step: &str) -> String {
     step
 }
 
+/// A tool an agent used, as a step: its name, and what it did with it.
+fn used(name: &str, summary: &str) -> String {
+    match summary.trim() {
+        "" => name.to_owned(),
+        summary => format!("{name}: {summary}"),
+    }
+}
+
 /// An agent at work for a schedule.
 pub(super) struct Job {
-    /// Tells this run apart from an earlier one of the same schedule.
+    /// Tells this run apart from an earlier one of the same schedule. For a card, the
+    /// generation its session was started as.
     generation: u64,
     control: Running,
     since_ms: u64,
@@ -75,6 +87,20 @@ pub(super) struct Job {
     token: Option<String>,
     /// The person stopped it.
     stopped: bool,
+    /// What it did so far, for an agent run as a card.
+    steps: Vec<String>,
+    /// Its last words so far, for an agent run as a card.
+    report: String,
+}
+
+impl Job {
+    /// The card it is at work as, if it is one.
+    fn card(&self) -> Option<u64> {
+        match self.control {
+            Running::Card(card) => Some(card),
+            Running::Local(_) => None,
+        }
+    }
 }
 
 impl State {
@@ -94,10 +120,7 @@ impl State {
                 NoticeLevel::Warn,
                 &format!("A scheduled agent was not run. {why}"),
             );
-            if let Some(saved) = self.board.schedule_mut(schedule.id) {
-                saved.ran(ScheduleRun::noted(now_ms(), false, note));
-            }
-            self.board_dirty = true;
+            self.ran(schedule.id, ScheduleRun::noted(now_ms(), false, note));
         }
         self.schedules_dirty = true;
     }
@@ -133,134 +156,221 @@ impl State {
                 .map(|known| known.id.clone())
                 .unwrap_or_default(),
         };
-        let Some(provider) = self.provider(&on) else {
+        if self.provider(&on).is_none() {
             return Err(format!(
                 "\"{on}\", which {} runs on, is not available.",
                 agent.name
             ));
-        };
-        // With no model picked, the one the provider's own list calls its default, as for a
-        // worker the application runs for a team.
-        let usual = self
-            .providers
-            .iter()
-            .find(|known| known.id == on)
-            .and_then(|known| known.models.iter().find(|model| model.default))
-            .map(|model| model.id.clone());
+        }
+        self.start_card_job(schedule, job, &agent, on)
+    }
+
+    /// Make the card a run of `schedule` is had as, and start `agent` as its lead on `on`.
+    fn start_card_job(
+        &mut self,
+        schedule: &Schedule,
+        job: &AgentJob,
+        agent: &LibraryAgent,
+        on: String,
+    ) -> Result<(), String> {
         let chosen = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
-
-        self.generation += 1;
-        let generation = self.generation;
-        // It may use the application's tools as a program outside would: add a feature to the
-        // board, ask a session something. It has no feature of its own to keep notes on.
-        let own = self.tool_server_for(Caller {
-            card: OUTSIDE,
-            generation,
-            may_ask: true,
-        });
-        let token = own.as_ref().map(|(_, token)| token.clone());
-        let mut spec = AgentSpec {
-            model: chosen(&agent.model).or(usual),
-            effort: chosen(&agent.effort),
+        let card = self.board.add(CardDraft {
+            images: Vec::new(),
+            title: agent.name.clone(),
+            description: schedule.task(),
+            cwd: job.cwd.clone(),
+            // The agent alone, as the library has it now. With no model picked, its CLI's own
+            // default, as for a feature's architect.
+            team: TeamDesign {
+                provider: on,
+                architect_model: chosen(&agent.model),
+                architect_effort: chosen(&agent.effort),
+                architect_instructions: chosen(&Some(agent.instructions.trim().to_owned())),
+                ..TeamDesign::default()
+            },
             permission_mode: job.permission_mode,
-            instructions: Some(agent.instructions.trim().to_owned()).filter(|own| !own.is_empty()),
-            ephemeral: true,
-            ..AgentSpec::new(job.cwd.as_str())
-        };
-        spec.tool_servers = own.into_iter().map(|(server, _)| server).collect();
-        spec.tool_servers
-            .extend(self.servers_for(provider.as_ref()).0);
-
-        let started = match provider.spawn(&spec) {
-            Ok(started) => started,
-            Err(error) => {
-                self.withdraw(token.as_deref());
-                return Err(format!("{} could not be started: {error}", agent.name));
+            ticket: None,
+        });
+        if let Some(saved) = self.board.card_mut(card) {
+            saved.schedule = Some(schedule.id);
+            // It works in the folder the person chose for it, beside whatever else is there.
+            saved.own_copy = false;
+        }
+        self.board_dirty = true;
+        let generation = match self.launch(card, false) {
+            Ok(()) => self
+                .runs
+                .get(&card)
+                .filter(|t| t.run.is_live())
+                .map(|t| t.generation),
+            Err(why) => {
+                self.remove_card(card);
+                return Err(why);
             }
         };
-        let (control, mut events) = started.split();
+        let Some(generation) = generation else {
+            let why = self.last_said(card);
+            self.remove_card(card);
+            return Err(format!("{} could not be started. {why}", agent.name)
+                .trim()
+                .to_owned());
+        };
         self.jobs.insert(
             schedule.id,
             Job {
                 generation,
-                control: Running::Agent(control.clone()),
+                control: Running::Card(card),
                 since_ms: now_ms(),
                 doing: None,
                 told: None,
-                token,
+                token: None,
                 stopped: false,
+                steps: Vec::new(),
+                report: String::new(),
             },
         );
-
-        let messages = self.messages.clone();
-        let (id, task) = (schedule.id, schedule.task());
+        // However long it goes on, it is stopped when its time is up.
+        let (messages, id) = (self.messages.clone(), schedule.id);
         tokio::spawn(async move {
-            control.prompt(task);
-            let tell = |message: Message| {
-                messages
-                    .upgrade()
-                    .is_some_and(|messages| messages.send(message).is_ok())
-            };
-            let deadline =
-                tokio::time::Instant::now() + Duration::from_secs(outside::DEADLINE_SECS);
-            // Its last word is its report.
-            let mut report = String::new();
-            let mut steps: Vec<String> = Vec::new();
-            let outcome: Result<(), String> = loop {
-                let step = match tokio::time::timeout_at(deadline, events.recv()).await {
-                    Err(_) => break Err("it did not finish in the time it is given".to_owned()),
-                    Ok(None) | Ok(Some(AgentEvent::Exited { .. })) => {
-                        break Err("its agent stopped before it finished".to_owned());
-                    }
-                    Ok(Some(AgentEvent::TurnFinished(turn))) => match turn.outcome {
-                        TurnOutcome::Completed => break Ok(()),
-                        TurnOutcome::Interrupted => break Err("it was stopped".to_owned()),
-                        TurnOutcome::Failed(why) => break Err(why),
-                    },
-                    Ok(Some(AgentEvent::Text {
-                        kind: TextKind::Assistant,
-                        text,
-                        parent: None,
-                        ..
-                    })) => {
-                        report = text;
-                        continue;
-                    }
-                    // Nobody is there to say yes.
-                    Ok(Some(AgentEvent::PermissionRequest(request))) => {
-                        control.permission(request.id, false);
-                        format!("{REFUSED}: {}", request.summary.trim())
-                    }
-                    Ok(Some(AgentEvent::ToolCall {
-                        name,
-                        summary,
-                        parent: None,
-                        ..
-                    })) => match summary.trim() {
-                        "" => name,
-                        summary => format!("{name}: {summary}"),
-                    },
-                    Ok(Some(_)) => continue,
-                };
-                let step = kept(&mut steps, &step);
-                if !tell(Message::JobDoing {
+            tokio::time::sleep(Duration::from_secs(outside::DEADLINE_SECS)).await;
+            if let Some(messages) = messages.upgrade() {
+                let _ = messages.send(Message::JobOverdue {
                     schedule: id,
                     generation,
-                    doing: step,
-                }) {
-                    break Err("the application closed".to_owned());
-                }
-            };
-            control.shutdown();
-            tell(Message::JobFinished {
-                schedule: id,
-                generation,
-                outcome,
-                report,
-                steps,
-            });
+                });
+            }
         });
         Ok(())
+    }
+
+    /// The last notice in the session of `card`, which says why its agent did not start.
+    fn last_said(&self, card: u64) -> String {
+        let Some(tracked) = self.runs.get(&card) else {
+            return String::new();
+        };
+        let items = tracked.run.tree.root().transcript.items();
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match &item.entry {
+                Entry::Notice { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// The schedule whose run is the session of `card` started as `generation`, while that
+    /// run is at work for it.
+    fn job_as(&self, card: u64, generation: u64) -> Option<u64> {
+        let mut jobs = self.jobs.iter();
+        jobs.find(|(_, job)| job.card() == Some(card) && job.generation == generation)
+            .map(|(id, _)| *id)
+    }
+
+    /// Note what the agent of a schedule's run did, as the session of `card` reports it.
+    /// Returns the permission request to refuse, since nobody is there to be asked it.
+    pub(super) fn job_saw(
+        &mut self,
+        card: u64,
+        generation: u64,
+        event: &AgentEvent,
+    ) -> Option<String> {
+        let schedule = self.job_as(card, generation)?;
+        let job = self.jobs.get_mut(&schedule)?;
+        let (step, refused) = match event {
+            // Its last word is its report.
+            AgentEvent::Text {
+                kind: TextKind::Assistant,
+                text,
+                parent: None,
+                ..
+            } => {
+                job.report.clone_from(text);
+                return None;
+            }
+            AgentEvent::PermissionRequest(request) => (
+                format!("{REFUSED}: {}", request.summary.trim()),
+                Some(request.id.clone()),
+            ),
+            AgentEvent::ToolCall {
+                name,
+                summary,
+                parent: None,
+                ..
+            } => (used(name, summary), None),
+            _ => return None,
+        };
+        let doing = kept(&mut job.steps, &step);
+        self.job_doing(schedule, generation, doing);
+        refused
+    }
+
+    /// The session of `card` has had something happen that may end its schedule's run:
+    /// `turn` is how a turn that just finished went, `handed_over` that its agent is done and
+    /// nothing is left going, `exited` that its agent is gone.
+    pub(super) fn job_turn_over(
+        &mut self,
+        card: u64,
+        generation: u64,
+        turn: Option<TurnOutcome>,
+        handed_over: bool,
+        exited: bool,
+    ) {
+        let Some(schedule) = self.job_as(card, generation) else {
+            return;
+        };
+        let outcome = match turn {
+            _ if exited => Err("its agent stopped before it finished".to_owned()),
+            Some(TurnOutcome::Interrupted) => Err("it was stopped".to_owned()),
+            Some(TurnOutcome::Failed(why)) => Err(why),
+            _ if handed_over => Ok(()),
+            _ => return,
+        };
+        self.card_job_over(schedule, outcome);
+    }
+
+    /// The time a schedule's run is given is up. If it is still at work, it is stopped there.
+    pub(super) fn job_overdue(&mut self, schedule: u64, generation: u64) {
+        if self
+            .jobs
+            .get(&schedule)
+            .is_some_and(|job| job.generation == generation && job.card().is_some())
+        {
+            self.card_job_over(
+                schedule,
+                Err("it did not finish in the time it is given".to_owned()),
+            );
+        }
+    }
+
+    /// The run of `schedule` that is had as a card is over, with what it did as it went.
+    fn card_job_over(&mut self, schedule: u64, outcome: Result<(), String>) {
+        let Some(mut job) = self.jobs.remove(&schedule) else {
+            return;
+        };
+        let (report, steps) = (
+            std::mem::take(&mut job.report),
+            std::mem::take(&mut job.steps),
+        );
+        self.job_done(schedule, job, outcome, report, steps);
+    }
+
+    /// The card a run of a schedule was had as is going. If that run is still at work, it is
+    /// over, as stopped; and the schedule no longer has the card to show for it.
+    pub(super) fn card_going(&mut self, card: u64) {
+        let at_work = self.jobs.iter().find(|(_, job)| job.card() == Some(card));
+        if let Some(schedule) = at_work.map(|(id, _)| *id) {
+            if let Some(job) = self.jobs.get_mut(&schedule) {
+                job.stopped = true;
+            }
+            self.card_job_over(schedule, Err("it was stopped".to_owned()));
+        }
+        for saved in &mut self.board.schedules {
+            for run in saved.runs_mut().filter(|run| run.card == Some(card)) {
+                run.card = None;
+                self.schedules_dirty = true;
+            }
+        }
     }
 
     /// What a schedule's agent is doing now, as it said so.
@@ -281,7 +391,8 @@ impl State {
         }
     }
 
-    /// A schedule's agent is done, or gave up: keep how it went with the schedule.
+    /// A schedule's agent on a local model is done, or gave up: keep how it went with the
+    /// schedule.
     pub(super) fn job_finished(
         &mut self,
         schedule: u64,
@@ -300,7 +411,25 @@ impl State {
         let Some(job) = self.jobs.remove(&schedule) else {
             return;
         };
+        self.job_done(schedule, job, outcome, report, steps);
+    }
+
+    /// Keep how a schedule's run went with the schedule, and stop what is left of it.
+    fn job_done(
+        &mut self,
+        schedule: u64,
+        job: Job,
+        outcome: Result<(), String>,
+        report: String,
+        steps: Vec<String>,
+    ) {
         self.withdraw(job.token.as_deref());
+        if let Some(card) = job.card() {
+            // Nothing lingers until the next run. Its conversation stays, to be read or
+            // continued, and from here on whoever continues it is asked as anybody is.
+            self.forget_callers(card, job.generation);
+            self.stop_card(card);
+        }
         // What it asked leave for and was refused, which the person may want to allow.
         let refused = steps
             .iter()
@@ -329,16 +458,52 @@ impl State {
                 &format!("{who}, run by a schedule: {note}"),
             );
         }
-        if let Some(saved) = self.board.schedule_mut(schedule) {
-            saved.ran(ScheduleRun {
-                report: Some(report).filter(|report| !report.trim().is_empty()),
-                steps,
-                took_ms: Some(now_ms().saturating_sub(job.since_ms)),
-                ..ScheduleRun::noted(job.since_ms, outcome.is_ok(), note)
-            });
-            self.board_dirty = true;
-        }
+        let run = ScheduleRun {
+            report: Some(report).filter(|report| !report.trim().is_empty()),
+            steps,
+            took_ms: Some(now_ms().saturating_sub(job.since_ms)),
+            card: job.card(),
+            ..ScheduleRun::noted(job.since_ms, outcome.is_ok(), note)
+        };
+        self.ran(schedule, run);
         self.schedules_dirty = true;
+    }
+
+    /// Keep `run` with `schedule`, and let go of the cards of the runs it no longer remembers.
+    fn ran(&mut self, schedule: u64, run: ScheduleRun) {
+        let Some(saved) = self.board.schedule_mut(schedule) else {
+            return;
+        };
+        saved.ran(run);
+        self.board_dirty = true;
+        self.schedules_dirty = true;
+        self.forget_runs_gone(schedule);
+    }
+
+    /// Take away the cards of `schedule`'s runs that it no longer remembers, unless one is at
+    /// work: for it now, or because the person went on with it.
+    fn forget_runs_gone(&mut self, schedule: u64) {
+        let Some(saved) = self
+            .board
+            .schedules
+            .iter()
+            .find(|saved| saved.id == schedule)
+        else {
+            return;
+        };
+        let at_work = self.jobs.get(&schedule).and_then(Job::card);
+        let gone: Vec<u64> = self
+            .board
+            .cards
+            .iter()
+            .filter(|card| card.schedule == Some(schedule) && Some(card.id) != at_work)
+            .filter(|card| !saved.keeps(card.id))
+            .filter(|card| !self.runs.get(&card.id).is_some_and(|t| t.run.is_live()))
+            .map(|card| card.id)
+            .collect();
+        for card in gone {
+            self.remove_card(card);
+        }
     }
 
     /// Run a schedule's agent that runs on a local model: the application asks the model what
@@ -373,6 +538,8 @@ impl State {
                 told: None,
                 token: None,
                 stopped: false,
+                steps: Vec::new(),
+                report: String::new(),
             },
         );
 
@@ -438,24 +605,41 @@ impl State {
 
     /// Stop a schedule's agent, as the person asked. How far it got is kept when it has gone.
     pub(super) fn stop_job(&mut self, schedule: u64) {
-        if let Some(job) = self.jobs.get_mut(&schedule) {
-            job.stopped = true;
-            job.control.stop();
+        let Some(job) = self.jobs.get_mut(&schedule) else {
+            return;
+        };
+        job.stopped = true;
+        match &job.control {
+            Running::Local(stop) => stop.notify_one(),
+            Running::Card(_) => self.card_job_over(schedule, Err("it was stopped".to_owned())),
         }
     }
 
-    /// Stop the agents of schedules that are no longer there, and stop waiting for those
-    /// schedules to come due.
+    /// Stop the agents of schedules that are no longer there, stop waiting for those
+    /// schedules to come due, and take away the cards of their runs.
     pub(super) fn forget_schedules_gone(&mut self) {
         let schedules = &self.board.schedules;
         let there = |id: &u64| schedules.iter().any(|schedule| schedule.id == *id);
         self.due.retain(|id, _| there(id));
         let gone: Vec<u64> = self.jobs.keys().copied().filter(|id| !there(id)).collect();
+        let runs: Vec<u64> = self
+            .board
+            .cards
+            .iter()
+            .filter(|card| card.schedule.is_some_and(|id| !there(&id)))
+            .map(|card| card.id)
+            .collect();
         for id in gone {
             if let Some(job) = self.jobs.remove(&id) {
-                job.control.stop();
+                if let Running::Local(stop) = &job.control {
+                    stop.notify_one();
+                }
                 self.withdraw(job.token.as_deref());
             }
+        }
+        // Their sessions are stopped with them.
+        for card in runs {
+            self.remove_card(card);
         }
         self.schedules_dirty = true;
     }
@@ -464,20 +648,24 @@ impl State {
     pub(super) fn stop_jobs(&mut self) {
         let jobs: Vec<(u64, Job)> = self.jobs.drain().collect();
         for (id, job) in jobs {
-            job.control.stop();
-            self.withdraw(job.token.as_deref());
-            if let Some(saved) = self.board.schedule_mut(id) {
-                saved.ran(ScheduleRun {
-                    took_ms: Some(now_ms().saturating_sub(job.since_ms)),
-                    ..ScheduleRun::noted(
-                        job.since_ms,
-                        false,
-                        "Stopped before it finished: Arbor was closed.".to_owned(),
-                    )
-                });
-                self.board_dirty = true;
-                self.schedules_dirty = true;
+            match &job.control {
+                Running::Local(stop) => stop.notify_one(),
+                Running::Card(card) => {
+                    self.forget_callers(*card, job.generation);
+                    self.stop_card(*card);
+                }
             }
+            self.withdraw(job.token.as_deref());
+            let run = ScheduleRun {
+                took_ms: Some(now_ms().saturating_sub(job.since_ms)),
+                card: job.card(),
+                ..ScheduleRun::noted(
+                    job.since_ms,
+                    false,
+                    "Stopped before it finished: Arbor was closed.".to_owned(),
+                )
+            };
+            self.ran(id, run);
         }
     }
 
@@ -486,6 +674,7 @@ impl State {
         self.jobs.get(&schedule).map(|job| RunningJob {
             since_ms: job.since_ms,
             doing: job.doing.clone(),
+            card: job.card(),
         })
     }
 

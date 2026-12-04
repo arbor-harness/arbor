@@ -58,6 +58,8 @@ interface State {
   backend: Backend | null;
   seq: number;
   cards: Card[];
+  /** The cards that are runs of a schedule's agent: kept off the board. */
+  runCards: Card[];
   runs: Record<number, RunView>;
   /** Per card, each agent's terminal, indexed by node id. */
   transcripts: Record<number, Entry[][]>;
@@ -162,6 +164,7 @@ export const useStore = create<State>()((set, get) => ({
   backend: null,
   seq: 0,
   cards: [],
+  runCards: [],
   runs: {},
   transcripts: {},
   schedules: [],
@@ -302,6 +305,11 @@ export const useStore = create<State>()((set, get) => ({
   },
 }));
 
+/** Features on the board, and the cards that are runs of a schedule. */
+function splitCards(all: Card[]): { cards: Card[]; runCards: Card[] } {
+  return { cards: all.filter((card) => card.schedule == null), runCards: all.filter((card) => card.schedule != null) };
+}
+
 function fromSnapshot(snapshot: Snapshot): Partial<State> {
   const runs: Record<number, RunView> = {};
   const transcripts: Record<number, Entry[][]> = {};
@@ -311,7 +319,7 @@ function fromSnapshot(snapshot: Snapshot): Partial<State> {
   }
   return {
     seq: snapshot.seq,
-    cards: snapshot.cards,
+    ...splitCards(snapshot.cards),
     runs,
     transcripts,
     schedules: snapshot.schedules,
@@ -338,10 +346,12 @@ function applyUpdate(state: State, update: Update): Partial<State> {
     case 'board': {
       // A card that no longer exists cannot stay open.
       const open = state.view.kind === 'feature' ? state.view.card : null;
+      const split = splitCards(update.cards);
       const gone = open !== null && !update.cards.some((card) => card.id === open);
-      const created = state.openNewCard ? update.cards.find((card) => !state.cards.some((old) => old.id === card.id)) : undefined;
-      const view: View | undefined = created ? { kind: 'feature', card: created.id } : gone ? { kind: 'board' } : undefined;
-      return { seq, cards: update.cards, ...(view ? { view } : {}), ...(created ? { openNewCard: false } : {}) };
+      const wasRun = open !== null && state.runCards.some((card) => card.id === open);
+      const created = state.openNewCard ? split.cards.find((card) => !state.cards.some((old) => old.id === card.id)) : undefined;
+      const view: View | undefined = created ? { kind: 'feature', card: created.id } : gone ? { kind: wasRun ? 'schedules' : 'board' } : undefined;
+      return { seq, ...split, ...(view ? { view } : {}), ...(created ? { openNewCard: false } : {}) };
     }
     case 'run':
       return { seq, runs: { ...state.runs, [update.card]: update.run } };

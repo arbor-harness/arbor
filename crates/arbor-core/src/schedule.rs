@@ -5,10 +5,11 @@
 //! person had typed it: it joins the conversation, the agent answers there, and it may act on
 //! it.
 //!
-//! A schedule that runs an agent ([`AgentJob`]) needs no feature. Each time it comes due the
-//! application starts that agent afresh in the schedule's folder, gives it the task, and keeps
-//! what it reports with the schedule. Nobody is there to be asked anything, so what it may do
-//! is settled when the schedule is made, and anything beyond that is refused.
+//! A schedule that runs an agent ([`AgentJob`]) needs no feature on the board. Each time it
+//! comes due the application starts that agent afresh in the schedule's folder, as the lead of
+//! a card of its own that is kept off the board, gives it the task, and keeps what it reports
+//! with the schedule. Nobody is there to be asked anything, so what it may do is settled when
+//! the schedule is made, and anything beyond that is refused.
 
 use chrono::{DateTime, TimeZone};
 use croner::Cron;
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::PermissionMode;
 
 /// How many runs before the latest a schedule remembers.
-const EARLIER_RUNS_KEPT: usize = 10;
+pub const EARLIER_RUNS_KEPT: usize = 10;
 /// The most of a report that is kept, in characters. A report is a summary, not a transcript.
 const MOST_OF_A_REPORT: usize = 12_000;
 /// The most steps of a run that are kept.
@@ -83,6 +84,10 @@ pub struct ScheduleRun {
     /// How long the agent took, in milliseconds.
     #[serde(default)]
     pub took_ms: Option<u64>,
+    /// The card the agent's run was had as, which keeps its whole conversation, while that card
+    /// is still there. See [`crate::board::Card::schedule`].
+    #[serde(default)]
+    pub card: Option<u64>,
 }
 
 impl ScheduleRun {
@@ -95,13 +100,14 @@ impl ScheduleRun {
             report: None,
             steps: Vec::new(),
             took_ms: None,
+            card: None,
         }
     }
 }
 
 impl Schedule {
     /// Keep how a run went as the latest. The one before joins the earlier ones, which are
-    /// kept without their steps and only so many of them.
+    /// kept without their steps (but with their cards) and only so many of them.
     pub fn ran(&mut self, mut run: ScheduleRun) {
         run.report = run
             .report
@@ -113,6 +119,17 @@ impl Schedule {
             let extra = self.earlier_runs.len().saturating_sub(EARLIER_RUNS_KEPT);
             self.earlier_runs.drain(..extra);
         }
+    }
+
+    /// Every run it remembers, the latest last.
+    pub fn runs_mut(&mut self) -> impl Iterator<Item = &mut ScheduleRun> {
+        self.earlier_runs.iter_mut().chain(self.last_run.as_mut())
+    }
+
+    /// Whether a run it remembers was had as `card`.
+    pub fn keeps(&self, card: u64) -> bool {
+        let mut runs = self.earlier_runs.iter().chain(self.last_run.as_ref());
+        runs.any(|run| run.card == Some(card))
     }
 
     /// What the agent of a schedule that runs one is given: the task, and after it that a timer

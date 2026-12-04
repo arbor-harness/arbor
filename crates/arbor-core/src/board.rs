@@ -201,6 +201,11 @@ pub struct Card {
     /// That copy, once it has been made: from the feature's first start until it is taken away.
     #[serde(default)]
     pub copy: Option<OwnCopy>,
+    /// The schedule this card is a run of, for one made to run a schedule's agent: that agent
+    /// is its lead, its description the task. Such a card is no feature on the person's board,
+    /// and goes with the schedule's memory of that run. `None` for every feature.
+    #[serde(default)]
+    pub schedule: Option<u64>,
 }
 
 /// Where a card's conversation was had, for a card since pointed at another provider.
@@ -359,8 +364,11 @@ impl Card {
         }
     }
 
-    /// The first message to the architect.
+    /// The first message to the architect. For a schedule's run that is the task alone.
     pub fn brief(&self) -> String {
+        if self.schedule.is_some() {
+            return self.description.trim().to_owned();
+        }
         format!("{}\n\n{}", self.title.trim(), self.description.trim())
             .trim()
             .to_owned()
@@ -521,6 +529,7 @@ impl Board {
             ticket: tidy_ticket(draft.ticket),
             own_copy: true,
             copy: None,
+            schedule: None,
         });
         id
     }

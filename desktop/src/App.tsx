@@ -21,7 +21,7 @@ export function App() {
   const problem = useStore((s) => s.problem);
   const view = useStore((s) => s.view);
   const disk = useStore((s) => s.disk);
-  const card = useStore((s) => (s.view.kind === 'feature' ? s.cards.find((c) => c.id === (s.view as { card: number }).card) : undefined));
+  const card = useStore((s) => (s.view.kind === 'feature' ? [...s.cards, ...s.runCards].find((c) => c.id === (s.view as { card: number }).card) : undefined));
 
   if (problem) {
     return (

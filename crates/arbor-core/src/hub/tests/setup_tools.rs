@@ -364,7 +364,8 @@ async fn an_agent_puts_an_agent_on_a_timer_and_reads_what_it_reported() {
     assert!(started.contains("has started"), "{started}");
     let spec = f.on_codex.lock().unwrap().last().cloned().unwrap();
     assert_eq!(spec.permission_mode, PermissionMode::AcceptEdits);
-    assert_eq!(spec.instructions.as_deref(), Some("You merge."));
+    let told = spec.instructions.clone().unwrap_or_default();
+    assert!(told.ends_with("You merge."), "{told}");
     let report = loop {
         let read = call_tool(&agent, "get_schedule", json!({ "schedule": id }))
             .await

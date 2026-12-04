@@ -254,7 +254,8 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "get_schedule",
             description: "Read one schedule in full: what its agent reported the last time it \
-                          ran, what it did step by step, and the runs before that.",
+                          ran, what it did step by step, and the runs before that. A run's \
+                          feature is its whole conversation, which get_feature reads.",
             input: one("schedule", &schedule),
         },
         ToolSpec {
@@ -482,11 +483,13 @@ impl State {
 
     /// Who the caller is, as whoever reads its words is told.
     fn who_is(&self, caller: Caller) -> String {
-        if let Some(card) = self.board.card(caller.card) {
-            return format!("an agent of the feature \"{}\"", card.title);
-        }
-        match self.schedule_run_as(caller.generation) {
-            Some(_) => "an agent run by another schedule".to_owned(),
+        // An agent a schedule runs is the lead of that run's card.
+        match self.board.card(caller.card) {
+            Some(card) if card.schedule.is_some() => "an agent run by another schedule".to_owned(),
+            Some(card) => format!("an agent of the feature \"{}\"", card.title),
+            None if self.schedule_run_as(caller.generation).is_some() => {
+                "an agent run by another schedule".to_owned()
+            }
             None => "a program outside Arbor".to_owned(),
         }
     }
@@ -1291,6 +1294,10 @@ impl State {
         if full && !run.steps.is_empty() {
             view["steps"] = json!(run.steps);
         }
+        // Its whole conversation, notes and changes, for get_feature.
+        if let Some(card) = run.card {
+            view["feature"] = json!(card.to_string());
+        }
         view
     }
 
@@ -1325,6 +1332,9 @@ impl State {
         }
         if let Some(running) = self.running_job(schedule.id) {
             view["at_work"] = json!({ "since": at(running.since_ms), "doing": running.doing });
+            if let Some(card) = running.card {
+                view["at_work"]["feature"] = json!(card.to_string());
+            }
         }
         if let Some(last) = &schedule.last_run {
             view["last_run"] = Self::run_view(last, full);
@@ -1403,7 +1413,11 @@ impl State {
             Some(_) => None,
             None => Some(
                 id_in(feature)
-                    .filter(|id| self.board.card(*id).is_some())
+                    .filter(|id| {
+                        self.board
+                            .card(*id)
+                            .is_some_and(|card| card.schedule.is_none())
+                    })
                     .ok_or_else(|| {
                         "There is no feature with that id. Call list_features for the ones \
                          there are."

@@ -33,14 +33,17 @@ export function Sidebar() {
 
   // What has agents attached: what is ready for the person to review first, then what is being
   // worked on, and what is done last. Within each, in the order it was created.
-  const sessions = cards
+  // A scheduled run is listed only while it is at work; finished ones are reached from the
+  // schedule's reports.
+  const runCards = useStore((s) => s.runCards);
+  const sessions = [...cards, ...runCards.filter((card) => runs[card.id]?.live)]
     .filter((card) => runs[card.id])
     .sort((a, b) => SESSION_ORDER[a.column] - SESSION_ORDER[b.column] || a.id - b.id);
   // A schedule's agent at work belongs to no feature, and is a session all the same for as long
   // as it runs.
   const schedules = useStore((s) => s.schedules);
   const agents = useStore((s) => s.agents);
-  const jobs = schedules.filter((schedule) => schedule.job && schedule.running);
+  const jobs = schedules.filter((schedule) => schedule.job && schedule.running && !schedule.running.card);
 
   // The list of projects and the foot can each be made taller or shorter by dragging the line
   // beside it. Whatever room they are given comes out of the sessions, which never go below
@@ -177,6 +180,7 @@ export function Sidebar() {
                 <span className="session-title">{card.title}</span>
                 <span className={`session-detail ${tone === 'approval' ? 'tone-purple' : ''}`}>{detail}</span>
               </span>
+              {card.schedule != null && <CalendarClock size={12} className="session-kind" />}
               {run.nodes.length > 1 && <span className="session-agents">{run.nodes.length}</span>}
             </button>
           );

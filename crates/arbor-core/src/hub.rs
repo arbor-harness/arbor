@@ -637,6 +637,9 @@ pub struct RunningJob {
     pub since_ms: u64,
     /// What it is doing now, as last heard.
     pub doing: Option<String>,
+    /// The card it is at work as, which an interface opens as it does a feature. `None` for
+    /// an agent on a local model, which has no conversation to show.
+    pub card: Option<u64>,
 }
 
 /// Everything an interface needs to draw from nothing.
@@ -1346,6 +1349,11 @@ enum Message {
         report: String,
         steps: Vec<String>,
     },
+    /// The time the agent a schedule started as its `generation`-th run is given is up.
+    JobOverdue {
+        schedule: u64,
+        generation: u64,
+    },
     /// An architect has chosen the workflow of a feature that is about to start, or failed to.
     WorkflowChosen {
         card: u64,
@@ -1656,6 +1664,9 @@ impl State {
                     Some(Message::JobFinished { schedule, generation, outcome, report, steps }) => {
                         self.job_finished(schedule, generation, outcome, report, steps);
                     }
+                    Some(Message::JobOverdue { schedule, generation }) => {
+                        self.job_overdue(schedule, generation);
+                    }
                     Some(Message::Suggested { request, provider, outcome }) => {
                         self.suggested(request, provider, outcome);
                     }
@@ -1748,20 +1759,7 @@ impl State {
             }
             Command::MergeCopy { id } => self.merge_copy(id),
             Command::DiscardCopy { id } => self.discard_copy(id),
-            Command::DeleteCard { id } => {
-                self.stop_card(id);
-                self.tidy_copy(id);
-                if let Some(tracked) = self.runs.remove(&id) {
-                    self.forget_callers(id, tracked.generation);
-                    self.outbox.push(Change::RunRemoved { card: id });
-                }
-                if let Some(history) = &mut self.history {
-                    history.forget(id);
-                }
-                self.board_dirty |= self.board.remove(id);
-                // Its schedules went with it.
-                self.forget_schedules_gone();
-            }
+            Command::DeleteCard { id } => self.delete_card(id),
             Command::StartCard { id } => self.start_card(id),
             Command::ContinueCard { id } => {
                 if let Err(why) = self.launch(id, true) {
@@ -1813,21 +1811,7 @@ impl State {
                 }
             }
             Command::AnswerApproval { id, request, allow } => {
-                // A local model's worker is the application's own, and is answered here.
-                if self.answer_local(id, &request, allow) {
-                    return;
-                }
-                if let Some(tracked) = self.runs.get_mut(&id) {
-                    // A worker outside the architect's CLI asked through its own agent, and
-                    // that is where its answer goes.
-                    let theirs = tracked.asked_by(&request).map(|(worker, control)| {
-                        control.permission(outside::own_id(worker, &request), allow);
-                    });
-                    tracked.dirty |= match theirs {
-                        Some(()) => tracked.run.approval_answered(&request),
-                        None => tracked.run.answer_approval(&request, allow),
-                    };
-                }
+                self.answer_approval(id, &request, allow);
             }
             Command::CreateSchedule { draft } => {
                 if let Err(why) = self.create_schedule(draft) {
@@ -2463,13 +2447,15 @@ impl State {
         // Its own copy of the project, made now if it has none or the one it had is gone.
         // Every feature works in one, its whole team with it. The exception is a feature from
         // before that was so, with a conversation already had in the folder itself: it stays.
+        // And a schedule's run, which works in its schedule's folder as the person chose.
         let mut card = card;
         let mut said = self.launch_notes.remove(&id).unwrap_or_default();
         let gone = card
             .copy
             .as_ref()
             .is_some_and(|copy| !Path::new(&copy.place).is_dir());
-        if gone || (card.copy.is_none() && (card.own_copy || card.session.is_none())) {
+        let wanted = card.copy.is_none() && (card.own_copy || card.session.is_none());
+        if card.schedule.is_none() && (gone || wanted) {
             let folder = Path::new(&card.cwd);
             card.copy = None;
             // A folder that is not in a git repository has nothing to make a copy with: its
@@ -2983,6 +2969,49 @@ impl State {
         }
     }
 
+    /// Take a card away with everything of it: its agents, its copy of the project, its
+    /// session and what it did, and the schedules that asked it things.
+    fn delete_card(&mut self, id: u64) {
+        self.remove_card(id);
+        // Its schedules went with it.
+        self.forget_schedules_gone();
+    }
+
+    /// [`State::delete_card`], but for the schedules that went with it.
+    fn remove_card(&mut self, id: u64) {
+        // A schedule's run had as this card is over with it.
+        self.card_going(id);
+        self.stop_card(id);
+        self.tidy_copy(id);
+        if let Some(tracked) = self.runs.remove(&id) {
+            self.forget_callers(id, tracked.generation);
+            self.outbox.push(Change::RunRemoved { card: id });
+        }
+        if let Some(history) = &mut self.history {
+            history.forget(id);
+        }
+        self.board_dirty |= self.board.remove(id);
+    }
+
+    /// Answer the permission request `request` of the session of `id`, wherever it came from.
+    fn answer_approval(&mut self, id: u64, request: &str, allow: bool) {
+        // A local model's worker is the application's own, and is answered here.
+        if self.answer_local(id, request, allow) {
+            return;
+        }
+        if let Some(tracked) = self.runs.get_mut(&id) {
+            // A worker outside the architect's CLI asked through its own agent, and that is
+            // where its answer goes.
+            let theirs = tracked.asked_by(request).map(|(worker, control)| {
+                control.permission(outside::own_id(worker, request), allow);
+            });
+            tracked.dirty |= match theirs {
+                Some(()) => tracked.run.approval_answered(request),
+                None => tracked.run.answer_approval(request, allow),
+            };
+        }
+    }
+
     fn stop_card(&mut self, id: u64) {
         self.call_off_choice(id);
         if let Some(tracked) = self.runs.get_mut(&id) {
@@ -3033,13 +3062,23 @@ impl State {
     }
 
     fn agent_event(&mut self, card: u64, generation: u64, event: AgentEvent) {
-        let Some(tracked) = self.runs.get_mut(&card) else {
-            return;
-        };
-        if tracked.generation != generation {
+        if self
+            .runs
+            .get(&card)
+            .is_none_or(|tracked| tracked.generation != generation)
+        {
             // Left over from a run this card has since replaced.
             return;
         }
+        // What a schedule's run that nobody is watching makes of it.
+        let refuse = self.job_saw(card, generation, &event);
+        let turn_over = match &event {
+            AgentEvent::TurnFinished(turn) => Some(turn.outcome.clone()),
+            _ => None,
+        };
+        let Some(tracked) = self.runs.get_mut(&card) else {
+            return;
+        };
         tracked.dirty = true;
         let mut signed_out = false;
         match &event {
@@ -3082,11 +3121,18 @@ impl State {
         let resumed = matches!(event, AgentEvent::TurnStarted);
         let exited = matches!(event, AgentEvent::Exited { .. });
         tracked.run.apply(event);
+        if let Some(request) = refuse {
+            self.answer_approval(card, &request, false);
+        }
+        let Some(tracked) = self.runs.get_mut(&card) else {
+            return;
+        };
         // The plan the team was given is the architect's to carry out, but not to drop: one
         // that has gone back more often than allowed is told so at once, and one that would
         // hand over work its last stage has not seen is sent back to run that stage first.
+        let mut reminded = false;
         if let Some(told) = tracked.run.plan.urgent() {
-            tracked.run.remind(
+            reminded = tracked.run.remind(
                 &told,
                 "Arbor told the architect it has reached the limit on going back.",
             );
@@ -3153,6 +3199,14 @@ impl State {
             // "ready" into an offer to sign in.
             self.check_providers();
         }
+        // A schedule's run is over once its agent hands over, stops, or is gone.
+        self.job_turn_over(
+            card,
+            generation,
+            turn_over,
+            handed_over && !reminded,
+            exited,
+        );
 
         // Keep the card where the work is. The architect picking up again, which it does by
         // itself when a background worker reports back, means there is work in progress. And
@@ -4032,6 +4086,8 @@ impl State {
             .board
             .cards
             .iter()
+            // A schedule's runs are no features of the board, but for the one calling.
+            .filter(|card| card.schedule.is_none() || card.id == caller)
             .map(|card| {
                 let (status, doing) = self.standing(card);
                 let brief: String = card.description.chars().take(200).collect();
@@ -4863,6 +4919,10 @@ impl State {
             .cards
             .iter()
             .filter(|card| card.id != caller && card.session.is_some())
+            // A schedule's run is asked only while it is at work: the schedule keeps its report.
+            .filter(|card| {
+                card.schedule.is_none() || self.runs.get(&card.id).is_some_and(|t| t.run.is_live())
+            })
             .map(|card| {
                 let (status, doing) = match self.standing(card) {
                     ("stopped", _) => (
@@ -5225,10 +5285,9 @@ impl State {
                 }
             }
             None => {
-                if draft
-                    .card
-                    .is_none_or(|card| self.board.card(card).is_none())
-                {
+                // A schedule's run is no feature to put questions to.
+                let feature = draft.card.and_then(|card| self.board.card(card));
+                if feature.is_none_or(|card| card.schedule.is_some()) {
                     return Err("That feature no longer exists.".to_owned());
                 }
                 if draft.question.is_empty() {

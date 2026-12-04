@@ -1,7 +1,7 @@
 // What is done on a timer: a question put to a session, or an agent from the library run on a
 // task of its own. For each: what, when, and how the last time went.
 
-import { Bot, CalendarClock, ChevronDown, ChevronRight, FolderOpen, Play, Plus, Square, Trash2 } from 'lucide-react';
+import { Bot, CalendarClock, ChevronDown, ChevronRight, ExternalLink, FolderOpen, Play, Plus, Square, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import { agentRunsOn, firstProvider, kindOf, permissionChoices, rememberedFolder, rememberedMode } from '../team';
@@ -122,6 +122,11 @@ function ScheduleRow({ schedule, now }: { schedule: Schedule; now: number }) {
             Reports
           </Button>
         )}
+        {running?.card != null && (
+          <Button small icon={<ExternalLink size={12} />} onClick={() => open({ kind: 'feature', card: running.card! })} title="Open the agent's session while it works">
+            Watch
+          </Button>
+        )}
         {running ? (
           <Button small icon={<Square size={10} fill="currentColor" />} onClick={() => send({ type: 'stop_schedule', id: schedule.id })} title="Stop the agent. The schedule stays.">
             Stop
@@ -186,6 +191,8 @@ function Runs({ schedule, folder }: { schedule: Schedule; folder: string }) {
 }
 
 function Run({ run, folder }: { run: ScheduleRun; folder: string }) {
+  const open = useStore((s) => s.open);
+  const session = useStore((s) => (run.card != null ? s.runCards.some((c) => c.id === run.card) : false));
   return (
     <div className="schedule-run">
       <p className="schedule-run-head">
@@ -195,6 +202,13 @@ function Run({ run, folder }: { run: ScheduleRun; folder: string }) {
           {run.took_ms !== null ? `, took ${lasted(run.took_ms)}` : ''}
         </span>
       </p>
+      {session && run.card != null && (
+        <div>
+          <Button small icon={<ExternalLink size={12} />} onClick={() => open({ kind: 'feature', card: run.card! })} title="Open this run as a session, with its agents and changes">
+            Open session
+          </Button>
+        </div>
+      )}
       {run.report ? <Prose text={run.report} folder={folder} /> : <p className="schedule-run-none">It left no report.</p>}
       {run.steps.length > 0 && (
         <details className="schedule-steps">
