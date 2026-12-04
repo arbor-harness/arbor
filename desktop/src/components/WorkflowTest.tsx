@@ -3,7 +3,7 @@
 // way a schedule's run is, and what it reported is read the same way.
 
 import { ExternalLink, Play, Square } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
 import { firstProvider, rememberedFolder, rememberedMode } from '../team';
 import type { PermissionMode, Schedule, Workflow } from '../types';
@@ -52,11 +52,13 @@ export function WorkflowTest({ workflow, unsaved = false }: { workflow: Workflow
   const runsOn = workflow.team.provider || firstProvider(providers);
   const ready = task.trim() !== '' && cwd.trim() !== '' && !unsaved && running === null;
 
+  // Opened from a button that may be far above it: bring it into view.
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => panel.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), []);
   return (
-    <section className="workflow-test">
+    <section className="workflow-test" ref={panel}>
       <h2>Test it</h2>
       <p className="design-note">Run the workflow once, to see how it performs. A test runs the workflow as last saved.</p>
-      {unsaved && <p className="design-problem">There are changes that are not saved. Save first, then test.</p>}
       <Field label="What should it do for the test?">
         <SpeechArea rows={3} value={task} onValue={setTask} placeholder="Add a --verbose flag to the build script, with a test." />
       </Field>
@@ -102,7 +104,9 @@ export function WorkflowTest({ workflow, unsaved = false }: { workflow: Workflow
           </Button>
         )}
       </div>
+      {unsaved && <p className="design-problem">There are changes that are not saved. Save first, then test.</p>}
       <p className="field-hint">It runs the whole workflow once on this task, in this folder, with nobody to ask. It takes real usage.</p>
+      {running && test?.last_run && <p className="field-hint">The test before this one</p>}
       {test && test.job && (test.last_run || test.earlier_runs.length > 0) && <Runs schedule={test} folder={test.job.cwd} />}
     </section>
   );

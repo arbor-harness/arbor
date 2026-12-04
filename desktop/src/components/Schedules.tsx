@@ -240,7 +240,7 @@ export function Run({ run, folder }: { run: ScheduleRun; folder: string }) {
         </span>
       </p>
       {session && run.card != null && (
-        <div>
+        <div className="schedule-run-open">
           <Button small icon={<ExternalLink size={12} />} onClick={() => open({ kind: 'feature', card: run.card! })} title="Open this run as a session, with its agents and changes">
             Open session
           </Button>

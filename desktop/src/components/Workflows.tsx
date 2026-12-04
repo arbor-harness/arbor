@@ -141,6 +141,8 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
   });
   const change = (patch: Partial<WorkflowDraft>) => setDraft((was) => ({ ...was, ...patch }));
   const [designing, setDesigning] = useState<Part>('architect');
+  // The test panel, which is out of the way until asked for.
+  const [testing, setTesting] = useState(false);
 
   // The page stays on what was typed until it hears whether that was saved.
   const [saving, setSaving] = useState<number | null>(null);
@@ -213,6 +215,11 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
           >
             Cancel
           </Button>
+          {existing && (
+            <Button icon={<Play size={11} fill="currentColor" />} aria-expanded={testing} title="Run it once, to see how it performs" onClick={() => setTesting(!testing)}>
+              Test
+            </Button>
+          )}
           <Button variant="primary" disabled={problem !== null || busy} title={problem ?? undefined} icon={busy ? <Spinner size={13} /> : undefined} aria-busy={busy} onClick={save}>
             {existing ? 'Save' : 'Save workflow'}
           </Button>
@@ -243,8 +250,8 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
         </p>
         {!existing && !from && <p className="design-note">It starts out as the starter team. Change it into the way you want the work done.</p>}
         {refused && <p className="design-problem">{refused}</p>}
+        {existing && testing && <WorkflowTest workflow={existing} unsaved={changed} />}
       </TeamDesigner>
-      {existing && <WorkflowTest workflow={existing} unsaved={changed} />}
     </div>
   );
 }
