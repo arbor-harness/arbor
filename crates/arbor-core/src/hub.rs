@@ -2534,6 +2534,24 @@ impl State {
         let mut elsewhere = Vec::new();
         for role in &spec.outside {
             let on = role.runs_on.as_deref().unwrap_or_default();
+            // One set to run on a model of the person's own computer, which no CLI runs.
+            if on == crate::local::PROVIDER {
+                let Some(model) = self.local_named(role.model.as_deref()) else {
+                    return Err(format!(
+                        "Cannot start \"{}\": its worker \"{}\" is set to run on {}. Choose \
+                         one of the local models there are for it, or another provider.",
+                        card.title,
+                        role.name,
+                        match role.model.as_deref().map(str::trim).filter(|model| !model.is_empty()) {
+                            Some(model) => format!("the local model \"{model}\", which is not set up"),
+                            None => "a local model, but not which".to_owned(),
+                        }
+                    ));
+                };
+                let what = format!("the local model {}, on the person's own computer and free", model.name);
+                elsewhere.push((role.clone(), what));
+                continue;
+            }
             let Some(theirs) = self.provider(on) else {
                 return Err(format!(
                     "Cannot start \"{}\": its worker \"{}\" is set to run on \"{on}\", which \
@@ -4306,6 +4324,15 @@ impl State {
             Some(role) => role,
             // One of the architect's own choosing: no worker of its team, but an agent on a
             // provider it names, on the model it names or that provider's usual one.
+            None if asked.eq_ignore_ascii_case(crate::local::PROVIDER) => {
+                return refuse(
+                    reply,
+                    format!(
+                        "A local model is handed a task with the {} tool, not with this one.",
+                        local::TOOL
+                    ),
+                );
+            }
             None if !asked.is_empty() => {
                 let ready = |other: &&ProviderInfo| {
                     other.id != card.team.provider && other.status == ProviderStatus::Ready
@@ -4378,6 +4405,18 @@ impl State {
         };
         let name = role.name.as_str();
         let on = role.runs_on.clone().unwrap_or_default();
+        // A worker on a model of the person's own computer: Arbor runs that model itself.
+        if on == crate::local::PROVIDER {
+            let title: String = task.lines().next().unwrap_or_default().chars().take(60).collect();
+            return self.hand_to_local(
+                caller,
+                role.model.as_deref(),
+                Some(&role),
+                Some(&title),
+                task.to_owned(),
+                reply,
+            );
+        }
         let Some(provider) = self.provider(&on) else {
             return refuse(reply, format!("\"{on}\", which {name} runs on, is not available."));
         };

@@ -141,6 +141,7 @@ async fn main() {
         permission: mode,
         effort,
         limits: Limits::of(strength),
+        instructions: None,
     };
     let printing = tokio::spawn(async move {
         while let Some(event) = events.recv().await {

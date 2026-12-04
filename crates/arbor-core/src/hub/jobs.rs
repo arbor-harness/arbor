@@ -6,11 +6,16 @@
 //! approve anything, so whatever it asks leave for is refused, and it is told so in its task.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tokio::sync::{Notify, mpsc};
+
 use super::{Caller, Message, OUTSIDE, RunningJob, State, now_ms};
-use crate::agent::{AgentController, AgentSpec, ProviderStatus};
-use crate::event::{AgentEvent, NoticeLevel, TextKind, TurnOutcome};
+use crate::agent::{AgentController, AgentSpec, PermissionMode, ProviderStatus};
+use crate::event::{AgentEvent, NoticeLevel, SubagentOutcome, TextKind, TurnOutcome};
+use crate::library::LibraryAgent;
+use crate::local::worker::{self, Answers, Outside};
 use crate::outside;
 use crate::schedule::{MOST_STEPS, Schedule, ScheduleRun};
 
@@ -22,11 +27,45 @@ const MOST_OF_A_STEP: usize = 160;
 /// How a step begins that the agent asked leave for and was refused.
 const REFUSED: &str = "Refused, with nobody there to ask";
 
+/// How an agent at work for a schedule is reached, which is how it is stopped.
+enum Running {
+    /// An agent of a CLI.
+    Agent(AgentController),
+    /// A model on the person's own computer, which the application runs itself.
+    Local(Arc<Notify>),
+}
+
+impl Running {
+    fn stop(&self) {
+        match self {
+            Running::Agent(control) => control.shutdown(),
+            Running::Local(stop) => stop.notify_one(),
+        }
+    }
+}
+
+/// Keep `step` among the `steps` of a run, as much of it as is kept, and return that much.
+fn kept(steps: &mut Vec<String>, step: &str) -> String {
+    let step: String = step
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(MOST_OF_A_STEP)
+        .collect();
+    if steps.len() + 1 < MOST_STEPS {
+        steps.push(step.clone());
+    } else if steps.len() < MOST_STEPS {
+        steps.push("And more after this, which is not kept.".to_owned());
+    }
+    step
+}
+
 /// An agent at work for a schedule.
 pub(super) struct Job {
     /// Tells this run apart from an earlier one of the same schedule.
     generation: u64,
-    control: AgentController,
+    control: Running,
     since_ms: u64,
     /// What it is doing now, as last heard.
     doing: Option<String>,
@@ -69,6 +108,9 @@ impl State {
         };
         if !Path::new(&job.cwd).is_dir() {
             return Err(format!("The folder {} does not exist.", job.cwd));
+        }
+        if agent.provider.as_deref() == Some(crate::local::PROVIDER) {
+            return self.start_local_job(schedule.id, schedule.task(), &agent, &job.cwd, job.permission_mode);
         }
         // An agent set to run on whatever its feature runs on has no feature here: it runs on
         // the first CLI that is ready.
@@ -131,7 +173,7 @@ impl State {
             schedule.id,
             Job {
                 generation,
-                control: control.clone(),
+                control: Running::Agent(control.clone()),
                 since_ms: now_ms(),
                 doing: None,
                 told: None,
@@ -179,18 +221,7 @@ impl State {
                     }
                     Ok(Some(_)) => continue,
                 };
-                let step: String = step
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(MOST_OF_A_STEP)
-                    .collect();
-                if steps.len() + 1 < MOST_STEPS {
-                    steps.push(step.clone());
-                } else if steps.len() < MOST_STEPS {
-                    steps.push("And more after this, which is not kept.".to_owned());
-                }
+                let step = kept(&mut steps, &step);
                 if !tell(Message::JobDoing { schedule: id, generation, doing: step }) {
                     break Err("the application closed".to_owned());
                 }
@@ -266,11 +297,91 @@ impl State {
         self.schedules_dirty = true;
     }
 
+    /// Run a schedule's agent that runs on a local model: the application asks the model what
+    /// to do next and does it, as it does for a feature's local workers. Nobody is there to
+    /// approve anything here either, so what it would have to ask leave for is refused.
+    fn start_local_job(
+        &mut self,
+        schedule: u64,
+        task: String,
+        agent: &LibraryAgent,
+        cwd: &str,
+        permission: PermissionMode,
+    ) -> Result<(), String> {
+        let (http, work, model) = self.local_job(agent, cwd, permission, task)?;
+        self.generation += 1;
+        let generation = self.generation;
+        let stop = Arc::new(Notify::new());
+        let answers = Answers::default();
+        let (told, mut events) = mpsc::unbounded_channel();
+        let outside = Outside {
+            events: told,
+            answers: answers.clone(),
+            stop: stop.clone(),
+        };
+        self.jobs.insert(
+            schedule,
+            Job {
+                generation,
+                control: Running::Local(stop),
+                since_ms: now_ms(),
+                doing: None,
+                told: None,
+                token: None,
+                stopped: false,
+            },
+        );
+
+        let messages = self.messages.clone();
+        tokio::spawn(async move {
+            let tell = |message: Message| {
+                messages.upgrade().is_some_and(|messages| messages.send(message).is_ok())
+            };
+            // What it does as it does it, until it is done and has no more to say.
+            let watching = async {
+                let mut steps: Vec<String> = Vec::new();
+                while let Some(event) = events.recv().await {
+                    let step = match event {
+                        AgentEvent::PermissionRequest(request) => {
+                            let waiting = answers
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .remove(&request.id);
+                            if let Some(answer) = waiting {
+                                let _ = answer.send(false);
+                            }
+                            format!("{REFUSED}: {}", request.detail.trim())
+                        }
+                        AgentEvent::ToolCall { name, summary, .. } => match summary.trim() {
+                            "" => name,
+                            summary => format!("{name}: {summary}"),
+                        },
+                        _ => continue,
+                    };
+                    let doing = kept(&mut steps, &step);
+                    tell(Message::JobDoing { schedule, generation, doing });
+                }
+                steps
+            };
+            let (done, steps) = tokio::join!(worker::run(&http, work, outside), watching);
+            let (outcome, report) = match done.outcome {
+                SubagentOutcome::Completed => (Ok(()), done.report),
+                SubagentOutcome::Stopped | SubagentOutcome::Failed => {
+                    let why = done.report.trim().trim_end_matches('.');
+                    let why = if why.is_empty() { "It gave up" } else { why };
+                    (Err(format!("{why} (it runs on the local model {model})")), String::new())
+                }
+            };
+            tell(Message::JobFinished { schedule, generation, outcome, report, steps });
+        });
+        Ok(())
+    }
+
     /// Stop a schedule's agent, as the person asked. How far it got is kept when it has gone.
     pub(super) fn stop_job(&mut self, schedule: u64) {
         if let Some(job) = self.jobs.get_mut(&schedule) {
             job.stopped = true;
-            job.control.shutdown();
+            job.control.stop();
         }
     }
 
@@ -283,7 +394,7 @@ impl State {
         let gone: Vec<u64> = self.jobs.keys().copied().filter(|id| !there(id)).collect();
         for id in gone {
             if let Some(job) = self.jobs.remove(&id) {
-                job.control.shutdown();
+                job.control.stop();
                 self.withdraw(job.token.as_deref());
             }
         }
@@ -294,7 +405,7 @@ impl State {
     pub(super) fn stop_jobs(&mut self) {
         let jobs: Vec<(u64, Job)> = self.jobs.drain().collect();
         for (id, job) in jobs {
-            job.control.shutdown();
+            job.control.stop();
             self.withdraw(job.token.as_deref());
             if let Some(saved) = self.board.schedule_mut(id) {
                 saved.ran(ScheduleRun {

@@ -71,6 +71,10 @@ pub struct LocalModel {
 /// The most tasks a server may be set to take at once.
 pub const MOST_AT_ONCE: u32 = 16;
 
+/// What an agent or a worker is said to run on when it runs on a local model: given where a
+/// provider is named, with the local model's name as its model. No CLI is called this.
+pub const PROVIDER: &str = "local";
+
 impl LocalModel {
     /// Whether an architect is told of it: it is switched on, and not known to be unable to
     /// use tools.

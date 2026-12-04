@@ -33,7 +33,21 @@ impl State {
             return Err(problem);
         }
         let wanted = draft.provider.as_deref().map(str::trim).unwrap_or_default();
-        if !wanted.is_empty() && self.provider(wanted).is_none() {
+        if wanted == crate::local::PROVIDER {
+            // On a model of the person's own computer, which has to be one that is set up.
+            let model = draft.model.as_deref().map(str::trim).filter(|model| !model.is_empty());
+            let known = model.is_some_and(|model| {
+                self.board.local.iter().any(|local| local.name == model)
+            });
+            if !known {
+                return Err(match model {
+                    Some(model) => format!(
+                        "It is set to run on the local model \"{model}\", which is not set up."
+                    ),
+                    None => "Choose which local model it runs on.".to_owned(),
+                });
+            }
+        } else if !wanted.is_empty() && self.provider(wanted).is_none() {
             return Err(format!(
                 "It is set to run on \"{wanted}\", which this copy of Arbor does not have."
             ));

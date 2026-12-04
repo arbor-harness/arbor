@@ -63,6 +63,9 @@ pub struct Job {
     /// How hard it should think, in its server's words. `None` leaves that to the model.
     pub effort: Option<String>,
     pub limits: Limits,
+    /// Its own standing instructions, when it is a worker somebody designed and not only a
+    /// model handed a chore. It is told them before every task.
+    pub instructions: Option<String>,
 }
 
 /// What bounds a task.
@@ -212,8 +215,8 @@ impl Done {
 
 /// What the model is told before its task. Short, and spelled out with an example: a small
 /// model follows what it is shown far better than what it is told.
-fn standing(cwd: &Path) -> String {
-    format!(
+fn standing(cwd: &Path, own: Option<&str>) -> String {
+    let mut standing = format!(
         "You are a worker in a software project, on the person's own computer. An architect \
          gives you one small task. You work in the folder {}.\n\n\
          Do exactly the task and nothing more. Look and act with your tools: never guess what a \
@@ -240,7 +243,15 @@ fn standing(cwd: &Path) -> String {
          well, begin the report with \"Needs more:\" and say where you are stuck, rather than \
          hand back work you do not trust.",
         cwd.display()
-    )
+    );
+    // What the person, or whoever designed this worker, wants of it every time. Last, where a
+    // small model heeds it most.
+    if let Some(own) = own.map(str::trim).filter(|own| !own.is_empty()) {
+        standing.push_str(&format!(
+            "\n\nYour standing instructions, which hold for every task you are given:\n{own}"
+        ));
+    }
+    standing
 }
 
 /// The tools the model is offered, as chat-completions tool definitions.
@@ -432,7 +443,7 @@ impl Worker<'_> {
     async fn work(&mut self) -> Done {
         let tools = tool_definitions();
         self.messages = vec![
-            json!({ "role": "system", "content": standing(&self.job.cwd) }),
+            json!({ "role": "system", "content": standing(&self.job.cwd, self.job.instructions.as_deref()) }),
             json!({ "role": "user", "content": self.job.task }),
         ];
         // The call the model made last, and how many times running it has made it.
@@ -1696,6 +1707,7 @@ mod tests {
                     answer_time: Duration::from_secs(20),
                     room: ROOM,
                 },
+                instructions: None,
             }
         }
 

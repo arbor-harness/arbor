@@ -21,6 +21,8 @@ use crate::event::{NoticeLevel, SubagentOutcome};
 use crate::local::chat::{self, Endpoint};
 use crate::local::find::{self, Found, Tried};
 use crate::local::worker::{self, Answers, Job, Limits, Outside};
+use crate::agent::{PermissionMode, Role};
+use crate::library::LibraryAgent;
 use crate::local::{self, KEY, LocalDraft, LocalModel};
 use crate::servers::Values;
 use crate::tools::ToolReply;
@@ -200,6 +202,75 @@ impl State {
             .collect()
     }
 
+    /// The local model that is set up under `named`: its name here, or what its server calls
+    /// it. With no name, the only one there is, if there is only one.
+    pub(super) fn local_named(&self, named: Option<&str>) -> Option<&LocalModel> {
+        let models = &self.board.local;
+        match named.map(str::trim).filter(|named| !named.is_empty()) {
+            Some(named) => models
+                .iter()
+                .find(|model| model.name.eq_ignore_ascii_case(named))
+                .or_else(|| models.iter().find(|model| model.model.eq_ignore_ascii_case(named))),
+            None => match models.as_slice() {
+                [only] => Some(only),
+                _ => None,
+            },
+        }
+    }
+
+    /// The task of an agent that runs on a local model and has no session to work for, as a
+    /// schedule's has not: what the model is asked, and what to ask it with. Says why not if
+    /// the model cannot be given a task as things stand.
+    pub(super) fn local_job(
+        &mut self,
+        agent: &LibraryAgent,
+        cwd: &str,
+        permission: PermissionMode,
+        task: String,
+    ) -> Result<(reqwest::Client, Job, String), String> {
+        let Some(model) = self.local_named(agent.model.as_deref()) else {
+            return Err(match agent.model.as_deref() {
+                Some(named) => format!(
+                    "The local model \"{named}\", which {} runs on, is no longer set up.",
+                    agent.name
+                ),
+                None => format!("{} runs on a local model, but not which.", agent.name),
+            });
+        };
+        if !model.enabled {
+            return Err(format!(
+                "The local model {}, which {} runs on, is switched off.",
+                model.name, agent.name
+            ));
+        }
+        if let Some(problem) = self.local_problem(model) {
+            return Err(format!(
+                "The local model {}, which {} runs on, cannot be given a task. {problem}",
+                model.name, agent.name
+            ));
+        }
+        let Some(http) = self.local.http.clone() else {
+            return Err("This copy of Arbor cannot reach model servers.".to_owned());
+        };
+        let job = Job {
+            id: format!("local-{}", now_ms()),
+            at: self.local_endpoint(model),
+            role: Some(agent.name.clone()),
+            title: task.lines().next().unwrap_or_default().chars().take(80).collect(),
+            task,
+            cwd: cwd.into(),
+            permission,
+            effort: agent
+                .effort
+                .clone()
+                .filter(|effort| !effort.trim().is_empty())
+                .or_else(|| model.effort.clone()),
+            limits: Limits::of(model.strength),
+            instructions: Some(agent.instructions.clone()),
+        };
+        Ok((http, job, model.name.clone()))
+    }
+
     /// What an architect started now is told about local models, if there are any to tell of.
     pub(super) fn local_brief(&self) -> Option<String> {
         local::brief(&self.offered_local(), TOOL)
@@ -279,6 +350,25 @@ impl State {
             .is_some_and(|was| was.url == model.url && was.model == model.model);
         if !same || draft.key.is_some() {
             self.local.known.remove(&id);
+        }
+        // Whoever was set to run on it goes on running on it under its new name.
+        if let Some(was) = was.as_ref().filter(|was| was.name != model.name) {
+            let (was, now) = (was.name.clone(), model.name.clone());
+            let follow = |on: &Option<String>, named: &mut Option<String>| {
+                if on.as_deref() == Some(local::PROVIDER) && named.as_deref() == Some(was.as_str()) {
+                    *named = Some(now.clone());
+                }
+            };
+            for agent in &mut self.board.agents {
+                follow(&agent.provider, &mut agent.model);
+            }
+            let cards = self.board.cards.iter_mut().map(|card| &mut card.team);
+            let workflows = self.board.workflows.iter_mut().map(|workflow| &mut workflow.team);
+            for worker in cards.chain(workflows).flat_map(|team| &mut team.workers) {
+                follow(&worker.runs_on, &mut worker.model);
+            }
+            self.agents_dirty = true;
+            self.workflows_dirty = true;
         }
         match self.board.local_model_mut(id) {
             Some(saved) => *saved = model,
@@ -551,8 +641,33 @@ impl State {
     /// Hand a task to a local model on behalf of the architect that asked, and answer the
     /// architect with the model's report once it is done.
     pub(super) fn local_task(&mut self, caller: Caller, arguments: &Value, reply: oneshot::Sender<ToolReply>) {
+        let text = |name: &str| arguments[name].as_str().map(str::trim).filter(|text| !text.is_empty());
+        let Some(task) = text("task") else {
+            let why = "Give the task: what to do, in which files, and what to report back.";
+            let _ = reply.send(ToolReply::error(why.to_owned()));
+            return;
+        };
+        self.hand_to_local(caller, text("model"), None, text("title"), task.to_owned(), reply);
+    }
+
+    /// Have a local model do `task` for the session of `caller`, and answer `reply` with its
+    /// report once it is done. `wanted` names the model, and may be left out when there is
+    /// only one. With `worker`, the model does it as that worker of the team, one set to run
+    /// on a local model: under its name, and with its standing instructions.
+    pub(super) fn hand_to_local(
+        &mut self,
+        caller: Caller,
+        wanted: Option<&str>,
+        worker: Option<&Role>,
+        title: Option<&str>,
+        task: String,
+        reply: oneshot::Sender<ToolReply>,
+    ) {
         let refuse = |reply: oneshot::Sender<ToolReply>, why: String| {
-            let _ = reply.send(ToolReply::error(why));
+            let _ = reply.send(ToolReply::error(match worker {
+                Some(worker) => format!("{} was not given the task. {why}", worker.name),
+                None => why,
+            }));
         };
         if !caller.may_ask {
             return refuse(
@@ -562,16 +677,12 @@ impl State {
                     .to_owned(),
             );
         }
-        let task = arguments["task"].as_str().unwrap_or_default().trim().to_owned();
-        if task.is_empty() {
-            return refuse(reply, "Give the task: what to do, in which files, and what to report back.".to_owned());
-        }
         let usable: Vec<&LocalModel> = self.board.local.iter().filter(|model| model.usable()).collect();
         let names = || {
             let names: Vec<String> = usable.iter().map(|model| format!("`{}`", model.name)).collect();
             names.join(", ")
         };
-        let wanted = arguments["model"].as_str().map(str::trim).filter(|name| !name.is_empty());
+        let wanted = wanted.map(str::trim).filter(|name| !name.is_empty());
         let model = match (wanted, usable.as_slice()) {
             (_, []) => {
                 return refuse(
@@ -582,6 +693,17 @@ impl State {
                 );
             }
             (None, [only]) => *only,
+            (None, _) if worker.is_some() => {
+                return refuse(
+                    reply,
+                    format!(
+                        "It is set to run on a local model, but not which, and there are several: \
+                         {}. The person can choose one for it. Until then, give the task to \
+                         another worker or do it yourself.",
+                        names()
+                    ),
+                );
+            }
             (None, _) => return refuse(reply, format!("Say which local model in `model`: {}.", names())),
             (Some(name), _) => {
                 let found = usable
@@ -633,8 +755,7 @@ impl State {
             );
         }
 
-        let title = arguments["title"]
-            .as_str()
+        let title = title
             .map(str::trim)
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| task.lines().next().unwrap_or_default());
@@ -646,21 +767,30 @@ impl State {
             // last closed: a worker's events are matched to its place in the tree by it.
             id: format!("local-{}-{number}", now_ms()),
             at: self.local_endpoint(model),
-            // Never the name of one of the team's own workers: the tree tells workers apart
-            // by it, and a local model is not one of the CLI's.
-            role: Some(if card.team.workers.iter().any(|worker| worker.name == model.name) {
-                format!("local-{}", model.name)
-            } else {
-                model.name.clone()
+            role: Some(match worker {
+                // The worker it is: that is its place in the tree, and along the stages.
+                Some(worker) => worker.name.clone(),
+                // Never the name of one of the team's own workers: the tree tells workers
+                // apart by it, and a local model is not one of the CLI's.
+                None if card.team.workers.iter().any(|worker| worker.name == model.name) => {
+                    format!("local-{}", model.name)
+                }
+                None => model.name.clone(),
             }),
             title,
             task,
             cwd: place.into(),
             permission: card.permission_mode,
-            effort: model.effort.clone(),
+            // How hard the worker was set to think, or failing that the model.
+            effort: worker
+                .and_then(|worker| worker.effort.clone())
+                .filter(|effort| !effort.trim().is_empty())
+                .or_else(|| model.effort.clone()),
             limits: Limits::of(model.strength),
+            instructions: worker.map(|worker| worker.instructions.clone()),
         };
         let (name, called) = (model.name.clone(), model.model.clone());
+        let who = worker.map(|worker| worker.name.clone());
         let stop = Arc::new(Notify::new());
         let (turn, my_turn) = oneshot::channel();
         self.local.tasks.insert(
@@ -737,7 +867,10 @@ impl State {
                     }
                 }
             };
-            let told = done.told(&name, &called);
+            let mut told = done.told(&name, &called);
+            if let Some(who) = &who {
+                told = format!("From your worker {who}, which runs on a local model.\n\n{told}");
+            }
             let _ = reply.send(match done.outcome {
                 SubagentOutcome::Completed => ToolReply::ok(told),
                 SubagentOutcome::Failed | SubagentOutcome::Stopped => ToolReply::error(told),
