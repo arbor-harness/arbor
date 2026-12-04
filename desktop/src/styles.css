@@ -2068,6 +2068,12 @@ select:focus {
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--bg-raised);
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+.library-agent:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
 }
 .library-main {
   min-width: 0;

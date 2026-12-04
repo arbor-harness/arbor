@@ -1,7 +1,7 @@
 // The library: agents designed once, each with its own instructions and the model it runs on,
 // to use in any feature. Architects are told of the ones a feature uses when it starts.
 
-import { Bot, Flag, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Bot, Flag, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { effortOn, usualModel } from '../models';
 import { useStore } from '../store';
@@ -61,7 +61,21 @@ function AgentRow({ agent, onEdit }: { agent: LibraryAgent; onEdit(): void }) {
   const local = useStore((s) => s.local.models);
   const missing = agent.provider === LOCAL ? !local.some((model) => model.name === agent.model) : agent.provider !== null && !providers.some((p) => p.id === agent.provider);
   return (
-    <article className="library-agent">
+    <article
+      className="library-agent"
+      role="button"
+      tabIndex={0}
+      aria-label={`Open ${agent.name}`}
+      onClick={onEdit}
+      onKeyDown={(event) => {
+        // Only the row itself: a key pressed on the delete button inside it is that button's.
+        if (event.target !== event.currentTarget) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onEdit();
+        }
+      }}
+    >
       <div className="library-main">
         <p className="library-name">
           <span className="mono">{agent.name}</span>
@@ -80,15 +94,14 @@ function AgentRow({ agent, onEdit }: { agent: LibraryAgent; onEdit(): void }) {
         {timed > 0 && <span>{timed === 1 ? 'Run by 1 schedule' : `Run by ${timed} schedules`}</span>}
       </div>
       <div className="schedule-actions">
-        <Button small icon={<Pencil size={12} />} onClick={onEdit}>
-          Change
-        </Button>
         <button
           type="button"
           className="icon-btn"
           aria-label={`Delete ${agent.name}`}
           title="Delete this agent"
-          onClick={() =>
+          onClick={(event) => {
+            // The row opens on a click; deleting it is not opening it.
+            event.stopPropagation();
             ask({
               title: `Delete ${agent.name}?`,
               body:
@@ -99,8 +112,8 @@ function AgentRow({ agent, onEdit }: { agent: LibraryAgent; onEdit(): void }) {
               action: 'Delete',
               danger: true,
               run: () => send({ type: 'delete_agent', id: agent.id }),
-            })
-          }
+            });
+          }}
         >
           <Trash2 size={15} />
         </button>
