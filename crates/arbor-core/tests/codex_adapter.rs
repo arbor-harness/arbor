@@ -13,10 +13,12 @@ use arbor_core::{AgentHandle, AgentSpec, Provider, ProviderStatus, SpawnError, T
 use tempfile::TempDir;
 
 /// Speaks just enough of the app server's protocol to open a conversation and run one turn
-/// that needs an approval. Who is logged in comes from `FAKE_ACCOUNT`.
+/// that needs an approval. Who is logged in comes from `FAKE_ACCOUNT`,
+/// and what the person's Codex settings say from `FAKE_SETTINGS`.
 const APP_SERVER: &str = r#"#!/bin/sh
 [ "$1" = app-server ] || { echo "expected app-server, got: $*" >&2; exit 64; }
 account=${FAKE_ACCOUNT:-'{"type":"chatgpt","email":null,"planType":"plus"}'}
+settings=${FAKE_SETTINGS:-'{"model":null}'}
 done_turn() {
   echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"th1","turnId":"tu1","tokenUsage":{"total":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}}}'
   echo '{"method":"turn/completed","params":{"threadId":"th1","turn":{"id":"tu1","status":"completed","durationMs":5,"error":null}}}'
@@ -30,6 +32,8 @@ while IFS= read -r line; do
       echo "{\"id\":$id,\"result\":{\"account\":$account,\"requiresOpenaiAuth\":true}}" ;;
     *'"method":"model/list"'*)
       echo "{\"id\":$id,\"result\":{\"data\":[{\"id\":\"gpt-big\",\"displayName\":\"GPT Big\",\"description\":\"Most capable.\",\"hidden\":false,\"isDefault\":true,\"multiAgentVersion\":\"v2\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\",\"description\":\"Quick\"},{\"reasoningEffort\":\"high\",\"description\":\"Thorough\"}],\"defaultReasoningEffort\":\"low\"},{\"id\":\"gpt-old\",\"displayName\":\"GPT Old\",\"description\":\"Legacy.\",\"hidden\":false,\"isDefault\":false,\"multiAgentVersion\":\"v1\"},{\"id\":\"gpt-internal\",\"displayName\":\"Internal\",\"description\":\"\",\"hidden\":true,\"isDefault\":false}],\"nextCursor\":null}}" ;;
+    *'"method":"config/read"'*)
+      echo "{\"id\":$id,\"result\":{\"config\":$settings}}" ;;
     *'"method":"thread/start"'*)
       echo "{\"id\":$id,\"result\":{\"thread\":{\"id\":\"th1\"},\"model\":\"gpt-big\",\"cwd\":\"/x\"}}" ;;
     *'"method":"turn/start"'*)
@@ -319,6 +323,31 @@ async fn describing_reports_the_login_and_the_models() {
     assert_eq!(info.models[0].default_effort.as_deref(), Some("low"));
     assert!(info.models[1].efforts.is_empty());
     assert!(!info.needs_sign_in);
+}
+
+/// An agent asked for no model starts on the one the person's Codex settings name, so that is
+/// the one said to be the default, not the one the CLI's list would start on by itself.
+#[tokio::test]
+async fn the_default_is_the_model_the_persons_codex_settings_name() {
+    let _guard = SPAWN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (_dir, mut codex) = stand_in(APP_SERVER);
+    codex.env = vec![(
+        "FAKE_SETTINGS".to_owned(),
+        r#"{"model":"gpt-old","model_reasoning_effort":"high"}"#.to_owned(),
+    )];
+    let info = codex.describe().await;
+    assert_eq!(info.status, ProviderStatus::Ready, "{:?}", info.problem);
+    let usual: Vec<&str> = info
+        .models
+        .iter()
+        .filter(|model| model.default)
+        .map(|model| model.id.as_str())
+        .collect();
+    assert_eq!(usual, ["gpt-old"]);
+    // The level they name is the one a model that takes it runs at when none is asked for.
+    assert_eq!(info.models[0].default_effort.as_deref(), Some("high"));
 }
 
 #[tokio::test]

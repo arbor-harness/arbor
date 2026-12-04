@@ -770,7 +770,22 @@ async fn ask_about(mut child: Child) -> Option<Found> {
             break;
         }
     }
-    let models = models_from(&listed_models);
+    // What the person's own Codex settings start it on, which is what an agent given no model
+    // gets. A CLI too old to say leaves the list's own default standing, and one that says
+    // nothing at all is not waited on for long: everything else is known by now.
+    let settings = timeout(
+        SETTINGS_DEADLINE,
+        answer(&mut stdin, 20, "config/read", json!({})),
+    )
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+    let models = models_from(
+        &listed_models,
+        settings["config"]["model"].as_str(),
+        settings["config"]["model_reasoning_effort"].as_str(),
+    );
     drop(stdin);
     terminate(&mut child).await;
     Some(Found {
@@ -780,12 +795,31 @@ async fn ask_about(mut child: Child) -> Option<Found> {
     })
 }
 
+/// How long the CLI gets to say what its settings are, once it has said everything else.
+const SETTINGS_DEADLINE: Duration = Duration::from_secs(3);
+
 /// The model Codex asks whether a command may run. It is no model to build with.
 const APPROVAL_REVIEWER: &str = "codex-auto-review";
 
 /// The models to choose between, from the entries of `model/list`: the ones Codex shows in
 /// its own picker first, in its order, then the ones it keeps out of it.
-fn models_from(listed: &[Value]) -> Vec<ModelChoice> {
+///
+/// `set_model` and `set_effort` are what the person's Codex settings name, if they name any.
+/// An agent asked for no model starts on those rather than on what the list calls its default,
+/// so they are what is marked as the default here: saying one model and running another is
+/// worse than saying nothing.
+fn models_from(
+    listed: &[Value],
+    set_model: Option<&str>,
+    set_effort: Option<&str>,
+) -> Vec<ModelChoice> {
+    let id_of = |model: &Value| model["id"].as_str().or(model["model"].as_str()).map(str::to_owned);
+    // A model the settings name that the account does not have is not what Codex runs: it
+    // falls back to the list's default.
+    let set_model = set_model
+        .map(str::trim)
+        .filter(|set| listed.iter().any(|model| id_of(model).as_deref() == Some(*set)));
+    let set_effort = set_effort.map(str::trim).filter(|set| !set.is_empty());
     let mut shown = Vec::new();
     let mut kept_back = Vec::new();
     for model in listed {
@@ -803,8 +837,11 @@ fn models_from(listed: &[Value]) -> Vec<ModelChoice> {
                 name => name.to_owned(),
             },
             note: model["description"].as_str().map(str::to_owned),
-            // Only a model Codex shows can be the one it starts on.
-            default: !hidden && model["isDefault"].as_bool().unwrap_or(false),
+            default: match set_model {
+                Some(set) => set == id,
+                // Only a model Codex shows can be the one it starts on by itself.
+                None => !hidden && model["isDefault"].as_bool().unwrap_or(false),
+            },
             // Codex's older models are offered no tools for starting sub-agents.
             delegates: model["multiAgentVersion"]
                 .as_str()
@@ -817,6 +854,15 @@ fn models_from(listed: &[Value]) -> Vec<ModelChoice> {
                 .filter_map(|effort| effort["reasoningEffort"].as_str().map(str::to_owned))
                 .collect(),
             default_effort: model["defaultReasoningEffort"].as_str().map(str::to_owned),
+        };
+        // The level the settings name is the one used when none is asked for, on any model
+        // that takes it.
+        let choice = match set_effort {
+            Some(set) if choice.efforts.iter().any(|level| level == set) => ModelChoice {
+                default_effort: Some(set.to_owned()),
+                ..choice
+            },
+            _ => choice,
         };
         if hidden {
             kept_back.push(choice);
@@ -1230,7 +1276,7 @@ mod tests {
     #[test]
     fn models_codex_keeps_out_of_its_picker_are_offered_after_the_ones_it_shows() {
         let effort = |level: &str| json!({ "reasoningEffort": level });
-        let models = models_from(&[
+        let listed = [
             json!({ "id": "gpt-reserve", "displayName": "GPT-Reserve", "hidden": true, "multiAgentVersion": "v1" }),
             json!({
                 "id": "gpt-6-luna", "displayName": "GPT-6-Luna", "hidden": false, "isDefault": true,
@@ -1240,7 +1286,8 @@ mod tests {
             }),
             json!({ "id": "gpt-5.6-terra", "hidden": true, "multiAgentVersion": "v2" }),
             json!({ "id": "codex-auto-review", "displayName": "Codex Auto Review", "hidden": true }),
-        ]);
+        ];
+        let models = models_from(&listed, None, None);
         let seen: Vec<(&str, &str, bool, bool)> = models
             .iter()
             .map(|model| (model.id.as_str(), model.label.as_str(), model.default, model.delegates))
@@ -1255,5 +1302,21 @@ mod tests {
         );
         assert_eq!(models[0].efforts, ["low", "medium"]);
         assert_eq!(models[0].default_effort.as_deref(), Some("medium"));
+
+        // The model and level the person's Codex settings name are what an agent asked for
+        // neither runs on, so they are the defaults, whatever the list calls its own.
+        let usual = |models: &[ModelChoice]| -> Vec<String> {
+            let usual = models.iter().filter(|model| model.default);
+            usual.map(|model| model.id.clone()).collect()
+        };
+        let set = models_from(&listed, Some("gpt-5.6-terra"), Some("low"));
+        assert_eq!(usual(&set), ["gpt-5.6-terra"]);
+        assert_eq!(set[0].default_effort.as_deref(), Some("low"));
+        assert_eq!(set[2].default_effort, None, "it does not take that level");
+        // Settings that name a model the account does not have, or a level the model does not
+        // take, change nothing: Codex falls back to its own.
+        let absent = models_from(&listed, Some("gpt-6-astra"), Some("xhigh"));
+        assert_eq!(usual(&absent), ["gpt-6-luna"]);
+        assert_eq!(absent[0].default_effort.as_deref(), Some("medium"));
     }
 }
