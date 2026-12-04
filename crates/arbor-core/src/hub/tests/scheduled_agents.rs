@@ -1,9 +1,9 @@
 //! Schedules that run an agent from the library, driven the way an interface drives them.
 
 use super::*;
+use crate::agent::Stage;
 use crate::library::{AgentDraft, Place};
 use crate::schedule::{AgentJob, EARLIER_RUNS_KEPT};
-use crate::agent::Stage;
 use crate::workflow::WorkflowDraft;
 
 fn merger() -> AgentDraft {
@@ -694,7 +694,11 @@ async fn a_schedule_is_changed_and_keeps_what_it_reported() {
     };
     draft.cron = "whenever".into();
     f.hub.command(Command::UpdateSchedule { id, draft });
-    assert!(f.notice().await.contains("not a schedule Arbor understands"));
+    assert!(
+        f.notice()
+            .await
+            .contains("not a schedule Arbor understands")
+    );
     let kept = f.hub.snapshot().await.unwrap().schedules;
     assert_eq!(kept[0].schedule.cron, "30 8 * * 1");
 }

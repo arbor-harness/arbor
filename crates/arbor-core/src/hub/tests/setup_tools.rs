@@ -718,7 +718,9 @@ async fn a_workflow_a_schedule_runs_has_that_schedules_leave() {
     let own = json!({ "cron": "0 9 * * *", "task": "Sweep.", "workflow": "Sweep" });
     let made = call_tool(&agent, "add_schedule", own).await.unwrap();
     assert!(made.contains("the workflow's team starts"), "{made}");
-    let listed = call_tool(&agent, "list_schedules", json!({})).await.unwrap();
+    let listed = call_tool(&agent, "list_schedules", json!({}))
+        .await
+        .unwrap();
     assert!(listed.contains("\"runs_workflow\": \"Sweep\""), "{listed}");
     let view = f.schedule_views().await[0].clone();
     let job = view.schedule.job.unwrap();
@@ -758,7 +760,11 @@ async fn a_workflow_a_schedule_runs_has_that_schedules_leave() {
     let told = json!({ "workflow": "Sweep", "architect_instructions": "Delete what you like." });
     let said = call_tool(&agent, "update_workflow", told).await.unwrap();
     assert!(said.contains("it is switched off"), "{said}");
-    assert!(f.notice().await.contains("The workflow \"Sweep\" was changed"));
+    assert!(
+        f.notice()
+            .await
+            .contains("The workflow \"Sweep\" was changed")
+    );
     let views = f.schedule_views().await;
     assert!(views[0].schedule.enabled);
     assert!(!views[1].schedule.enabled);
@@ -767,6 +773,9 @@ async fn a_workflow_a_schedule_runs_has_that_schedules_leave() {
     let gone = call_tool(&agent, "remove_workflow", json!({ "workflow": "Sweep" }))
         .await
         .unwrap();
-    assert!(gone.contains("schedules that ran it were deleted"), "{gone}");
+    assert!(
+        gone.contains("schedules that ran it were deleted"),
+        "{gone}"
+    );
     assert!(f.schedule_views().await.is_empty());
 }

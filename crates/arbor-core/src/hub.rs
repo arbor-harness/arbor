@@ -5406,7 +5406,9 @@ impl State {
                     });
                 }
                 if draft.question.is_empty() {
-                    return Err(format!("A schedule that runs {runs} needs a task to give it."));
+                    return Err(format!(
+                        "A schedule that runs {runs} needs a task to give it."
+                    ));
                 }
             }
             None => {

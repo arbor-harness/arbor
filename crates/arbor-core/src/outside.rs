@@ -106,7 +106,8 @@ fn models_told(models: &[ModelChoice]) -> String {
 }
 
 /// What an architect that was given no team is told about the help it can bring in, and what
-/// the person wants of it: to spend less. `runs_on` is the model the architect runs on, when
+/// the person wants of it: to spend less, which a helper does only for a piece big enough to
+/// be worth its own cost, so it is told when to do the work itself as well. `runs_on` is the model the architect runs on, when
 /// that is known. `own` is the other models of its own CLI that a helper of that CLI can be
 /// started on, empty when its helpers run on whatever it runs on. `others` is the CLIs besides
 /// its own that are ready for work. `local` says whether it is also told of local models.
@@ -122,17 +123,22 @@ pub fn on_your_own(
     }
     let mut brief = String::from(
         "Help you can bring in. The person set up no team for this work and leaves it to you \
-         what help it needs. What they want of that help is to spend less of their \
-         subscriptions, and you are the most costly thing at work here: every file you read \
-         and every command whose output you read is paid for at your price. So do the thinking \
-         yourself, understand the request, plan the work, decide, and check what comes back, \
-         and hand on what does not need you. That is most of the reading and most of the \
-         typing: finding out how a part of the code works, a change you can spell out, the \
-         tests for a module, a review of a finished change. Hand such a piece on whenever \
-         briefing it is less work than doing it, which is nearly always once it is more than \
-         a few steps, and run pieces that do not depend on each other at once. A helper sees \
-         nothing but the brief you write, so make it complete. Doing everything yourself is \
-         the costly way, not the careful one.\n\nWhat there is, cheapest first:\n",
+         what help it needs, if any. What they want of that help is to spend less of their \
+         subscriptions, and a helper spends less only when the piece it takes is big enough. \
+         You are the most costly thing at work here: every file you read and every command \
+         whose output you read is paid for at your price. But a helper is not free: it starts \
+         knowing nothing and reads its own way in, and you pay for the brief you write, the \
+         report you read and the mending of what it got wrong. So weigh each piece.\n\nDo it \
+         yourself when it is small, or when you already hold what it needs: an answer to a \
+         question, a lookup whose place you know, a change to a file or two, a fix you have \
+         already worked out, anything of a few steps. Most small requests need no helper at \
+         all, and bringing one in for them is the costly way.\n\nHand a piece on when it is \
+         large and you can spell it out: finding out how an unfamiliar part of the code works \
+         across many files, a wide or repetitive change, the tests for a module, a review of a \
+         substantial finished change. Keep the thinking yourself: understand the request, plan \
+         the work, decide, and check what comes back. Run pieces that do not depend on each \
+         other at once, but do not split work up to have more helpers. A helper sees nothing \
+         but the brief you write, so make it complete.\n\nWhat there is, cheapest first:\n",
     );
     if local {
         brief.push_str(
@@ -338,6 +344,13 @@ mod tests {
             told.contains("to spend less of their subscriptions"),
             "{told}"
         );
+        // It is told when a helper is not worth it, as well as when it is.
+        assert!(told.contains("a helper is not free"), "{told}");
+        assert!(
+            told.contains("Most small requests need no helper at all"),
+            "{told}"
+        );
+        assert!(told.contains("Hand a piece on when it is large"), "{told}");
         assert!(
             told.contains("- A local model, which costs nothing"),
             "{told}"
