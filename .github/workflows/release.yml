@@ -218,14 +218,28 @@ jobs:
   # wait is GitHub's to set, so the build is asked for again: up to six times, about an hour
   # and a half of waiting in all. A build that ran and failed is not tried again, and neither
   # is a run someone stopped.
+  #
+  # Whether a build was dropped is read from the run's own jobs. What GitHub says of the
+  # builds taken together is "failure" when one was dropped and another was built, which
+  # does not tell a dropped build from a broken one.
   again:
     name: Ask again for a build that was dropped
     needs: [build, release]
-    if: ${{ !cancelled() && needs.build.result == 'cancelled' && github.run_attempt < 6 }}
+    if: ${{ !cancelled() && needs.build.result != 'success' && github.run_attempt < 6 }}
     runs-on: ubuntu-22.04
     steps:
-      - name: Have this run built again once it ends
+      - name: Have this run built again once it ends, if a build was dropped
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh workflow run release-again.yml --ref main -f run=${{ github.run_id }}
+          RUN: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          dropped=$(gh api "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs" \
+            --jq '[.jobs[] | select(.conclusion == "cancelled")] | length')
+          if [ "$dropped" -gt 0 ]; then
+            echo "$dropped build(s) were dropped: asking for them again."
+            gh workflow run release-again.yml --ref main -f run="$RUN"
+          else
+            echo "No build was dropped, so there is nothing to ask for again."
+          fi
