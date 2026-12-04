@@ -207,6 +207,8 @@ impl State {
         let named = workflow.team.provider.clone();
         let on = match self.provider(&named) {
             Some(_) => named.clone(),
+            // One a local model leads runs on it or not at all: starting it says why not.
+            None if named == crate::local::PROVIDER => named.clone(),
             None => self
                 .providers
                 .iter()

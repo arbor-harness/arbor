@@ -8,14 +8,14 @@ import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models'
 import { projectOf } from '../projects';
 import { insertSpoken } from '../dictation';
 import { useStore } from '../store';
-import { CLOSING_STAGE, LOCAL, USUAL_ROUNDS, addStage, agentRunsOn, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, placesOf, removeStage, renameInStages, runByArbor, shortProvider, stageAfter, stageOf, teamProblem, times, usedAgents, withAgent, withPlaces, wrapsUp } from '../team';
+import { CLOSING_STAGE, LOCAL, USUAL_ROUNDS, addStage, agentRunsOn, editStage, inOrder, kindOf, moveLead, moveStage, newWorker, permissionChoices, placeWorker, placesOf, removeStage, renameInStages, providerLabel, runByArbor, shortProvider, stageAfter, stageOf, teamProblem, times, usableLocal, usedAgents, withAgent, withPlaces, wrapsUp } from '../team';
 import { COLUMNS, type ApprovalView, type Card, type CardDraft, type Image, type NodeView, type Role, type RunView, type TeamDesign } from '../types';
 import { openExternal } from '../api';
 import { ProviderProblem } from './Accounts';
 import { Changes } from './Changes';
 import { AgentTree, MOST_ROUNDS, type TreeDesign, type TreeItem, type TreeLane } from './AgentTree';
 import { SpeechArea, useAfterSpeech } from './Dictation';
-import { EffortPicker, ModelPicker } from './Models';
+import { EffortPicker, LocalPicker, ModelPicker } from './Models';
 import { ModelSwitch, modelOf } from './ModelSwitch';
 import { NotesTab } from './Notes';
 import { SessionToldDialog } from './SystemPrompt';
@@ -761,7 +761,10 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
   const elsewhere = editing?.runs_on && editing.runs_on !== team.provider ? providers.find((p) => p.id === editing.runs_on) : undefined;
   // Or on a model of the person's own computer, which is chosen among those set up.
   const local = useStore((s) => s.local.models);
+  // Or the whole team is led by one, and its workers run on local models too unless set elsewhere.
+  const leadLocal = team.provider === LOCAL;
   const onLocal = editing?.runs_on === LOCAL;
+  const localWorker = onLocal || (leadLocal && !elsewhere);
   const workerModels = elsewhere ? elsewhere.models : models;
   const workerLeading = elsewhere ? usualModel(workerModels) : leading;
 
@@ -772,7 +775,7 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
       children: [...workers.map((_, i) => `w${i}`), ...used.map((agent) => `l${agent.id}`), 'add'],
       title: 'architect',
       role: null,
-      model: runsOn(team.architect_model, team.architect_effort, defaultLine(usual).toLowerCase()),
+      model: runsOn(team.architect_model, team.architect_effort, leadLocal ? 'no local model chosen' : defaultLine(usual).toLowerCase()),
       state: 'idle',
       status: workers.length + used.length ? 'Plans the work and delegates it' : 'Decides what help it needs',
     },
@@ -943,7 +946,7 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
                 <Field
                   label="Runs on"
                   hint={
-                    onLocal
+                    localWorker
                       ? 'Arbor runs this worker itself, on a model on your own computer, and the architect hands it tasks through Arbor. It costs none of your subscription, and is far less capable than a provider’s model: give it work that is small and spelled out.'
                       : elsewhere
                       ? `Arbor runs this worker as an agent of its own on ${elsewhere.label}, and the architect hands it tasks through Arbor. It uses that account's limits, not the team's.`
@@ -951,11 +954,11 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
                   }
                 >
                   <select
-                    value={onLocal ? LOCAL : (elsewhere?.id ?? '')}
+                    value={onLocal && !leadLocal ? LOCAL : (elsewhere?.id ?? '')}
                     // Models and effort levels mean nothing across providers, so they go.
                     onChange={(e) => editWorker({ runs_on: e.target.value || null, model: e.target.value === LOCAL ? (local[0]?.name ?? null) : null, effort: null })}
                   >
-                    <option value="">The team's own ({provider?.label ?? team.provider})</option>
+                    <option value="">The team's own ({provider?.label ?? providerLabel(providers, team.provider)})</option>
                     {inOrder(providers)
                       .filter((p) => p.id !== team.provider)
                       .map((p) => (
@@ -964,14 +967,14 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
                           {p.needs_sign_in ? ' (not signed in)' : p.status === 'unavailable' ? ' (not set up)' : ''}
                         </option>
                       ))}
-                    {(local.length > 0 || onLocal) && <option value={LOCAL}>A local model</option>}
+                    {(local.length > 0 || onLocal) && !leadLocal && <option value={LOCAL}>A local model</option>}
                   </select>
                 </Field>
               )}
-              {onLocal ? (
+              {localWorker ? (
                 <Field label="Model" hint="It thinks as hard as the model is set to under Local models.">
                   <select value={editing.model ?? ''} onChange={(e) => editWorker({ model: e.target.value || null })}>
-                    {editing.model === null && <option value="">Choose one</option>}
+                    {leadLocal ? <option value="">Same as architect</option> : editing.model === null && <option value="">Choose one</option>}
                     {local.map((model) => (
                       <option key={model.id} value={model.name}>
                         {model.name} ({model.model}){model.enabled ? '' : ' (switched off)'}
@@ -1124,28 +1127,35 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
                 The agent you talk to. It plans the work and hands isolated tasks to the workers below it
                 {workers.length === 0 && ', or to helpers of its own choosing when there are none'}.
               </p>
-              {providers.length > 1 && (
+              {(providers.length > 1 || usableLocal(local).length > 0 || leadLocal) && (
                 <div className="field">
                   <label className="field">
                     <span className="field-label">Runs on</span>
-                    <select
-                      value={team.provider}
-                      onChange={(e) => setTeam(moveTeam(team, e.target.value, kindOf(providers, e.target.value) === kindOf(providers, team.provider)))}
-                    >
+                    <select value={team.provider} onChange={(e) => setTeam(moveLead(team, providers, e.target.value, local))}>
                       {inOrder(providers).map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.label}
                           {p.needs_sign_in ? ' (not signed in)' : p.status === 'unavailable' ? ' (not set up)' : p.account ? `: ${p.account}` : ''}
                         </option>
                       ))}
-                      {!provider && <option value={team.provider}>{team.provider} (not available)</option>}
+                      {(usableLocal(local).length > 0 || leadLocal) && <option value={LOCAL}>A local model</option>}
+                      {!provider && !leadLocal && <option value={team.provider}>{team.provider} (not available)</option>}
                     </select>
-                    <span className="field-hint">The whole team runs on this account: the workers are its own sub-agents.</span>
+                    <span className="field-hint">
+                      {leadLocal
+                        ? 'Arbor runs the architect itself on a model on your own computer, and its workers run on local models too unless set to another provider. It costs none of your subscription.'
+                        : 'The whole team runs on this account: the workers are its own sub-agents.'}
+                    </span>
                   </label>
                   <ProviderProblem provider={provider} />
                   {providerNote}
                 </div>
               )}
+              {leadLocal ? (
+                <Field label="Model" hint="It thinks as hard as the model is set to under Local models.">
+                  <LocalPicker value={team.architect_model} onChange={(model) => setTeam({ ...team, architect_model: model, architect_effort: null })} />
+                </Field>
+              ) : (
               <div className="row row-top">
                 <Field label="Model">
                   <ModelPicker
@@ -1165,7 +1175,8 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
                   />
                 </Field>
               </div>
-              <p className="design-note">Use your most capable model here; workers can run on cheaper ones.</p>
+              )}
+              <p className="design-note">{leadLocal ? 'A local model is far less capable than a provider’s: keep the work it leads small and spelled out.' : 'Use your most capable model here; workers can run on cheaper ones.'}</p>
               {workers.length > 0 && leading && !leading.delegates && (
                 <p className="field-problem">
                   {leading.label} cannot start workers, so on it the architect would do everything itself. Pick another model for the architect, or remove the workers.

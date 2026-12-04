@@ -5,7 +5,7 @@ use super::*;
 use crate::local::stand_in::{self, StandIn, Turn};
 use crate::local::{LocalDraft, Strength};
 
-fn local_draft(name: &str, url: &str) -> LocalDraft {
+pub(super) fn local_draft(name: &str, url: &str) -> LocalDraft {
     LocalDraft {
         name: name.into(),
         url: url.into(),
@@ -20,7 +20,7 @@ fn local_draft(name: &str, url: &str) -> LocalDraft {
 }
 
 /// What a model that works answers when it is tried: the tool call, and something to time.
-fn tried_well() -> Vec<Turn> {
+pub(super) fn tried_well() -> Vec<Turn> {
     vec![
         Turn::calls(&[("report", json!({ "answer": "5" }))]),
         Turn::says("1 2 3 4 5 6 7 8 9 10"),
@@ -28,7 +28,7 @@ fn tried_well() -> Vec<Turn> {
 }
 
 impl Fixture {
-    async fn local(&mut self, mut wanted: impl FnMut(&LocalView) -> bool) -> LocalView {
+    pub(super) async fn local(&mut self, mut wanted: impl FnMut(&LocalView) -> bool) -> LocalView {
         self.next(|change| match change {
             Change::Local { local } if wanted(local) => Some(local.clone()),
             _ => None,
@@ -37,7 +37,11 @@ impl Fixture {
     }
 
     /// Set a local model up on `server` and wait until it has been tried.
-    async fn with_local(&mut self, name: &'static str, server: &StandIn) -> LocalModelView {
+    pub(super) async fn with_local(
+        &mut self,
+        name: &'static str,
+        server: &StandIn,
+    ) -> LocalModelView {
         self.hub.command(Command::SaveLocalModel {
             id: None,
             draft: local_draft(name, &server.url),
@@ -336,7 +340,7 @@ async fn whoever_plans_a_team_with_the_tools_is_told_of_the_local_models() {
         why,
         "There is no local model called \"nope\". The ones there are: `inkling`."
     );
-    // So can a worker of a workflow. Its architect cannot.
+    // So can a worker of a workflow, and so can its lead.
     let worker = json!({ "name": "Tested", "description": "Tests.", "workers": [{ "name": "checker", "description": "Runs the tests.", "runs_on": "local" }] });
     call_tool(&outside, "add_workflow", worker).await.unwrap();
     let workflows = f.hub.snapshot().await.unwrap().workflows;
@@ -345,12 +349,28 @@ async fn whoever_plans_a_team_with_the_tools_is_told_of_the_local_models() {
         (checker.runs_on.as_deref(), checker.model.as_deref()),
         (Some("local"), Some("inkling"))
     );
-    let led = json!({ "name": "Led", "description": "Led by it.", "provider": "inkling" });
-    let why = call_tool(&outside, "add_workflow", led).await.unwrap_err();
-    assert!(
-        why.contains("`inkling` is a local model, and one cannot lead a team"),
-        "{why}"
+    let led = json!({ "name": "Led", "description": "Led by it.", "provider": "inkling", "stages": [{ "name": "Build" }] });
+    call_tool(&outside, "add_workflow", led).await.unwrap();
+    let workflows = f.hub.snapshot().await.unwrap().workflows;
+    assert_eq!(
+        (
+            workflows[1].team.provider.as_str(),
+            workflows[1].team.architect_model.as_deref()
+        ),
+        ("local", Some("inkling"))
     );
+    // A local model that is not there, or two at once, cannot lead.
+    let nobody = json!({ "name": "Lost", "description": "Led.", "provider": "local", "architect_model": "nope", "stages": [{ "name": "Build" }] });
+    let why = call_tool(&outside, "add_workflow", nobody)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        why,
+        "There is no local model called \"nope\". The ones there are: `inkling`."
+    );
+    let both = json!({ "name": "Both", "description": "Led.", "provider": "inkling", "architect_model": "claude-big", "stages": [{ "name": "Build" }] });
+    let why = call_tool(&outside, "add_workflow", both).await.unwrap_err();
+    assert!(why.contains("names another"), "{why}");
     // Changing something else about the agent leaves it where it runs.
     let change = json!({ "agent": "tester", "instructions": "Run cargo test." });
     call_tool(&outside, "update_agent", change).await.unwrap();
@@ -380,6 +400,11 @@ async fn whoever_plans_a_team_with_the_tools_is_told_of_the_local_models() {
     assert_eq!(
         snapshot.workflows[0].team.workers[0].model.as_deref(),
         Some("ink")
+    );
+    assert_eq!(
+        snapshot.workflows[1].team.architect_model.as_deref(),
+        Some("ink"),
+        "and so does what it leads"
     );
 
     // Switched off, it is still listed, and said not to be ready.

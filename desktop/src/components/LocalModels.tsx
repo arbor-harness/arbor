@@ -59,7 +59,7 @@ function LocalModels() {
         <p className="modal-text">
           A model running on this computer can take a feature’s small tasks: git chores, running the tests and saying what failed, finding things, mechanical edits. Those then
           cost none of your subscription. Set one up here once, and the architect of every feature is told of it and hands it such tasks itself, whichever provider the feature
-          runs on. Anything that serves the OpenAI chat API works: Ollama, LM Studio, llama.cpp, vLLM, SGLang, Jan.
+          runs on. A local model can also lead a team or a workflow, which then costs nothing but electricity. Anything that serves the OpenAI chat API works: Ollama, LM Studio, llama.cpp, vLLM, SGLang, Jan.
         </p>
 
         <div className="accounts">

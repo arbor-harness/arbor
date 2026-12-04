@@ -47,6 +47,30 @@ pub fn brief(workers: &[(Role, String)]) -> Option<String> {
     Some(brief)
 }
 
+/// What a local model that leads a team is told about its workers, each with what it runs on
+/// as people call it. All of them are reached the same way, since it has no CLI to start any
+/// with. `None` when there are none.
+pub fn for_a_lead(workers: &[(Role, String)]) -> Option<String> {
+    if workers.is_empty() {
+        return None;
+    }
+    let mut brief = format!(
+        "Your workers. To give one a task, call the {TOOL} tool with its name in `worker` and a \
+         brief in `task` that is complete in itself: it sees nothing but that brief and its own \
+         standing instructions. The call returns its report when it has finished, which can \
+         take minutes. They work in the same folder as you. Wherever your stages or \
+         instructions name one of these workers, this is how to use it.\n\nYour workers:\n"
+    );
+    for (role, on) in workers {
+        brief.push_str(&format!(
+            "- {} (runs on {on}): {}\n",
+            role.name,
+            role.description.trim()
+        ));
+    }
+    Some(brief)
+}
+
 /// Somewhere a helper could run: a CLI, as people call it, and the models it offers.
 pub struct Offered {
     /// What to give as `provider`.

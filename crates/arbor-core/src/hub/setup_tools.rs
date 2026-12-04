@@ -56,18 +56,21 @@ const MOST_MODELS_NAMED: usize = 8;
 const MOST_OF_A_LISTED_REPORT: usize = 600;
 
 /// What a model planning a team is told of how local models come into it.
-const LOCAL_MODELS_ARE_USED: &str = "Two ways. An agent in the library, or a worker of a \
-     workflow, can be set to run on one: give \"local\" as its provider (as a worker's \
-     runs_on) and the local model's name as its model. Arbor then runs that model itself \
-     whenever the architect hands the worker a task, with the worker's own instructions, and \
-     it costs none of the person's subscription. And without any of that, the architect of \
-     every feature is told of the local models that are ready and hands them single chores \
-     itself, with the local_task tool: running the tests or a build, a search, a commit. \
-     Either way a local model is far less capable than a provider's: \"small\" ones take \
-     chores only, small and spelled out, and \"capable\" ones can also take a \
-     self-contained piece of code from a clear brief. Give one nothing that takes judgement \
-     or an understanding of the whole codebase. A local model cannot lead a team as its \
-     architect.";
+const LOCAL_MODELS_ARE_USED: &str = "Three ways. A local model can lead a team: give a \
+     workflow \"local\" as its provider and the local model's name as its architect_model (or \
+     the name alone as its provider). Arbor then runs that model as the team's lead, and its \
+     workers run on that model too unless they are set to run elsewhere. With workers on local \
+     models as well, the whole team costs none of the person's subscription. An agent in the \
+     library, or a worker of a workflow, can also be set to run on one: give \"local\" as its \
+     provider (as a worker's runs_on) and the local model's name as its model. Arbor then runs \
+     that model itself whenever the lead hands the worker a task, with the worker's own \
+     instructions. And without any of that, the architect of every feature is told of the \
+     local models that are ready and hands them single chores itself, with the local_task \
+     tool: running the tests or a build, a search, a commit. Whatever it does, a local model is \
+     far less capable than a provider's: \"small\" ones take chores only, small and spelled \
+     out, and \"capable\" ones can also take a self-contained piece of code from a clear \
+     brief. A local model that leads does best with a team whose stages and workers spell the \
+     work out.";
 
 const PERMISSIONS: &str = "\"permissions\" is one of: plan, default, accept_edits, bypass.";
 
@@ -107,8 +110,8 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     let workflow_parts = json!({
         "name": { "type": "string", "description": "What the person picks it by, such as \"Build and review\"." },
         "description": { "type": "string", "description": "What kind of work it is for. An architect asked to choose a workflow decides by this." },
-        "provider": { "type": "string", "description": "The CLI its model names belong to, from list_models. Left out, yours." },
-        "architect_model": { "type": "string", "description": "The model the architect leading the team runs on. Left out, the CLI's own choice." },
+        "provider": { "type": "string", "description": "The CLI that runs the team's lead, from list_models, or \"local\" to have a local model lead it, which costs none of the person's subscription. A local model's name alone also does. Left out, yours." },
+        "architect_model": { "type": "string", "description": "The model the architect leading the team runs on. With the provider \"local\", the name of one of the local models from list_models; left out, the only one there is. Otherwise left out, the CLI's own choice." },
         "architect_effort": { "type": "string" },
         "architect_instructions": { "type": "string", "description": "Standing instructions for the architect, beyond the feature itself." },
         "workers": {
@@ -158,8 +161,8 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                           levels each takes. Call it before naming a provider, model or effort \
                           for an agent or a workflow. It also lists the local models: ones \
                           running on the person's own computer, which cost none of their \
-                          subscription, with what each is good for, and how to set an agent \
-                          or a worker to run on one.",
+                          subscription, with what each is good for, and how to have one lead \
+                          a team (provider \"local\") or set an agent or a worker to run on one.",
             input: nothing(),
         },
         ToolSpec {
@@ -585,24 +588,35 @@ impl State {
         listed.collect()
     }
 
-    /// Why `named` cannot be what a team runs on, if it is a local model, or all of them:
-    /// its architect runs on a CLI.
-    fn not_a_local_model(&self, named: &str) -> Result<(), String> {
-        let model = match named.eq_ignore_ascii_case(crate::local::PROVIDER) {
-            true => None,
-            false => match self.local_named(Some(named)) {
-                Some(model) => Some(model),
-                None => return Ok(()),
-            },
-        };
-        Err(format!(
-            "{} cannot lead a team: an architect runs on a provider's CLI. A worker or a \
-             library agent can run on a local model. {LOCAL_MODELS_ARE_USED}",
-            match model {
-                Some(model) => format!("`{}` is a local model, and one", model.name),
-                None => "A local model".to_owned(),
-            }
-        ))
+    /// What a team is to be led on, given what was named as its provider and its architect's
+    /// model: the two as they are kept. A local model is kept as the provider "local" with its
+    /// name as the model, whether it was named that way or by its name alone.
+    fn leads(
+        &self,
+        provider: &str,
+        model: Option<String>,
+    ) -> Result<(String, Option<String>), String> {
+        let local = provider.eq_ignore_ascii_case(crate::local::PROVIDER);
+        if !local && self.cli(provider).is_some() {
+            return Ok((provider.to_owned(), model));
+        }
+        // A local model's name as the provider, and another model besides.
+        if let (false, Some(named), Some(asked)) = (
+            local,
+            self.local_named(Some(provider)).map(|model| model.id),
+            model
+                .as_deref()
+                .map(str::trim)
+                .filter(|asked| !asked.is_empty()),
+        ) && self.local_named(Some(asked)).map(|model| model.id) != Some(named)
+        {
+            return Err(format!(
+                "\"{provider}\" is a local model, and \"architect_model\" names another, \
+                 \"{asked}\". Give the local model that is to lead in one of them."
+            ));
+        }
+        let (on, model) = self.runs_on(Some(provider.to_owned()), model)?;
+        Ok((on.unwrap_or_default(), model))
     }
 
     /// What an agent or a worker is to run on, given what was named as its provider and its
@@ -616,7 +630,7 @@ impl State {
         let Some(provider) = provider else {
             return Ok((None, model));
         };
-        if self.provider(&provider).is_some() {
+        if !provider.eq_ignore_ascii_case(crate::local::PROVIDER) && self.cli(&provider).is_some() {
             return Ok((Some(provider), model));
         }
         let named = match provider.eq_ignore_ascii_case(crate::local::PROVIDER) {
@@ -725,7 +739,6 @@ impl State {
         if self.provider(provider).is_some() {
             return Ok(());
         }
-        self.not_a_local_model(provider)?;
         let names: Vec<&str> = self
             .providers
             .iter()
@@ -1016,9 +1029,8 @@ impl State {
     fn remove_agent(&mut self, arguments: &Value) -> Result<String, String> {
         let agent = self.agent_named(&arguments["agent"])?;
         let (id, name) = (agent.id, agent.name.clone());
-        let ran = |schedule: &&Schedule| {
-            schedule.job.as_ref().and_then(AgentJob::runs_agent) == Some(id)
-        };
+        let ran =
+            |schedule: &&Schedule| schedule.job.as_ref().and_then(AgentJob::runs_agent) == Some(id);
         let schedules = self.board.schedules.iter().filter(ran).count();
         self.delete_agent(id);
         Ok(format!(
@@ -1165,9 +1177,11 @@ impl State {
 
     fn add_workflow(&mut self, caller: Caller, arguments: &Value) -> Result<String, String> {
         let given = |name: &str| filled(arguments, name).map(str::to_owned);
+        let mut architect_model = given("architect_model");
         let provider = match given("provider") {
             Some(provider) => {
-                self.known_provider(&provider)?;
+                let (provider, model) = self.leads(&provider, architect_model)?;
+                architect_model = model;
                 provider
             }
             // The caller's own, whose model names it knows.
@@ -1182,7 +1196,7 @@ impl State {
         };
         let mut team = TeamDesign {
             provider,
-            architect_model: given("architect_model"),
+            architect_model,
             architect_effort: given("architect_effort"),
             architect_instructions: given("architect_instructions"),
             workers: self.workers_in(&arguments["workers"])?.unwrap_or_default(),
@@ -1248,10 +1262,18 @@ impl State {
         }
         let mut team = was.team.clone();
         if let Some(provider) = filled(arguments, "provider") {
-            self.known_provider(provider)?;
-            team.provider = provider.to_owned();
+            let asked = filled(arguments, "architect_model").map(str::to_owned);
+            let (provider, model) = self.leads(provider, asked)?;
+            team.provider = provider;
+            if model.is_some() {
+                team.architect_model = model;
+            }
         }
         team.architect_model = choice(arguments, "architect_model", team.architect_model);
+        // A local model that leads is kept by its name in Arbor, and has to be one there is.
+        if team.provider == crate::local::PROVIDER && team.architect_model.is_some() {
+            team.architect_model = self.leads(&team.provider, team.architect_model.take())?.1;
+        }
         team.architect_effort = choice(arguments, "architect_effort", team.architect_effort);
         team.architect_instructions = choice(
             arguments,
@@ -1280,9 +1302,7 @@ impl State {
         let does_otherwise = draft.team != was.team;
         self.save_workflow(Some(was.id), draft)?;
         let held = match does_otherwise {
-            true => {
-                self.hold_schedules(caller, &format!("The workflow \"{}\"", was.name), &wider)
-            }
+            true => self.hold_schedules(caller, &format!("The workflow \"{}\"", was.name), &wider),
             false => 0,
         };
         let mut said = "Changed. Features made from here on are laid out by it as it is now; \

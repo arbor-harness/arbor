@@ -22,6 +22,7 @@ use crate::event::{NoticeLevel, SubagentOutcome};
 use crate::library::LibraryAgent;
 use crate::local::chat::{self, Endpoint};
 use crate::local::find::{self, Found, Tried};
+use crate::local::lead;
 use crate::local::worker::{self, Answers, Job, Limits, Outside};
 use crate::local::{self, KEY, LocalDraft, LocalModel};
 use crate::servers::Values;
@@ -164,6 +165,24 @@ impl Local {
     }
 }
 
+/// A worker of a team a local model leads, as it runs: one of the lead's own runs on a local
+/// model, the one it names or failing that the lead's. One set to run on a CLI stays there.
+pub(super) fn under_local_lead(mut role: Role, lead: &str) -> Role {
+    let on = role.runs_on.as_deref().map(str::trim).unwrap_or_default();
+    if on.is_empty() || on == local::PROVIDER {
+        role.runs_on = Some(local::PROVIDER.to_owned());
+        if role
+            .model
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+        {
+            role.model = Some(lead.to_owned());
+        }
+    }
+    role
+}
+
 impl State {
     /// Where `model` is asked, with the key kept for it.
     fn local_endpoint(&self, model: &LocalModel) -> Endpoint {
@@ -204,6 +223,89 @@ impl State {
             .filter(|model| model.enabled && self.local_problem(model).is_none())
             .cloned()
             .collect()
+    }
+
+    /// The local models that can lead a team, as a provider of agents: the ones offered to an
+    /// architect, as they are set up right now. `None` if this copy of Arbor cannot reach
+    /// model servers at all.
+    pub(super) fn local_lead(&self) -> Option<Arc<dyn crate::agent::Provider>> {
+        let http = self.local.http.clone()?;
+        let models = self
+            .offered_local()
+            .iter()
+            .map(|model| lead::Model {
+                name: model.name.clone(),
+                model: model.model.clone(),
+                at: self.local_endpoint(model),
+                strength: model.strength,
+                effort: model.effort.clone(),
+            })
+            .collect();
+        let sessions = self.config.store.parent().map_or_else(
+            || Path::new("local-sessions").to_owned(),
+            |folder| folder.join("local-sessions"),
+        );
+        Some(Arc::new(lead::Lead::new(models, http, sessions)))
+    }
+
+    /// The name of the local model that is to lead `title`, given the one it is set to be led
+    /// by, if any. Says why it cannot lead as things stand: it is not set up, switched off,
+    /// not there, or none was named and there is not exactly one to choose.
+    pub(super) fn lead_model(&self, title: &str, named: Option<&str>) -> Result<String, String> {
+        let named = named.map(str::trim).filter(|named| !named.is_empty());
+        let model = match (self.local_named(named), named) {
+            (Some(model), _) => model,
+            (None, Some(named)) => {
+                return Err(format!(
+                    "Cannot start \"{title}\": it is set to be led by the local model \
+                     \"{named}\", which is not set up."
+                ));
+            }
+            (None, None) => {
+                let on: Vec<&LocalModel> = self
+                    .board
+                    .local
+                    .iter()
+                    .filter(|model| model.enabled)
+                    .collect();
+                match on.as_slice() {
+                    [] => {
+                        return Err(format!(
+                            "Cannot start \"{title}\": it is set to be led by a local model, \
+                             and none is set up."
+                        ));
+                    }
+                    [only] => *only,
+                    _ => {
+                        let names: Vec<&str> = on.iter().map(|model| model.name.as_str()).collect();
+                        return Err(format!(
+                            "Cannot start \"{title}\": it is set to be led by a local model, \
+                             but not which. Choose one of: {}.",
+                            names.join(", ")
+                        ));
+                    }
+                }
+            }
+        };
+        if !model.enabled {
+            return Err(format!(
+                "Cannot start \"{title}\": the local model {} that is to lead it is switched off.",
+                model.name
+            ));
+        }
+        if self.local.http.is_none() {
+            return Err(format!(
+                "Cannot start \"{title}\": this copy of Arbor cannot reach model servers."
+            ));
+        }
+        match self.local_problem(model) {
+            Some(problem) => Err(format!(
+                "Cannot start \"{title}\": the local model {} that is to lead it cannot be \
+                 given work. {problem}",
+                model.name
+            )),
+            None => Ok(model.name.clone()),
+        }
     }
 
     /// The local model that is set up under `named`: its name here, or what its server calls
@@ -386,8 +488,21 @@ impl State {
                 .workflows
                 .iter_mut()
                 .map(|workflow| &mut workflow.team);
-            for worker in cards.chain(workflows).flat_map(|team| &mut team.workers) {
-                follow(&worker.runs_on, &mut worker.model);
+            for team in cards.chain(workflows) {
+                // A team a local model leads: its lead, and the workers that run on what it
+                // runs on.
+                let led = team.provider == local::PROVIDER;
+                let on = Some(local::PROVIDER.to_owned());
+                if led {
+                    follow(&on, &mut team.architect_model);
+                }
+                for worker in &mut team.workers {
+                    let runs_on = match &worker.runs_on {
+                        None if led => &on,
+                        runs_on => runs_on,
+                    };
+                    follow(runs_on, &mut worker.model);
+                }
             }
             self.agents_dirty = true;
             self.workflows_dirty = true;

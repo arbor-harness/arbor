@@ -95,13 +95,14 @@ impl Default for TeamDesign {
 
 impl TeamDesign {
     /// Whether `worker` runs on another provider than the team's own, and so outside the
-    /// architect's CLI.
+    /// architect's CLI. A local model that leads a team has no CLI: all its workers are.
     pub fn outside(&self, worker: &Role) -> bool {
-        worker
-            .runs_on
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|on| !on.is_empty() && on != self.provider)
+        self.provider == crate::local::PROVIDER
+            || worker
+                .runs_on
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|on| !on.is_empty() && on != self.provider)
     }
 
     /// Why this team cannot be started as it is, if it cannot. `library` is what there is for

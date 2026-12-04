@@ -6,11 +6,11 @@ import { useEffect, useRef, useState } from 'react';
 import { shortModel } from '../format';
 import { defaultLine, effortName, effortOn, effortsFor, findModel, usualModel } from '../models';
 import { useStore } from '../store';
-import { LOCAL, inOrder, kindOf, moveTeam } from '../team';
+import { LOCAL, inOrder, kindOf, moveTeam, usableLocal } from '../team';
 import type { Card, NodeView, RunView, TeamDesign } from '../types';
 import { ProviderProblem } from './Accounts';
 import { Modal } from './Dialogs';
-import { EffortPicker, ModelPicker } from './Models';
+import { EffortPicker, LocalPicker, ModelPicker } from './Models';
 import { Button, Chip, Field } from './ui';
 
 /**
@@ -69,14 +69,16 @@ function moves(run: RunView, label: string, back: boolean): string {
 export function ModelSwitch({ card, run, node, onSwitch }: ModelSwitchProps) {
   const send = useStore((s) => s.send);
   const providers = useStore((s) => s.providers);
+  const local = useStore((s) => s.local.models);
   const [open, setOpen] = useState<'model' | 'effort' | null>(null);
   const { team } = card;
   const kind = kindOf(providers, team.provider);
   const worker = node.id === 0 ? undefined : team.workers.find((role) => role.name === node.role);
   const architect = node.id === 0;
   // Antigravity's workers run on the architect's model, whatever is chosen for them.
-  // Nor is a worker on a local model moved to one of the CLI's from here.
-  const mine = architect || (worker !== undefined && kind !== 'gemini' && worker.runs_on !== LOCAL);
+  // Nor is a worker on a local model moved to one of the CLI's from here, which is also where the
+  // workers of a team led by a local model run unless they are set to a provider.
+  const mine = architect || (worker !== undefined && kind !== 'gemini' && worker.runs_on !== LOCAL && team.provider !== LOCAL);
 
   const chosen = architect ? { model: team.architect_model, effort: team.architect_effort } : { model: worker?.model ?? null, effort: worker?.effort ?? null };
   const model = shortModel(modelOf(team, node));
@@ -96,7 +98,8 @@ export function ModelSwitch({ card, run, node, onSwitch }: ModelSwitchProps) {
   const change = (next: Chosen) => {
     setOpen(null);
     const to = next.provider;
-    if (architect && to !== undefined && to !== team.provider) {
+    // One local model to another is a move too: which model it is, is the whole of what is chosen.
+    if (architect && to !== undefined && (to !== team.provider || to === LOCAL)) {
       // The whole team goes with its architect, as it would if the team were edited.
       onSwitch((team) => ({
         ...moveTeam(team, to, kindOf(providers, to) === kindOf(providers, team.provider)),
@@ -121,7 +124,7 @@ export function ModelSwitch({ card, run, node, onSwitch }: ModelSwitchProps) {
         type="button"
         className="chip chip-button"
         onClick={() => setOpen('model')}
-        title={architect && providers.length > 1 ? 'Change the model the architect runs on, or move the team to another provider' : `Change the model the ${who} runs on`}
+        title={architect && (providers.length > 1 || usableLocal(local).length > 0 || team.provider === LOCAL) ? 'Change the model the architect runs on, or move the team to another provider' : `Change the model the ${who} runs on`}
         aria-haspopup="dialog"
       >
         <span>{model || 'Default model'}</span>
@@ -260,6 +263,7 @@ interface SwitchDialogProps {
 
 function SwitchDialog({ card, run, kind, worker, chosen, onClose, onChange }: SwitchDialogProps) {
   const providers = useStore((s) => s.providers);
+  const local = useStore((s) => s.local.models);
   const here = card.team.provider;
   const [next, setNext] = useState<Chosen>({ ...chosen, provider: here });
   // Only the architect's provider is changed here, and the whole team's with it.
@@ -271,11 +275,15 @@ function SwitchDialog({ card, run, kind, worker, chosen, onClose, onChange }: Sw
   const leading = card.team.architect_model ? findModel(models, card.team.architect_model) : usual;
   const inherited = worker === null ? usual : leading;
   const moving = on !== here;
+  // A local model has no effort to choose, and is chosen by its name in Arbor.
+  const onLocal = on === LOCAL;
   const same = !moving && next.model === chosen.model && next.effort === chosen.effort;
+  const unfit = onLocal ? !usableLocal(local).some((model) => model.name === next.model) : moving && provider?.status !== 'ready';
 
-  const when = moving ? moves(run, provider?.label ?? on, card.moved_from?.provider === on) : takes(run, kind, worker);
+  const when = moving ? moves(run, onLocal ? 'a local model' : (provider?.label ?? on), card.moved_from?.provider === on) : takes(run, kind, worker);
   const move = (to: string) => {
     if (to === here) return setNext({ ...chosen, provider: here });
+    if (to === LOCAL) return setNext({ model: usableLocal(local)[0]?.name ?? null, effort: null, provider: to });
     // One CLI's model names mean nothing to another; another account of the same CLI has them.
     const alike = kindOf(providers, to) === kind;
     setNext(alike ? { ...next, provider: to } : { model: null, effort: null, provider: to });
@@ -288,14 +296,14 @@ function SwitchDialog({ card, run, kind, worker, chosen, onClose, onChange }: Sw
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={same || (moving && provider?.status !== 'ready')} onClick={() => onChange(next)}>
+          <Button variant="primary" disabled={same || unfit} onClick={() => onChange(next)}>
             {moving ? 'Move' : 'Change'}
           </Button>
         </>
       }
     >
       <div className="switch-fields">
-        {worker === null && providers.length > 1 && (
+        {worker === null && (providers.length > 1 || usableLocal(local).length > 0 || here === LOCAL) && (
           <Field label="Runs on" hint="The whole team runs on this account. Choose another to carry on there, for instance when this one’s limits have run out.">
             <select aria-label="Runs on" value={on} onChange={(event) => move(event.target.value)}>
               {inOrder(providers).map((p) => (
@@ -304,11 +312,18 @@ function SwitchDialog({ card, run, kind, worker, chosen, onClose, onChange }: Sw
                   {p.needs_sign_in ? ' (not signed in)' : p.status === 'unavailable' ? ' (not set up)' : p.account ? `: ${p.account}` : ''}
                 </option>
               ))}
-              {!providers.some((p) => p.id === here) && <option value={here}>{here} (not available)</option>}
+              {(usableLocal(local).length > 0 || here === LOCAL) && <option value={LOCAL}>A local model</option>}
+              {here !== LOCAL && !providers.some((p) => p.id === here) && <option value={here}>{here} (not available)</option>}
             </select>
             {moving && <ProviderProblem provider={provider} />}
           </Field>
         )}
+        {onLocal ? (
+          <Field label="Model" hint="It thinks as hard as the model is set to under Local models.">
+            <LocalPicker value={next.model} onChange={(model) => setNext({ ...next, model, effort: null })} />
+          </Field>
+        ) : (
+        <>
         <Field label="Model">
           <ModelPicker
             models={models}
@@ -320,6 +335,8 @@ function SwitchDialog({ card, run, kind, worker, chosen, onClose, onChange }: Sw
         <Field label="Effort" hint="How hard it thinks. More is slower and uses more of your limits.">
           <EffortPicker models={models} model={next.model} inherited={inherited} value={next.effort} onChange={(effort) => setNext({ ...next, effort })} />
         </Field>
+        </>
+        )}
       </div>
       <p className="modal-text prompt-note">{when}</p>
     </Modal>

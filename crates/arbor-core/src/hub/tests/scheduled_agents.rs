@@ -103,7 +103,10 @@ impl Fixture {
     }
 
     /// The only schedule there is, once `ready` says it is as wanted.
-    async fn schedule_when(&mut self, ready: impl Fn(&ScheduleView) -> bool) -> ScheduleView {
+    pub(super) async fn schedule_when(
+        &mut self,
+        ready: impl Fn(&ScheduleView) -> bool,
+    ) -> ScheduleView {
         self.next(|change| match change {
             Change::Schedules { schedules } => schedules.first().filter(|s| ready(s)).cloned(),
             _ => None,
@@ -535,7 +538,7 @@ fn build_then_review() -> WorkflowDraft {
 
 impl Fixture {
     /// Keep a workflow and return its id.
-    async fn kept_workflow(&mut self, draft: WorkflowDraft) -> u64 {
+    pub(super) async fn kept_workflow(&mut self, draft: WorkflowDraft) -> u64 {
         let name = draft.name.clone();
         self.hub.command(Command::SaveWorkflow {
             id: None,
@@ -552,7 +555,7 @@ impl Fixture {
     }
 
     /// A schedule that runs `workflow` on `task` in this test's folder, never asking.
-    fn team_job(&self, workflow: u64, task: &str) -> Command {
+    pub(super) fn team_job(&self, workflow: u64, task: &str) -> Command {
         Command::CreateSchedule {
             draft: ScheduleDraft {
                 card: None,

@@ -3,13 +3,13 @@ import { useEffect, useRef, useState } from 'react';
 import { defaultLine, effortOn, findModel, usualModel } from '../models';
 import { projectOf } from '../projects';
 import { useStore } from '../store';
-import { agentRunsOn, emptyTeam, firstProvider, inOrder, kindOf, moveTeam, permissionChoices, planLine, rememberFolder, rememberMode, rememberedFolder, rememberedMode, runByArbor, starterTeam, teamFromWorkflow, workersLine } from '../team';
+import { LOCAL, agentRunsOn, emptyTeam, firstProvider, inOrder, kindOf, moveTeam, permissionChoices, planLine, rememberFolder, rememberMode, rememberedFolder, rememberedMode, runByArbor, starterTeam, teamFromWorkflow, usableLocal, workersLine } from '../team';
 import { titleFrom } from '../title';
 import type { Image, PermissionMode, ProviderInfo, TeamDesign } from '../types';
 import { ProviderProblem } from './Accounts';
 import { SpeechArea, useAfterSpeech, useKept } from './Dictation';
 import { Modal } from './Dialogs';
-import { EffortPicker, ModelPicker } from './Models';
+import { EffortPicker, LocalPicker, ModelPicker } from './Models';
 import { Button, Field, Spinner } from './ui';
 
 export function NewFeatureDialog() {
@@ -51,6 +51,10 @@ function NewFeatureForm() {
   // Until one is picked, whichever provider is ready, which may only become known in a moment.
   const [picked, setPicked] = useState<string | null>(null);
   const provider = picked ?? firstProvider(providers);
+  // Or a model on this computer, among those that can lead.
+  const localModels = useStore((s) => s.local.models);
+  const usable = usableLocal(localModels);
+  const onLocal = provider === LOCAL;
   const chosen = providers.find((p) => p.id === provider);
   const models = chosen?.models ?? [];
   const usual = usualModel(models);
@@ -89,7 +93,7 @@ function NewFeatureForm() {
   const designed: TeamDesign = {
     ...base,
     library: used.map((agent) => agent.id),
-    architect_model: chose(mine.architect?.model, base.architect_model),
+    architect_model: chose(mine.architect?.model, base.architect_model) ?? (onLocal ? (usable[0]?.name ?? null) : null),
     architect_effort: chose(mine.architect?.effort, base.architect_effort),
     workers: base.workers.map((worker) => ({
       ...worker,
@@ -99,6 +103,8 @@ function NewFeatureForm() {
   };
   // What the architect runs on, which is what a worker left on "same as architect" gets.
   const leading = designed.architect_model ? findModel(models, designed.architect_model) : usual;
+  // A local model leads only while it is switched on and nothing is known to be wrong with it.
+  const localReady = usable.some((model) => model.name === designed.architect_model);
 
   // An architect still choosing its team when the form goes is not left at it.
   const waitingOn = useRef<number | null>(null);
@@ -116,9 +122,13 @@ function NewFeatureForm() {
       ? 'Say what should be built first: the architect picks its team by it.'
       : cwd.trim() === ''
         ? 'Choose the folder first: the architect looks at it to pick its team.'
-        : chosen?.status !== 'ready'
-          ? `${chosen?.label ?? 'The provider'} is not ready to run agents yet.`
-          : null;
+        : onLocal
+          ? localReady
+            ? null
+            : 'Choose a local model that is switched on first: the architect runs on it.'
+          : chosen?.status !== 'ready'
+            ? `${chosen?.label ?? 'The provider'} is not ready to run agents yet.`
+            : null;
   const callOff = () => {
     if (suggesting) send({ type: 'cancel_suggestion', request: asked.request });
     setAsked(null);
@@ -142,7 +152,7 @@ function NewFeatureForm() {
     setPicks({ ...picks, [provider]: mine.architect ? { architect: mine.architect } : {} });
   };
 
-  const fits = !attaching && cwd.trim() !== '' && (team !== 'suggested' || proposed !== null) && (team !== 'workflow' || workflows.length > 0);
+  const fits = !attaching && cwd.trim() !== '' && (team !== 'suggested' || proposed !== null) && (team !== 'workflow' || workflows.length > 0) && (!onLocal || localReady);
   const ready = fits && title.trim() !== '';
   // Pressed while still talking, it goes ahead once the last words are in: also when the form
   // was closed meanwhile, unless by Cancel.
@@ -248,13 +258,21 @@ function NewFeatureForm() {
         </div>
       </Field>
 
-      {providers.length > 1 && (
+      {(providers.length > 1 || usable.length > 0 || onLocal) && (
         <div className="field">
           <span className="field-label">Runs on</span>
           <div className="choices">
             {inOrder(providers).map((p) => (
               <Choice key={p.id} selected={p.id === provider} onSelect={() => setPicked(p.id)} title={p.label} body={providerLine(p)} dim={p.status === 'unavailable'} />
             ))}
+            {(usable.length > 0 || onLocal) && (
+              <Choice
+                selected={onLocal}
+                onSelect={() => setPicked(LOCAL)}
+                title="A local model"
+                body="A model on your own computer leads the team. It costs none of your subscription, and is far less capable than a provider’s model."
+              />
+            )}
           </div>
           <ProviderProblem provider={chosen} />
         </div>
@@ -310,7 +328,14 @@ function NewFeatureForm() {
               </>
             ) : (
               <>
-                <select aria-label="Which workflow" value={flow === 'choose' || !followed ? 'choose' : flow} onChange={(e) => setFlow(e.target.value === 'choose' ? 'choose' : Number(e.target.value))}>
+                <select aria-label="Which workflow" value={flow === 'choose' || !followed ? 'choose' : flow} onChange={(e) => {
+                    const next = e.target.value === 'choose' ? 'choose' : Number(e.target.value);
+                    setFlow(next);
+                    // A workflow led by a local model is followed on one, unless another is already chosen to lead.
+                    const wants = workflows.find((workflow) => workflow.id === next)?.team;
+                    if (wants?.provider === LOCAL && usable.some((model) => model.name === wants.architect_model)) setPicked(LOCAL);
+                  }}
+                >
                   <option value="choose">Let the architect choose</option>
                   {workflows.map((workflow) => (
                     <option key={workflow.id} value={workflow.id}>
@@ -392,22 +417,31 @@ function NewFeatureForm() {
               <span className="mono">architect</span>
               <span className="agent-job">Plans the work and talks to you</span>
             </span>
-            <ModelPicker
-              bare
-              label="Model for the architect"
-              models={models}
-              value={designed.architect_model}
-              unset={defaultLine(usual)}
-              onChange={(model) => pick('architect', { model, effort: effortOn(models, model, designed.architect_effort, usual) })}
-            />
-            <EffortPicker
-              label="Effort for the architect"
-              models={models}
-              model={designed.architect_model}
-              inherited={usual}
-              value={designed.architect_effort}
-              onChange={(effort) => pick('architect', { effort })}
-            />
+            {onLocal ? (
+              <>
+                <LocalPicker label="Model for the architect" value={designed.architect_model} onChange={(model) => pick('architect', { model, effort: null })} />
+                <span />
+              </>
+            ) : (
+              <>
+                <ModelPicker
+                  bare
+                  label="Model for the architect"
+                  models={models}
+                  value={designed.architect_model}
+                  unset={defaultLine(usual)}
+                  onChange={(model) => pick('architect', { model, effort: effortOn(models, model, designed.architect_effort, usual) })}
+                />
+                <EffortPicker
+                  label="Effort for the architect"
+                  models={models}
+                  model={designed.architect_model}
+                  inherited={usual}
+                  value={designed.architect_effort}
+                  onChange={(effort) => pick('architect', { effort })}
+                />
+              </>
+            )}
           </div>
           {designed.workers.map((worker) => (
             <div className="agent-row" key={worker.name}>
@@ -417,22 +451,31 @@ function NewFeatureForm() {
                   {(team === 'starter' && JOBS[worker.name]) || worker.description}
                 </span>
               </span>
-              <ModelPicker
-                bare
-                label={`Model for the ${worker.name}`}
-                models={models}
-                value={worker.model}
-                unset="Same as architect"
-                onChange={(model) => pick(worker.name, { model, effort: effortOn(models, model, worker.effort, leading) })}
-              />
-              <EffortPicker
-                label={`Effort for the ${worker.name}`}
-                models={models}
-                model={worker.model}
-                inherited={leading}
-                value={worker.effort}
-                onChange={(effort) => pick(worker.name, { effort })}
-              />
+              {onLocal ? (
+                <>
+                  <LocalPicker label={`Model for the ${worker.name}`} value={worker.model} unset="Same as architect" onChange={(model) => pick(worker.name, { model, effort: null })} />
+                  <span />
+                </>
+              ) : (
+                <>
+                  <ModelPicker
+                    bare
+                    label={`Model for the ${worker.name}`}
+                    models={models}
+                    value={worker.model}
+                    unset="Same as architect"
+                    onChange={(model) => pick(worker.name, { model, effort: effortOn(models, model, worker.effort, leading) })}
+                  />
+                  <EffortPicker
+                    label={`Effort for the ${worker.name}`}
+                    models={models}
+                    model={worker.model}
+                    inherited={leading}
+                    value={worker.effort}
+                    onChange={(effort) => pick(worker.name, { effort })}
+                  />
+                </>
+              )}
             </div>
           ))}
         </div>
@@ -443,7 +486,9 @@ function NewFeatureForm() {
           </span>
         )}
         <span className="field-hint">
-          {models.length > 0
+          {onLocal
+            ? 'These are the local models that are switched on. How hard each thinks is set under Local models. Workers, stages and their instructions can be changed after the feature is created.'
+            : models.length > 0
             ? `These are the models ${chosen?.label ?? 'the provider'} offers your account right now. Workers, stages and their instructions can be changed after the feature is created.`
             : 'The models on offer appear here once the provider has been checked.'}
         </span>

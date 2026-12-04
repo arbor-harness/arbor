@@ -630,6 +630,14 @@ computer can do that, and what it does there costs nothing. Arbor hands it those
   no more, so what goes for a local model's tasks goes for its: small, and spelled out. A
   model that is renamed keeps its workers; one that is removed leaves them with nothing to
   run on, and a feature that uses one says so when it is started.
+- **Or the lead.** A local model can lead a feature, a workflow, or a schedule's run of a
+  workflow, in place of a CLI: choose it as what the team runs on. Its workers run on that
+  model too unless they are set to run on another local model or a CLI, and it hands them
+  tasks through Arbor. With a local lead and local workers, a workflow costs nothing at all.
+  The lead works with the same four tools and permissions as a local worker, keeps its
+  conversation so that it can be continued, and takes a bounded number of steps a turn: when
+  it has used them it says where it got to, and you tell it to go on. Give it a workflow that
+  spells the work out; a small model leads no better than it works.
 - **How the work is done.** Arbor runs the local model itself: it asks the model what to do
   next, does it, and shows the model what came of it. The model has four tools: run a command,
   read a file, write one, and change one. It works in the feature's folder, and shows in the

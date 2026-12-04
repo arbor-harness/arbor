@@ -11,12 +11,14 @@
 //! - [`find`]: finding the servers running on this computer, and trying a model out.
 //! - [`chat`]: asking a model something and reading its answer as it arrives.
 //! - [`worker`]: one task done by a local model, with tools to look and to act.
+//! - [`lead`]: a local model at the head of a team, in place of a CLI's architect.
 //!
 //! No CLI is involved. The application runs these workers itself, which is why they can be
 //! used by a team of any CLI, and why what they may do is decided here: see [`worker`].
 
 pub mod chat;
 pub mod find;
+pub mod lead;
 #[cfg(test)]
 pub(crate) mod stand_in;
 pub mod worker;

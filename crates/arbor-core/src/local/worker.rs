@@ -42,7 +42,7 @@ const LARGEST_FILE: u64 = 5_000_000;
 /// unless the model's server is known to have given it less room than that.
 const ROOM: usize = 60_000;
 /// How many times running the model may make the very same call before it is stopped.
-const MOST_REPEATS: u32 = 3;
+pub(super) const MOST_REPEATS: u32 = 3;
 
 /// A task for a local model.
 #[derive(Debug, Clone)]
@@ -264,7 +264,7 @@ fn standing(cwd: &Path, own: Option<&str>) -> String {
 }
 
 /// The tools the model is offered, as chat-completions tool definitions.
-fn tool_definitions() -> Vec<Value> {
+pub(super) fn tool_definitions() -> Vec<Value> {
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
         json!({
             "type": "function",
@@ -320,21 +320,17 @@ pub async fn run(http: &Client, job: Job, outside: Outside) -> Done {
     let stop = outside.stop.clone();
     let time = job.limits.time;
     let mut worker = Worker {
-        http,
+        hands: Hands::new(
+            http.clone(),
+            &job,
+            outside.events.clone(),
+            outside.answers.clone(),
+        ),
         job,
-        outside,
         messages: Vec::new(),
-        did: Vec::new(),
-        failed: 0,
         steps: 0,
-        tokens: None,
-        tool_uses: 0,
-        blocks: 0,
-        asking: None,
-        plain: false,
-        fitted: false,
     };
-    worker.say(AgentEvent::SubagentStarted {
+    worker.hands.say(AgentEvent::SubagentStarted {
         id: worker.job.id.clone(),
         parent: None,
         role: worker.job.role.clone(),
@@ -366,26 +362,52 @@ pub async fn run(http: &Client, job: Job, outside: Outside) -> Done {
             time.as_secs() / 60
         )),
     };
-    worker.say(AgentEvent::SubagentFinished {
+    worker.hands.say(AgentEvent::SubagentFinished {
         id: worker.job.id.clone(),
         outcome: done.outcome,
     });
     done
 }
 
-struct Worker<'a> {
-    http: &'a Client,
+struct Worker {
+    hands: Hands,
     job: Job,
-    outside: Outside,
     /// The conversation with the model, as chat-completions messages.
     messages: Vec<Value>,
-    did: Vec<String>,
-    /// How many of the commands it ran ended in failure.
-    failed: u32,
     steps: u32,
+}
+
+/// What a local model works with, whether it is a worker given one task or the lead of a
+/// team: the model it asks, the four tools it acts with, and what may be done without asking.
+/// What it does is told as events: under `parent` for a worker, as a sub-agent of the session;
+/// with none for a lead, which is the session's own agent.
+pub(super) struct Hands {
+    pub http: Client,
+    pub at: Endpoint,
+    pub cwd: PathBuf,
+    /// What it may do without asking.
+    pub permission: PermissionMode,
+    /// How hard it should think, in its server's words.
+    pub effort: Option<String>,
+    pub limits: Limits,
+    /// Where what it does is told.
+    pub events: mpsc::UnboundedSender<AgentEvent>,
+    /// Where it leaves the questions it has for the person.
+    pub answers: Answers,
+    /// The sub-agent its events belong to: the worker's id. `None` for a lead.
+    pub parent: Option<String>,
+    /// What the names of its blocks of text and tool calls begin with. Unique in a session.
+    pub prefix: String,
+    /// What it was seen to do, a line each.
+    pub did: Vec<String>,
+    /// How many of the commands it ran ended in failure.
+    pub failed: u32,
     /// How many tokens the model has read and written, when its server says.
-    tokens: Option<u64>,
-    tool_uses: u64,
+    pub tokens: Option<u64>,
+    /// The same, read and written apart.
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    pub tool_uses: u64,
     /// How many blocks of text and tool calls have been told, for giving each a name.
     blocks: u64,
     /// The question to the person that is waiting for its answer.
@@ -396,199 +418,114 @@ struct Worker<'a> {
     fitted: bool,
 }
 
-/// What the model asked to be done, once its arguments have been understood.
-enum Action {
-    Run {
-        command: String,
-    },
-    Read {
-        path: String,
-        from_line: usize,
-        lines: usize,
-    },
-    Write {
-        path: String,
-        content: String,
-    },
-    Edit {
-        path: String,
-        old: String,
-        new: String,
-    },
-}
-
-/// Whether something may go ahead.
-#[derive(Debug, PartialEq, Eq)]
-enum Leave {
-    Go,
-    /// The person is asked first.
-    Ask,
-    /// Not at all, and why.
-    Refused(&'static str),
-}
-
-impl Worker<'_> {
-    fn say(&self, event: AgentEvent) {
-        let _ = self.outside.events.send(event);
+impl Hands {
+    fn new(
+        http: Client,
+        job: &Job,
+        events: mpsc::UnboundedSender<AgentEvent>,
+        answers: Answers,
+    ) -> Self {
+        let mut hands = Self::lead(
+            http,
+            job.at.clone(),
+            job.cwd.clone(),
+            job.permission,
+            job.effort.clone(),
+            job.limits,
+            events,
+            answers,
+            job.id.clone(),
+        );
+        hands.parent = Some(job.id.clone());
+        hands
     }
 
-    fn name(&mut self, kind: &str) -> String {
-        self.blocks += 1;
-        format!("{}-{kind}{}", self.job.id, self.blocks)
-    }
-
-    fn done(&self, outcome: SubagentOutcome, report: impl Into<String>) -> Done {
-        Done {
-            outcome,
-            report: report.into(),
-            did: self.did.clone(),
-            failed: self.failed,
-            steps: self.steps,
-            of_steps: self.job.limits.steps,
+    /// The hands of a lead: its events belong to nobody but itself.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lead(
+        http: Client,
+        at: Endpoint,
+        cwd: PathBuf,
+        permission: PermissionMode,
+        effort: Option<String>,
+        limits: Limits,
+        events: mpsc::UnboundedSender<AgentEvent>,
+        answers: Answers,
+        prefix: String,
+    ) -> Self {
+        Self {
+            http,
+            at,
+            cwd,
+            permission,
+            effort,
+            limits,
+            events,
+            answers,
+            parent: None,
+            prefix,
+            did: Vec::new(),
+            failed: 0,
+            tokens: None,
+            tokens_in: 0,
+            tokens_out: 0,
+            tool_uses: 0,
+            blocks: 0,
+            asking: None,
+            plain: false,
+            fitted: false,
         }
     }
 
-    /// Stopped from outside in the middle of something: a question it had for the person is
-    /// withdrawn, and whatever it was running went when the work was dropped.
-    fn cut_off(&mut self, why: &str) -> Done {
+    pub fn say(&self, event: AgentEvent) {
+        let _ = self.events.send(event);
+    }
+
+    pub fn name(&mut self, kind: &str) -> String {
+        self.blocks += 1;
+        format!("{}-{kind}{}", self.prefix, self.blocks)
+    }
+
+    /// Say what it is doing now: for a worker, as news of the sub-agent; for a lead, as its
+    /// own activity.
+    fn doing(&self, activity: String) {
+        match &self.parent {
+            Some(id) => self.say(AgentEvent::SubagentProgress {
+                id: id.clone(),
+                activity: Some(activity),
+                model: None,
+                tokens: None,
+                tool_uses: Some(self.tool_uses),
+            }),
+            None => self.say(AgentEvent::Activity(Some(activity))),
+        }
+    }
+
+    /// A question to the person that is waiting, withdrawn: the work it was for has stopped.
+    pub fn withdraw(&mut self) {
         if let Some(request) = self.asking.take() {
-            self.outside
-                .answers
+            self.answers
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .remove(&request);
             self.say(AgentEvent::PermissionCancelled { id: request });
         }
-        self.done(SubagentOutcome::Stopped, why)
     }
 
-    async fn work(&mut self) -> Done {
-        let tools = tool_definitions();
-        self.messages = vec![
-            json!({ "role": "system", "content": standing(&self.job.cwd, self.job.instructions.as_deref()) }),
-            json!({ "role": "user", "content": self.job.task }),
-        ];
-        // The call the model made last, and how many times running it has made it.
-        let mut repeated = (String::new(), 0u32);
-        let mut said_nothing = false;
-        // Whether the last thing it did was a mistake, and whether it has been told that
-        // stopping there will not do.
-        let (mut last_failed, mut sent_back) = (false, false);
-        loop {
-            if self.steps >= self.job.limits.steps {
-                return self.out_of_steps().await;
-            }
-            self.steps += 1;
-            let reply = match self.ask(&tools).await {
-                Ok(reply) => reply,
-                Err(why) => return self.done(SubagentOutcome::Failed, why),
-            };
-            // Now that its server has it loaded: how much room was it given?
-            if !std::mem::replace(&mut self.fitted, true)
-                && let Some(tokens) = super::find::room_of(self.http, &self.job.at).await
-            {
-                self.job.limits = self.job.limits.fitted(tokens);
-            }
-            self.messages.push(as_message(&reply));
-            if reply.calls.is_empty() {
-                let said = reply.text.trim();
-                // Stopping straight after a mistake of its own, without owning to it, is how
-                // a small model leaves a task half done. It is sent back once.
-                if !said.is_empty() && last_failed && !sent_back && !said.starts_with("Needs more:")
-                {
-                    sent_back = true;
-                    self.messages.push(json!({
-                        "role": "user",
-                        "content": "Your last tool call did not work, so the task may not be \
-                                    done. If you can put it right, do so now with your tools. \
-                                    If the task is done all the same, reply with your report. \
-                                    If you cannot do it, reply with a report that begins \
-                                    \"Needs more:\" and says what did not work.",
-                    }));
-                    continue;
-                }
-                if !said.is_empty() {
-                    return self.done(SubagentOutcome::Completed, said);
-                }
-                // Thinking that ran into the limit, or a model with nothing to say for itself.
-                if said_nothing {
-                    return self.done(
-                        SubagentOutcome::Failed,
-                        "It answered with nothing, twice. It may have run out of room while thinking.",
-                    );
-                }
-                said_nothing = true;
-                self.messages.push(json!({
-                    "role": "user",
-                    "content": "You answered with nothing. Call a tool, or reply with your report.",
-                }));
-                continue;
-            }
-            for call in &reply.calls {
-                let this = format!("{} {}", call.name, call.arguments);
-                if this == repeated.0 {
-                    repeated.1 += 1;
-                } else {
-                    repeated = (this, 1);
-                }
-                if repeated.1 > MOST_REPEATS {
-                    return self.done(
-                        SubagentOutcome::Failed,
-                        format!(
-                            "It made the same call {} times running and was stopped: it is \
-                             going round in circles.",
-                            repeated.1
-                        ),
-                    );
-                }
-                let (mut result, failed) = self.call(&call.name, &call.arguments).await;
-                last_failed = failed;
-                if repeated.1 == MOST_REPEATS {
-                    result.push_str(
-                        "\n\nYou have made this exact call several times. Calling it again \
-                         changes nothing. Do something else, or reply with your report.",
-                    );
-                }
-                self.messages.push(json!({
-                    "role": "tool",
-                    "tool_call_id": call.id,
-                    "name": call.name,
-                    "content": result,
-                }));
-            }
-            make_room(&mut self.messages, self.job.limits.room);
+    /// Now that its server has the model loaded: how much room was it given? Asked once.
+    pub async fn fit(&mut self) {
+        if !std::mem::replace(&mut self.fitted, true)
+            && let Some(tokens) = super::find::room_of(&self.http, &self.at).await
+        {
+            self.limits = self.limits.fitted(tokens);
         }
-    }
-
-    /// The steps are used up: the model is asked once more, with no tools, for where it got to.
-    async fn out_of_steps(&mut self) -> Done {
-        self.messages.push(json!({
-            "role": "user",
-            "content": "You have used all the steps you are given. Call no more tools. Reply now \
-                        with your report: what is done, what is not, and what you found.",
-        }));
-        let said = match self.ask(&[]).await {
-            Ok(reply) => reply.text.trim().to_owned(),
-            Err(_) => String::new(),
-        };
-        let steps = self.job.limits.steps;
-        let report = if said.is_empty() {
-            format!(
-                "It used all {steps} of its steps without finishing, and said nothing of where it got to."
-            )
-        } else {
-            format!(
-                "It used all {steps} of its steps without finishing. Where it says it got to:\n\n{said}"
-            )
-        };
-        self.done(SubagentOutcome::Stopped, report)
     }
 
     /// Ask the model what comes next, telling what it says as it says it. `Err` says why there
     /// is no answer, for whoever handed the task over.
-    async fn ask(&mut self, tools: &[Value]) -> Result<Reply, String> {
+    pub async fn ask(&mut self, messages: &[Value], tools: &[Value]) -> Result<Reply, String> {
         let (said, thought) = (self.name("m"), self.name("r"));
-        let (events, parent) = (self.outside.events.clone(), self.job.id.clone());
+        let (events, parent) = (self.events.clone(), self.parent.clone());
         let mut heard = {
             let (said, thought) = (said.clone(), thought.clone());
             move |piece: Piece<'_>| {
@@ -600,28 +537,31 @@ impl Worker<'_> {
                     item: item.clone(),
                     kind,
                     text: text.to_owned(),
-                    parent: Some(parent.clone()),
+                    parent: parent.clone(),
                 });
             }
         };
-        self.say(AgentEvent::SubagentProgress {
-            id: self.job.id.clone(),
-            activity: Some("Thinking".to_owned()),
-            model: None,
-            tokens: None,
-            tool_uses: None,
-        });
+        match &self.parent {
+            Some(id) => self.say(AgentEvent::SubagentProgress {
+                id: id.clone(),
+                activity: Some("Thinking".to_owned()),
+                model: None,
+                tokens: None,
+                tool_uses: None,
+            }),
+            None => self.say(AgentEvent::Activity(Some("Thinking".to_owned()))),
+        }
         let ask = Ask {
-            messages: &self.messages,
+            messages,
             tools,
-            most_tokens: self.job.limits.reply_tokens,
-            effort: self.job.effort.as_deref(),
+            most_tokens: self.limits.reply_tokens,
+            effort: self.effort.as_deref(),
             plain: self.plain,
         };
-        let within = self.job.limits.answer_time;
+        let within = self.limits.answer_time;
         let answered = tokio::time::timeout(
             within,
-            chat::complete(self.http, &self.job.at, ask, &mut heard),
+            chat::complete(&self.http, &self.at, ask, &mut heard),
         )
         .await;
         let reply = match answered {
@@ -654,27 +594,32 @@ impl Worker<'_> {
                     item,
                     kind,
                     text: text.trim().to_owned(),
-                    parent: Some(self.job.id.clone()),
+                    parent: self.parent.clone(),
                 });
             }
         }
         if reply.tokens_in.is_some() || reply.tokens_out.is_some() {
             let used = reply.tokens_in.unwrap_or(0) + reply.tokens_out.unwrap_or(0);
             self.tokens = Some(self.tokens.unwrap_or(0) + used);
+            self.tokens_in += reply.tokens_in.unwrap_or(0);
+            self.tokens_out += reply.tokens_out.unwrap_or(0);
         }
-        self.say(AgentEvent::SubagentProgress {
-            id: self.job.id.clone(),
-            activity: None,
-            model: None,
-            tokens: self.tokens,
-            tool_uses: Some(self.tool_uses),
-        });
+        match &self.parent {
+            Some(id) => self.say(AgentEvent::SubagentProgress {
+                id: id.clone(),
+                activity: None,
+                model: None,
+                tokens: self.tokens,
+                tool_uses: Some(self.tool_uses),
+            }),
+            None => self.say(AgentEvent::Activity(None)),
+        }
         Ok(reply)
     }
 
     /// Do one thing the model asked for, and return what it is told came of it, and whether
     /// that is a mistake of its own making: something it could put right.
-    async fn call(&mut self, tool: &str, arguments: &str) -> (String, bool) {
+    pub async fn call(&mut self, tool: &str, arguments: &str) -> (String, bool) {
         let id = self.name("t");
         self.tool_uses += 1;
         let action = match understood(tool, arguments) {
@@ -686,7 +631,7 @@ impl Worker<'_> {
                     name: tool.to_owned(),
                     summary: one_line(arguments, 120),
                     input: Value::Null,
-                    parent: Some(self.job.id.clone()),
+                    parent: self.parent.clone(),
                 });
                 self.say(AgentEvent::ToolResult {
                     id,
@@ -719,19 +664,13 @@ impl Worker<'_> {
             name: name.to_owned(),
             summary: summary.clone(),
             input,
-            parent: Some(self.job.id.clone()),
+            parent: self.parent.clone(),
         });
-        self.say(AgentEvent::SubagentProgress {
-            id: self.job.id.clone(),
-            activity: Some(match &action {
-                Action::Run { .. } => format!("Running {}", one_line(&summary, 60)),
-                Action::Read { .. } => format!("Reading {summary}"),
-                Action::Write { .. } => format!("Writing {summary}"),
-                Action::Edit { .. } => format!("Editing {summary}"),
-            }),
-            model: None,
-            tokens: None,
-            tool_uses: Some(self.tool_uses),
+        self.doing(match &action {
+            Action::Run { .. } => format!("Running {}", one_line(&summary, 60)),
+            Action::Read { .. } => format!("Reading {summary}"),
+            Action::Write { .. } => format!("Writing {summary}"),
+            Action::Edit { .. } => format!("Editing {summary}"),
         });
 
         // Whether it failed, and whether through a mistake of its own: a file that is not
@@ -778,8 +717,8 @@ impl Worker<'_> {
 
     /// Whether `action` may go ahead under the feature's permission setting.
     fn leave_for(&self, action: &Action) -> Leave {
-        let within = |path: &str| place(&self.job.cwd, path).is_ok_and(|(_, within)| within);
-        match (self.job.permission, action) {
+        let within = |path: &str| place(&self.cwd, path).is_ok_and(|(_, within)| within);
+        match (self.permission, action) {
             (PermissionMode::Bypass, _) => Leave::Go,
             (_, Action::Run { command }) if only_looks(command) => Leave::Go,
             (_, Action::Read { path, .. }) if within(path) => Leave::Go,
@@ -799,8 +738,7 @@ impl Worker<'_> {
     async fn allowed(&mut self, tool_call: &str, tool: &str, summary: &str, detail: &str) -> bool {
         let request = format!("{tool_call}-ask");
         let (answer, answered) = oneshot::channel();
-        self.outside
-            .answers
+        self.answers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(request.clone(), answer);
@@ -821,7 +759,7 @@ impl Worker<'_> {
     async fn act(&mut self, action: Action) -> (String, bool) {
         match action {
             Action::Run { command } => {
-                let ran = run_command(&command, &self.job.cwd, self.job.limits.command_time).await;
+                let ran = run_command(&command, &self.cwd, self.limits.command_time).await;
                 let how = match &ran.ended {
                     Ended::Exit(code) => format!("exit {code}"),
                     Ended::Signal => "ended by a signal".to_owned(),
@@ -834,36 +772,29 @@ impl Worker<'_> {
                     .push(format!("ran `{}`: {how}", one_line(&command, 160)));
                 let failed = ran.ended != Ended::Exit(0);
                 self.failed += u32::from(failed);
-                (ran.told(self.job.limits.output_shown()), failed)
+                (ran.told(self.limits.output_shown()), failed)
             }
             Action::Read {
                 path,
                 from_line,
                 lines,
-            } => match read_file(
-                &self.job.cwd,
-                &path,
-                from_line,
-                lines,
-                self.job.limits.file_shown(),
-            )
-            .await
-            {
-                Ok(text) => (text, false),
-                Err(why) => (why, true),
-            },
-            Action::Write { path, content } => {
-                match write_file(&self.job.cwd, &path, &content).await {
-                    Ok(told) => {
-                        self.did
-                            .push(format!("wrote {path} ({} lines)", content.lines().count()));
-                        (told, false)
-                    }
+            } => {
+                match read_file(&self.cwd, &path, from_line, lines, self.limits.file_shown()).await
+                {
+                    Ok(text) => (text, false),
                     Err(why) => (why, true),
                 }
             }
+            Action::Write { path, content } => match write_file(&self.cwd, &path, &content).await {
+                Ok(told) => {
+                    self.did
+                        .push(format!("wrote {path} ({} lines)", content.lines().count()));
+                    (told, false)
+                }
+                Err(why) => (why, true),
+            },
             Action::Edit { path, old, new } => {
-                match edit_file(&self.job.cwd, &path, &old, &new).await {
+                match edit_file(&self.cwd, &path, &old, &new).await {
                     Ok(told) => {
                         self.did.push(format!("edited {path}"));
                         (told, false)
@@ -875,8 +806,180 @@ impl Worker<'_> {
     }
 }
 
+impl Worker {
+    fn done(&self, outcome: SubagentOutcome, report: impl Into<String>) -> Done {
+        Done {
+            outcome,
+            report: report.into(),
+            did: self.hands.did.clone(),
+            failed: self.hands.failed,
+            steps: self.steps,
+            of_steps: self.job.limits.steps,
+        }
+    }
+
+    /// Stopped from outside in the middle of something: a question it had for the person is
+    /// withdrawn, and whatever it was running went when the work was dropped.
+    fn cut_off(&mut self, why: &str) -> Done {
+        self.hands.withdraw();
+        self.done(SubagentOutcome::Stopped, why)
+    }
+
+    async fn work(&mut self) -> Done {
+        let tools = tool_definitions();
+        self.messages = vec![
+            json!({ "role": "system", "content": standing(&self.job.cwd, self.job.instructions.as_deref()) }),
+            json!({ "role": "user", "content": self.job.task }),
+        ];
+        // The call the model made last, and how many times running it has made it.
+        let mut repeated = (String::new(), 0u32);
+        let mut said_nothing = false;
+        // Whether the last thing it did was a mistake, and whether it has been told that
+        // stopping there will not do.
+        let (mut last_failed, mut sent_back) = (false, false);
+        loop {
+            if self.steps >= self.job.limits.steps {
+                return self.out_of_steps().await;
+            }
+            self.steps += 1;
+            let reply = match self.hands.ask(&self.messages, &tools).await {
+                Ok(reply) => reply,
+                Err(why) => return self.done(SubagentOutcome::Failed, why),
+            };
+            self.hands.fit().await;
+            self.messages.push(as_message(&reply));
+            if reply.calls.is_empty() {
+                let said = reply.text.trim();
+                // Stopping straight after a mistake of its own, without owning to it, is how
+                // a small model leaves a task half done. It is sent back once.
+                if !said.is_empty() && last_failed && !sent_back && !said.starts_with("Needs more:")
+                {
+                    sent_back = true;
+                    self.messages.push(json!({
+                        "role": "user",
+                        "content": "Your last tool call did not work, so the task may not be \
+                                    done. If you can put it right, do so now with your tools. \
+                                    If the task is done all the same, reply with your report. \
+                                    If you cannot do it, reply with a report that begins \
+                                    \"Needs more:\" and says what did not work.",
+                    }));
+                    continue;
+                }
+                if !said.is_empty() {
+                    return self.done(SubagentOutcome::Completed, said);
+                }
+                // Thinking that ran into the limit, or a model with nothing to say for itself.
+                if said_nothing {
+                    return self.done(
+                        SubagentOutcome::Failed,
+                        "It answered with nothing, twice. It may have run out of room while thinking.",
+                    );
+                }
+                said_nothing = true;
+                self.messages.push(json!({
+                    "role": "user",
+                    "content": NOTHING_SAID,
+                }));
+                continue;
+            }
+            for call in &reply.calls {
+                let this = format!("{} {}", call.name, call.arguments);
+                if this == repeated.0 {
+                    repeated.1 += 1;
+                } else {
+                    repeated = (this, 1);
+                }
+                if repeated.1 > MOST_REPEATS {
+                    return self.done(
+                        SubagentOutcome::Failed,
+                        format!(
+                            "It made the same call {} times running and was stopped: it is \
+                             going round in circles.",
+                            repeated.1
+                        ),
+                    );
+                }
+                let (mut result, failed) = self.hands.call(&call.name, &call.arguments).await;
+                last_failed = failed;
+                if repeated.1 == MOST_REPEATS {
+                    result.push_str(REPEATED);
+                }
+                self.messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "name": call.name,
+                    "content": result,
+                }));
+            }
+            make_room(&mut self.messages, self.hands.limits.room);
+        }
+    }
+
+    /// The steps are used up: the model is asked once more, with no tools, for where it got to.
+    async fn out_of_steps(&mut self) -> Done {
+        self.messages.push(json!({
+            "role": "user",
+            "content": "You have used all the steps you are given. Call no more tools. Reply now \
+                        with your report: what is done, what is not, and what you found.",
+        }));
+        let said = match self.hands.ask(&self.messages, &[]).await {
+            Ok(reply) => reply.text.trim().to_owned(),
+            Err(_) => String::new(),
+        };
+        let steps = self.job.limits.steps;
+        let report = if said.is_empty() {
+            format!(
+                "It used all {steps} of its steps without finishing, and said nothing of where it got to."
+            )
+        } else {
+            format!(
+                "It used all {steps} of its steps without finishing. Where it says it got to:\n\n{said}"
+            )
+        };
+        self.done(SubagentOutcome::Stopped, report)
+    }
+}
+
+/// What a model that answered with nothing is told.
+pub(super) const NOTHING_SAID: &str =
+    "You answered with nothing. Call a tool, or reply with your report.";
+/// What is added to the result of a call the model has made again and again.
+pub(super) const REPEATED: &str = "\n\nYou have made this exact call several times. Calling it \
+     again changes nothing. Do something else, or reply with your report.";
+
+/// What the model asked to be done, once its arguments have been understood.
+enum Action {
+    Run {
+        command: String,
+    },
+    Read {
+        path: String,
+        from_line: usize,
+        lines: usize,
+    },
+    Write {
+        path: String,
+        content: String,
+    },
+    Edit {
+        path: String,
+        old: String,
+        new: String,
+    },
+}
+
+/// Whether something may go ahead.
+#[derive(Debug, PartialEq, Eq)]
+enum Leave {
+    Go,
+    /// The person is asked first.
+    Ask,
+    /// Not at all, and why.
+    Refused(&'static str),
+}
+
 /// What the model said, as the message that goes back into the conversation.
-fn as_message(reply: &Reply) -> Value {
+pub(super) fn as_message(reply: &Reply) -> Value {
     let mut message = json!({ "role": "assistant", "content": reply.text });
     if !reply.calls.is_empty() {
         let calls: Vec<Value> = reply
@@ -968,7 +1071,7 @@ fn understood(tool: &str, arguments: &str) -> Result<Action, String> {
 }
 
 /// `text` on one line, and no longer than `most` characters.
-fn one_line(text: &str, most: usize) -> String {
+pub(super) fn one_line(text: &str, most: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= most {
         return line;
@@ -977,16 +1080,18 @@ fn one_line(text: &str, most: usize) -> String {
     format!("{kept}…")
 }
 
+/// How much of the conversation `message` takes up, in characters.
+pub(super) fn size(message: &Value) -> usize {
+    let said = message["content"].as_str().map_or(0, str::len);
+    said + message
+        .get("tool_calls")
+        .map_or(0, |calls| calls.to_string().len())
+}
+
 /// Leave old output out of `messages` until they fit in `room` characters. The task itself and
 /// the last few exchanges are always kept: what the model is doing now depends on them.
-fn make_room(messages: &mut [Value], room: usize) {
+pub(super) fn make_room(messages: &mut [Value], room: usize) {
     const LEFT_OUT: &str = "[Left out to save room. Run it again if you still need it.]";
-    let size = |message: &Value| {
-        let said = message["content"].as_str().map_or(0, str::len);
-        said + message
-            .get("tool_calls")
-            .map_or(0, |calls| calls.to_string().len())
-    };
     let mut total: usize = messages.iter().map(size).sum();
     let recent = messages.len().saturating_sub(6);
     for message in messages.iter_mut().take(recent) {
@@ -2204,26 +2309,8 @@ mod tests {
         let leave = |permission, action: &Action| {
             let (events, _) = mpsc::unbounded_channel();
             let http = chat::client().unwrap();
-            let worker = Worker {
-                http: &http,
-                job: bench.job(permission),
-                outside: Outside {
-                    events,
-                    answers: Answers::default(),
-                    stop: Arc::new(Notify::new()),
-                },
-                messages: Vec::new(),
-                did: Vec::new(),
-                failed: 0,
-                steps: 0,
-                tokens: None,
-                tool_uses: 0,
-                blocks: 0,
-                asking: None,
-                plain: false,
-                fitted: false,
-            };
-            worker.leave_for(action)
+            let hands = Hands::new(http, &bench.job(permission), events, Answers::default());
+            hands.leave_for(action)
         };
         let looks = Action::Run {
             command: "git log".into(),

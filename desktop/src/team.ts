@@ -1,5 +1,5 @@
 import { LANE_STEP } from './layout';
-import type { LibraryAgent, PermissionMode, ProviderInfo, Role, Stage, TeamDesign, Workflow } from './types';
+import type { LibraryAgent, LocalModel, PermissionMode, ProviderInfo, Role, Stage, TeamDesign, Workflow } from './types';
 
 /** A team of one: the architect decides for itself what help to bring in. */
 export function emptyTeam(provider: string): TeamDesign {
@@ -52,6 +52,27 @@ export function runByArbor(agent: LibraryAgent, provider: string): boolean {
  * is otherwise named. Its model is then that local model's name.
  */
 export const LOCAL = 'local';
+
+/** The local models that can be given work or lead a team: switched on, with nothing known to be wrong. */
+export function usableLocal(models: LocalModel[]): LocalModel[] {
+  return models.filter((model) => model.enabled && !model.problem);
+}
+
+/** Whether a local model leads the team, rather than one of the providers' CLIs. */
+export function ledLocally(team: TeamDesign): boolean {
+  return team.provider === LOCAL;
+}
+
+/** A provider's name in full, where a team or agent says what it runs on: a local model is "A local model". */
+export function providerLabel(providers: ProviderInfo[], id: string): string {
+  return id === LOCAL ? 'A local model' : (providers.find((p) => p.id === id)?.label ?? id);
+}
+
+/** What leads a team in as little room as possible: "Claude 2", or "Local · gemma" for a local model. */
+export function shortLead(providers: ProviderInfo[], team: TeamDesign): string {
+  const provider = shortProvider(providers, team.provider);
+  return ledLocally(team) && team.architect_model ? `${provider} · ${team.architect_model}` : provider;
+}
 
 /** What a library agent runs on, in a few words: "Codex · gpt-small · low", "the feature's own". */
 export function agentRunsOn(agent: LibraryAgent, providers: ProviderInfo[]): string {
@@ -267,6 +288,15 @@ export function moveTeam(team: TeamDesign, provider: string, sameKind = false): 
 }
 
 /**
+ * The team moved to lead from `to`. A local model has no default to fall back on, so a team
+ * moved to one starts on the first local model that can lead.
+ */
+export function moveLead(team: TeamDesign, providers: ProviderInfo[], to: string, local: LocalModel[]): TeamDesign {
+  const moved = moveTeam(team, to, kindOf(providers, to) === kindOf(providers, team.provider));
+  return to === LOCAL && moved !== team ? { ...moved, architect_model: usableLocal(local)[0]?.name ?? null } : moved;
+}
+
+/**
  * The team a feature gets by following a workflow, on the provider chosen for the feature. The
  * library agents every feature is given (`given`) join the workflow's own. Mirrors `team_for`
  * in `arbor-core`'s `workflow`.
@@ -381,6 +411,11 @@ export function rememberFolder(folder: string): void {
  * outside it.
  */
 export function permissionChoices(kind: string): { mode: PermissionMode; title: string; line: string; body: string }[] {
+  if (kind === LOCAL) {
+    return permissionChoices('claude').map((choice) =>
+      choice.mode === 'default' ? { ...choice, body: 'Agents ask before editing files or running commands.' } : choice,
+    );
+  }
   if (kind === 'codex') {
     return [
       {

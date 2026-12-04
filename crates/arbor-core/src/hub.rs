@@ -2136,10 +2136,7 @@ impl State {
     /// Set up another account of the CLI whose usual provider is called `kind`, and begin
     /// signing in to it.
     fn add_account(&mut self, kind: &str) {
-        let Some(usual) = self
-            .provider(kind)
-            .filter(|usual| usual.name() == usual.kind())
-        else {
+        let Some(usual) = self.cli(kind).filter(|usual| usual.name() == usual.kind()) else {
             return;
         };
         let taken = |id: &str| {
@@ -2194,7 +2191,7 @@ impl State {
             );
         }
         self.sign_ins.remove(id);
-        let provider = self.provider(id);
+        let provider = self.cli(id);
         self.config
             .providers
             .retain(|provider| provider.name() != id);
@@ -2256,8 +2253,7 @@ impl State {
         if models.is_empty() {
             return;
         }
-        let (Some(provider), Some(messages)) = (self.provider(&name), self.messages.upgrade())
-        else {
+        let (Some(provider), Some(messages)) = (self.cli(&name), self.messages.upgrade()) else {
             return;
         };
         let Some(asking) = provider.usual_efforts(models) else {
@@ -2287,8 +2283,7 @@ impl State {
 
     /// Ask one provider's CLI how much of its limits is used, if it can say without a turn.
     fn check_limits(&self, name: &str) {
-        let (Some(provider), Some(messages)) = (self.provider(name), self.messages.upgrade())
-        else {
+        let (Some(provider), Some(messages)) = (self.cli(name), self.messages.upgrade()) else {
             return;
         };
         let Some(asking) = provider.limits() else {
@@ -2324,8 +2319,7 @@ impl State {
 
     /// Ask one provider's CLI what it offers.
     fn check_provider(&mut self, name: &str) {
-        let (Some(provider), Some(messages)) = (self.provider(name), self.messages.upgrade())
-        else {
+        let (Some(provider), Some(messages)) = (self.cli(name), self.messages.upgrade()) else {
             return;
         };
         let describing = provider.describe();
@@ -2339,7 +2333,7 @@ impl State {
         if self.sign_ins.contains_key(name) {
             return;
         }
-        let Some(provider) = self.provider(name) else {
+        let Some(provider) = self.cli(name) else {
             return;
         };
         let Some(command) = provider.sign_in() else {
@@ -2431,7 +2425,17 @@ impl State {
         }
     }
 
+    /// What runs agents under the name `name`: a CLI, or with "local" the local models that
+    /// can lead a team, as they are set up right now.
     fn provider(&self, name: &str) -> Option<Arc<dyn Provider>> {
+        if name == crate::local::PROVIDER {
+            return self.local_lead();
+        }
+        self.cli(name)
+    }
+
+    /// The CLI called `name`: one of those that are signed in to, checked and listed.
+    fn cli(&self, name: &str) -> Option<Arc<dyn Provider>> {
         self.config
             .providers
             .iter()
@@ -2460,6 +2464,11 @@ impl State {
         // From here on, with the agents its team uses from the library among its workers, as
         // the library has them today.
         let card = self.staffed(&card);
+        // A team a local model leads: which one, and whether it can.
+        let lead_model = match card.team.provider == crate::local::PROVIDER {
+            true => Some(self.lead_model(&card.title, card.team.architect_model.as_deref())?),
+            false => None,
+        };
         let Some(provider) = self.provider(&card.team.provider) else {
             return Err(format!(
                 "Cannot start \"{}\": it is set to run on \"{}\", which this copy of Arbor \
@@ -2526,6 +2535,15 @@ impl State {
             }
         }
         let mut spec = card.spec();
+        // A local model that leads has no sub-agents of its own: every worker is reached
+        // through Arbor, the ones of its own on a local model.
+        if let Some(lead) = &lead_model {
+            spec.model = Some(lead.clone());
+            spec.outside = std::mem::take(&mut spec.outside)
+                .into_iter()
+                .map(|role| local::under_local_lead(role, lead))
+                .collect();
+        }
         // What a worker could be moved to, should one say its task needs more than it has.
         spec.models = self
             .providers
@@ -2664,9 +2682,14 @@ impl State {
             }
         }
         let own = spec.instructions.take().unwrap_or_default();
-        let elsewhere = outside::brief(&elsewhere).unwrap_or_default();
-        // What help an architect with no team can bring in, and that it is to spend less.
-        let help = if alone && reaches_arbor {
+        let elsewhere = match lead_model {
+            Some(_) => outside::for_a_lead(&elsewhere),
+            None => outside::brief(&elsewhere),
+        }
+        .unwrap_or_default();
+        // What help an architect with no team can bring in, and that it is to spend less. A
+        // local model that leads costs nothing, and is not told to spend less.
+        let help = if alone && reaches_arbor && lead_model.is_none() {
             let known = self
                 .providers
                 .iter()
@@ -3427,6 +3450,9 @@ impl State {
 
     /// What people call the provider named `name`, or failing that its name.
     fn label_of(&self, name: &str) -> String {
+        if name == crate::local::PROVIDER {
+            return "a local model".to_owned();
+        }
         self.provider(name)
             .map_or_else(|| name.to_owned(), |provider| provider.label().to_owned())
     }
@@ -3483,12 +3509,12 @@ impl State {
         card.team.architect_effort = effort.clone();
         if !same_kind {
             // The names of one CLI's models mean nothing to another: its workers run on the
-            // architect's until they are given models of the new one.
+            // architect's until they are given models of the new one. A worker on a local model
+            // keeps it, whoever leads.
             for worker in &mut card.team.workers {
-                let elsewhere = worker
-                    .runs_on
-                    .as_deref()
-                    .is_some_and(|on| !on.trim().is_empty() && on != provider);
+                let elsewhere = worker.runs_on.as_deref().is_some_and(|on| {
+                    !on.trim().is_empty() && (on != provider || on == crate::local::PROVIDER)
+                });
                 if !elsewhere {
                     worker.model = None;
                     worker.effort = None;
@@ -3947,7 +3973,7 @@ impl State {
     /// A CLI has said what it made of the tool servers it was asked to try.
     fn servers_tried(&mut self, attempt: u64, provider: &str, reports: Vec<ServerReport>) {
         let label = self
-            .provider(provider)
+            .cli(provider)
             .map_or_else(|| provider.to_owned(), |known| known.label().to_owned());
         let order: Vec<&str> = self.config.providers.iter().map(|p| p.name()).collect();
         for server in &self.board.servers {
@@ -4210,6 +4236,10 @@ impl State {
                 .unwrap_or_default(),
         };
         let mut team = TeamDesign {
+            // A local model that leads is the one model it is: it goes with the provider.
+            architect_model: from
+                .filter(|from| from.team.provider == crate::local::PROVIDER)
+                .and_then(|from| from.team.architect_model.clone()),
             provider,
             // As a feature made by hand starts out: with the library agents every one gets.
             library: self.board.agents_for_every_feature(),
@@ -4223,6 +4253,12 @@ impl State {
             choose if choose.eq_ignore_ascii_case("choose") => team.choose_workflow = true,
             name => match workflow::named(&self.board.workflows, name) {
                 Some(found) => {
+                    // A workflow a local model leads is led by it wherever it is used: it costs
+                    // nothing, and a CLI in its place would.
+                    if found.team.provider == crate::local::PROVIDER {
+                        team.provider = found.team.provider.clone();
+                        team.architect_model = None;
+                    }
                     let same = self.same_kind(&found.team.provider, &team.provider);
                     team = found.team_for(&team, same);
                     if let Some(problem) = team.problem(&self.board.agents) {
@@ -4565,6 +4601,19 @@ impl State {
                     },
                 );
             }
+        };
+        // The workers of a team a local model leads run on a local model unless set to run
+        // on a CLI: the one each names, or the lead's.
+        let role = match card.team.provider == crate::local::PROVIDER {
+            true => {
+                let lead = self
+                    .lead_model(&card.title, card.team.architect_model.as_deref())
+                    .ok()
+                    .or_else(|| card.team.architect_model.clone())
+                    .unwrap_or_default();
+                local::under_local_lead(role, &lead)
+            }
+            false => role,
         };
         let name = role.name.as_str();
         let on = role.runs_on.clone().unwrap_or_default();
@@ -5971,6 +6020,7 @@ mod tests {
 
     mod agent_library;
     mod images;
+    mod local_lead;
     mod local_models;
     mod moving_providers;
     mod scheduled_agents;

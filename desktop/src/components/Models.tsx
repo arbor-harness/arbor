@@ -2,6 +2,8 @@
 
 import { useState } from 'react';
 import { effortName, effortsFor, findModel, modelLine, namedModels, pinnedVersions, versionName } from '../models';
+import { useStore } from '../store';
+import { usableLocal } from '../team';
 import type { ModelChoice } from '../types';
 
 const OTHER = '\u0000other';
@@ -109,6 +111,37 @@ export function EffortPicker({ models, model, inherited, value, unset = 'Default
           {effortName(level)}
         </option>
       ))}
+    </select>
+  );
+}
+
+interface LocalPickerProps {
+  value: string | null;
+  /** What choosing nothing means here, when it means something. */
+  unset?: string;
+  onChange(name: string | null): void;
+  label?: string;
+}
+
+/** The local models that can lead a team. One chosen that cannot any more still shows, so that it can be seen and changed. */
+export function LocalPicker({ value, unset, onChange, label }: LocalPickerProps) {
+  const local = useStore((s) => s.local.models);
+  const usable = usableLocal(local);
+  const kept = value === null ? undefined : local.find((model) => model.name === value);
+  return (
+    <select aria-label={label} value={value ?? ''} onChange={(event) => onChange(event.target.value || null)}>
+      {(unset !== undefined || value === null) && <option value="">{unset ?? 'Choose one'}</option>}
+      {usable.map((model) => (
+        <option key={model.id} value={model.name}>
+          {model.name} ({model.model})
+        </option>
+      ))}
+      {value !== null && !usable.some((model) => model.name === value) && (
+        <option value={value}>
+          {value}
+          {kept ? (kept.enabled ? ' (not working)' : ' (switched off)') : ' (no longer set up)'}
+        </option>
+      )}
     </select>
   );
 }

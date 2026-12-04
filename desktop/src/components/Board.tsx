@@ -15,7 +15,7 @@ import { useRef, useState } from 'react';
 import { ago, count, folderName, shortModel, ticketName } from '../format';
 import { moveVerb, movesTitle, newestFirst, takenLabel, takenTitle, timeTaken, useNow } from '../moves';
 import { projectOf, projectsOf } from '../projects';
-import { planLine, shortProvider } from '../team';
+import { LOCAL, planLine, shortLead } from '../team';
 import { useStore } from '../store';
 import { COLUMNS, type Card, type Column, type RunView } from '../types';
 import { Button, ToneDot, runTone, toneLabel, workingLine } from './ui';
@@ -252,7 +252,7 @@ function CardFace({ card, run, now, lifted }: { card: Card; run: RunView | undef
         )}
         {agents > 1 && <span className="card-meta">{agents} agents</span>}
         {tokens > 0 && <span className="card-meta">{count(tokens)} tok</span>}
-        {providers.length > 1 && <span className="card-meta card-provider">{shortProvider(providers, card.team.provider)}</span>}
+        {(providers.length > 1 || card.team.provider === LOCAL) && <span className="card-meta card-provider">{shortLead(providers, card.team)}</span>}
         {card.team.architect_model && <span className="card-meta">{shortModel(card.team.architect_model)}</span>}
         {card.column === 'backlog' && !run?.live && (
           <button
