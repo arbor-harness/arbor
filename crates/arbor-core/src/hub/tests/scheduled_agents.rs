@@ -3,6 +3,8 @@
 use super::*;
 use crate::library::{AgentDraft, Place};
 use crate::schedule::{AgentJob, EARLIER_RUNS_KEPT};
+use crate::agent::Stage;
+use crate::workflow::WorkflowDraft;
 
 fn merger() -> AgentDraft {
     AgentDraft {
@@ -42,6 +44,7 @@ impl Fixture {
                 cron: "0 9 * * *".into(),
                 job: Some(AgentJob {
                     agent,
+                    workflow: None,
                     cwd: self.dir.path().display().to_string(),
                     permission_mode: PermissionMode::Bypass,
                 }),
@@ -58,6 +61,7 @@ impl Fixture {
                 cron: "0 9 * * *".into(),
                 job: Some(AgentJob {
                     agent,
+                    workflow: None,
                     cwd: folder.display().to_string(),
                     permission_mode: PermissionMode::Bypass,
                 }),
@@ -273,6 +277,7 @@ async fn a_schedule_that_cannot_run_its_agent_says_why() {
             cron: "0 9 * * *".into(),
             job: Some(AgentJob {
                 agent,
+                workflow: None,
                 cwd,
                 permission_mode: PermissionMode::Default,
             }),
@@ -493,4 +498,200 @@ async fn the_cards_of_runs_go_with_their_schedule_and_one_can_be_deleted_by_hand
     })
     .await;
     assert!(f.hub.snapshot().await.unwrap().runs.is_empty());
+}
+
+/// Build, then a review that sends the work back, on the first provider.
+fn build_then_review() -> WorkflowDraft {
+    let worker = |name: &str| Role {
+        name: name.into(),
+        description: format!("What {name} does."),
+        instructions: String::new(),
+        model: None,
+        effort: None,
+        runs_on: None,
+    };
+    let stage = |name: &str, worker: &str, back_to| Stage {
+        name: name.into(),
+        workers: vec![worker.into()],
+        back_to,
+        max_rounds: 2,
+        closing: false,
+        at: None,
+    };
+    WorkflowDraft {
+        name: "Build and review".into(),
+        description: "For changes that want a second pair of eyes.".into(),
+        team: TeamDesign {
+            architect_instructions: Some("Keep it small.".into()),
+            workers: vec![worker("builder"), worker("reviewer")],
+            stages: vec![
+                stage("Build", "builder", None),
+                stage("Review", "reviewer", Some(0)),
+            ],
+            ..TeamDesign::default()
+        },
+    }
+}
+
+impl Fixture {
+    /// Keep a workflow and return its id.
+    async fn kept_workflow(&mut self, draft: WorkflowDraft) -> u64 {
+        let name = draft.name.clone();
+        self.hub.command(Command::SaveWorkflow {
+            id: None,
+            draft,
+            request: None,
+        });
+        self.next(|change| match change {
+            Change::Workflows { workflows } => {
+                workflows.iter().find(|w| w.name == name).map(|w| w.id)
+            }
+            _ => None,
+        })
+        .await
+    }
+
+    /// A schedule that runs `workflow` on `task` in this test's folder, never asking.
+    fn team_job(&self, workflow: u64, task: &str) -> Command {
+        Command::CreateSchedule {
+            draft: ScheduleDraft {
+                card: None,
+                question: task.into(),
+                cron: "0 9 * * *".into(),
+                job: Some(AgentJob {
+                    // Whatever is said here, a schedule that runs a workflow runs no agent alone.
+                    agent: 7,
+                    workflow: Some(workflow),
+                    cwd: self.dir.path().display().to_string(),
+                    permission_mode: PermissionMode::AcceptEdits,
+                }),
+            },
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_schedule_runs_a_workflow_with_its_whole_team() {
+    let mut f = fixture();
+    let workflow = f.kept_workflow(build_then_review()).await;
+    f.hub
+        .command(f.team_job(workflow, "Bring the dependencies up to date."));
+    let made = f.schedule_when(|_| true).await;
+    let job = made.schedule.job.clone().unwrap();
+    assert_eq!(job.workflow, Some(workflow));
+    assert_eq!(job.runs_agent(), None);
+    assert_eq!(job.agent, 0);
+    let id = made.schedule.id;
+
+    // Run now: the workflow's team, as a card of its own that is kept off the board.
+    f.hub.command(Command::RunSchedule { id });
+    let at_work = f.schedule_when(|s| s.running.is_some()).await;
+    let card = at_work.running.unwrap().card.expect("a card of its own");
+    let spec = f.spawned.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(spec.cwd, f.dir.path());
+    assert_eq!(spec.permission_mode, PermissionMode::AcceptEdits);
+    // Its architect has the workflow's workers, and is told what the workflow tells it.
+    let names: Vec<&str> = spec.team.iter().map(|role| role.name.as_str()).collect();
+    assert_eq!(names, ["builder", "reviewer"]);
+    let told = spec.instructions.clone().unwrap_or_default();
+    assert!(told.contains("Keep it small."), "{told}");
+    let had = f
+        .all_cards()
+        .await
+        .into_iter()
+        .find(|c| c.id == card)
+        .unwrap();
+    assert_eq!(had.title, "Build and review");
+    assert_eq!(had.schedule, Some(id));
+    assert_eq!(had.team.workflow, Some(workflow));
+    assert_eq!(had.team.stages.len(), 2);
+    assert_eq!(had.team.stages[1].back_to, Some(0));
+    // It works in the schedule's folder itself, as a schedule's agent does.
+    assert_eq!(had.copy, None);
+
+    // When its architect hands over, the run is over and its report is kept.
+    let done = f.schedule_when(|s| s.schedule.last_run.is_some()).await;
+    assert_eq!(done.running, None);
+    let run = done.schedule.last_run.unwrap();
+    assert!(run.delivered, "{}", run.note);
+    assert_eq!(run.card, Some(card));
+    assert!(run.report.is_some());
+    f.gone_quiet(card).await;
+
+    // The workflow put right is what the next run is laid out by.
+    let mut changed = build_then_review();
+    changed.team.workers.truncate(1);
+    changed.team.stages.truncate(1);
+    f.hub.command(Command::SaveWorkflow {
+        id: Some(workflow),
+        draft: changed,
+        request: None,
+    });
+    f.next(|change| match change {
+        Change::Workflows { workflows } => {
+            Some(()).filter(|()| workflows[0].team.workers.len() == 1)
+        }
+        _ => None,
+    })
+    .await;
+    let again = f.run_through(id, Some(card)).await;
+    let spec = f.spawned.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(spec.team.len(), 1);
+    assert_ne!(again.card, Some(card));
+
+    // A workflow that is deleted takes the schedules that ran it with it, and their runs.
+    f.hub.command(Command::DeleteWorkflow { id: workflow });
+    f.next(|change| match change {
+        Change::Schedules { schedules } => Some(()).filter(|()| schedules.is_empty()),
+        _ => None,
+    })
+    .await;
+    let left = f.all_cards().await;
+    assert!(left.iter().all(|c| c.schedule.is_none()), "{left:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_schedule_cannot_be_made_for_a_workflow_that_is_not_there() {
+    let mut f = fixture();
+    f.hub.command(f.team_job(41, "Tidy up."));
+    assert!(f.notice().await.contains("workflow is no longer there"));
+    assert!(f.hub.snapshot().await.unwrap().schedules.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_schedule_is_changed_and_keeps_what_it_reported() {
+    let mut f = fixture();
+    let agent = f.library_agent(merger()).await;
+    let workflow = f.kept_workflow(build_then_review()).await;
+    f.hub.command(f.job(agent, "Merge what is approved."));
+    let id = f.schedule_when(|_| true).await.schedule.id;
+    let first = f.run_through(id, None).await;
+    assert!(first.delivered);
+
+    // The same schedule, now a workflow's on another task at another time.
+    let Command::CreateSchedule { mut draft } = f.team_job(workflow, "  Review what was merged. ")
+    else {
+        unreachable!()
+    };
+    draft.cron = "30 8 * * 1".into();
+    f.hub.command(Command::UpdateSchedule { id, draft });
+    let changed = f
+        .schedule_when(|s| s.schedule.cron == "30 8 * * 1")
+        .await
+        .schedule;
+    assert_eq!(changed.id, id);
+    assert_eq!(changed.question, "Review what was merged.");
+    assert_eq!(changed.job.as_ref().unwrap().workflow, Some(workflow));
+    assert!(changed.enabled);
+    assert_eq!(changed.last_run, Some(first));
+
+    // What cannot be a schedule is refused, and it stays as it was.
+    let Command::CreateSchedule { mut draft } = f.team_job(workflow, "Review.") else {
+        unreachable!()
+    };
+    draft.cron = "whenever".into();
+    f.hub.command(Command::UpdateSchedule { id, draft });
+    assert!(f.notice().await.contains("not a schedule Arbor understands"));
+    let kept = f.hub.snapshot().await.unwrap().schedules;
+    assert_eq!(kept[0].schedule.cron, "30 8 * * 1");
 }

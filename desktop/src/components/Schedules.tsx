@@ -1,11 +1,11 @@
-// What is done on a timer: a question put to a session, or an agent from the library run on a
-// task of its own. For each: what, when, and how the last time went.
+// What is done on a timer: a task given to a workflow's whole team or to one agent from the
+// library, or a question put to a session. For each: what, when, and how the last time went.
 
-import { Bot, CalendarClock, ChevronDown, ChevronRight, ExternalLink, FolderOpen, Play, Plus, Square, Trash2 } from 'lucide-react';
+import { Bot, CalendarClock, ChevronDown, ChevronRight, ExternalLink, FolderOpen, Pencil, Play, Plus, Square, Trash2, Workflow as WorkflowIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import { agentRunsOn, firstProvider, kindOf, permissionChoices, rememberedFolder, rememberedMode } from '../team';
-import type { LibraryAgent, PermissionMode, ProviderInfo, Schedule, ScheduleRun } from '../types';
+import type { LibraryAgent, PermissionMode, ProviderInfo, Schedule, ScheduleRun, Workflow } from '../types';
 import { Modal } from './Dialogs';
 import { SpeechArea, useAfterSpeech, useKept } from './Dictation';
 import { Prose } from './Prose';
@@ -16,12 +16,33 @@ const PRESETS: { label: string; cron: string }[] = [
   { label: 'Every hour', cron: '0 * * * *' },
   { label: 'Every day at 9:00', cron: '0 9 * * *' },
   { label: 'Weekdays at 9:00', cron: '0 9 * * 1-5' },
+  { label: 'Mondays at 9:00', cron: '0 9 * * 1' },
+  { label: 'Every night at 1:00', cron: '0 1 * * *' },
 ];
+
+/** What a schedule does: gives a task to a workflow's team, or to one agent, or asks a session. */
+type Does = 'workflow' | 'agent' | 'ask';
+
+function does(schedule: Schedule): Does {
+  if (!schedule.job) return 'ask';
+  return schedule.job.workflow != null ? 'workflow' : 'agent';
+}
+
+/** A workflow's team in a line: who is in it, and the order it works in. */
+function teamLine(workflow: Workflow, agents: LibraryAgent[]): string {
+  const team = workflow.team;
+  const names = [...team.workers.map((w) => w.name), ...team.library.map((id) => agents.find((a) => a.id === id)?.name).filter((name): name is string => !!name)];
+  const who = names.length === 0 ? 'An architect alone' : `An architect with ${names.join(', ')}`;
+  const order = team.stages.map((stage) => stage.name).join(' → ');
+  return order ? `${who}. Stages: ${order}.` : `${who}.`;
+}
 
 export function Schedules() {
   const schedules = useStore((s) => s.schedules);
-  const nothingToSchedule = useStore((s) => s.cards.length === 0 && s.agents.length === 0);
-  const [creating, setCreating] = useState(false);
+  const nothingToSchedule = useStore((s) => s.cards.length === 0 && s.agents.length === 0 && s.workflows.length === 0);
+  // The form that is open: for a new schedule, or to change the one with this id.
+  const [form, setForm] = useState<'new' | number | null>(null);
+  const changing = schedules.find((schedule) => schedule.id === form);
   const now = useNow(schedules.some((schedule) => schedule.running !== null));
 
   return (
@@ -29,9 +50,9 @@ export function Schedules() {
       <header className="page-head">
         <div>
           <h1>Schedules</h1>
-          <p className="page-sub">Run an agent from your library on a timer, or put a question to a feature’s session as if you had typed it there.</p>
+          <p className="page-sub">Give a task to a workflow’s whole team on a timer, or to one agent from your library, or put a question to a feature’s session as if you had typed it there.</p>
         </div>
-        <Button variant="primary" icon={<Plus size={15} />} disabled={nothingToSchedule} onClick={() => setCreating(true)}>
+        <Button variant="primary" icon={<Plus size={15} />} disabled={nothingToSchedule} onClick={() => setForm('new')}>
           New schedule
         </Button>
       </header>
@@ -42,23 +63,27 @@ export function Schedules() {
             <CalendarClock size={26} />
             <p>
               {nothingToSchedule
-                ? 'Add an agent to the library, or create a feature on the board, first. A schedule runs an agent or asks a feature’s session.'
-                : 'Nothing is scheduled. For example: run an agent every hour that merges the pull requests that are approved, or ask a session for a status summary every morning.'}
+                ? 'Lay out a workflow, add an agent to the library, or create a feature on the board, first. A schedule runs a workflow or an agent, or asks a feature’s session.'
+                : 'Nothing is scheduled. For example: run your build-and-review workflow every night on the open tickets, run an agent every hour that merges the pull requests that are approved, or ask a session for a status summary every morning.'}
             </p>
           </div>
         )}
         {schedules.map((schedule) => (
-          <ScheduleRow key={schedule.id} schedule={schedule} now={now} />
+          <ScheduleRow key={schedule.id} schedule={schedule} now={now} onChange={() => setForm(schedule.id)} />
         ))}
       </div>
-      {creating && <NewSchedule onClose={() => setCreating(false)} />}
+      {form === 'new' && <ScheduleForm onClose={() => setForm(null)} />}
+      {changing && <ScheduleForm key={changing.id} changing={changing} onClose={() => setForm(null)} />}
     </div>
   );
 }
 
-function ScheduleRow({ schedule, now }: { schedule: Schedule; now: number }) {
+function ScheduleRow({ schedule, now, onChange }: { schedule: Schedule; now: number; onChange(): void }) {
   const card = useStore((s) => s.cards.find((c) => c.id === schedule.card));
   const agent = useStore((s) => s.agents.find((a) => a.id === schedule.job?.agent));
+  const workflow = useStore((s) => s.workflows.find((w) => w.id === schedule.job?.workflow));
+  const agents = useStore((s) => s.agents);
+  const kind = does(schedule);
   const send = useStore((s) => s.send);
   const open = useStore((s) => s.open);
   const ask = useStore((s) => s.ask);
@@ -66,7 +91,8 @@ function ScheduleRow({ schedule, now }: { schedule: Schedule; now: number }) {
   const [showing, setShowing] = useState(false);
   const job = schedule.job;
   // What its agent may do with nobody there to ask, in the words the form that makes one uses.
-  const leave = job && permissionChoices(kindOf(providers, agent?.provider ?? firstProvider(providers))).find((choice) => choice.mode === job.permission_mode);
+  const runsOn = (kind === 'workflow' ? workflow?.team.provider : agent?.provider) || firstProvider(providers);
+  const leave = job && permissionChoices(kindOf(providers, runsOn)).find((choice) => choice.mode === job.permission_mode);
   const last = schedule.last_run;
   const running = schedule.running;
   const runs = (last ? 1 : 0) + schedule.earlier_runs.length;
@@ -85,9 +111,15 @@ function ScheduleRow({ schedule, now }: { schedule: Schedule; now: number }) {
         <div className="schedule-meta">
           {job ? (
             <>
-              <button type="button" className="schedule-session" title="Open the library of agents" onClick={() => open({ kind: 'agents' })}>
-                <Bot size={12} /> <span className="mono">{agent?.name ?? 'an agent that is gone'}</span>
-              </button>
+              {kind === 'workflow' ? (
+                <button type="button" className="schedule-session" title={workflow ? `${teamLine(workflow, agents)} Open the workflows.` : 'Open the workflows'} onClick={() => open({ kind: 'workflows' })}>
+                  <WorkflowIcon size={12} /> <span className="mono">{workflow?.name ?? 'a workflow that is gone'}</span>
+                </button>
+              ) : (
+                <button type="button" className="schedule-session" title="Open the library of agents" onClick={() => open({ kind: 'agents' })}>
+                  <Bot size={12} /> <span className="mono">{agent?.name ?? 'an agent that is gone'}</span>
+                </button>
+              )}
               <span className="mono schedule-folder" title={job.cwd}>
                 {shortFolder(job.cwd)}
               </span>
@@ -123,12 +155,12 @@ function ScheduleRow({ schedule, now }: { schedule: Schedule; now: number }) {
           </Button>
         )}
         {running?.card != null && (
-          <Button small icon={<ExternalLink size={12} />} onClick={() => open({ kind: 'feature', card: running.card! })} title="Open the agent's session while it works">
+          <Button small icon={<ExternalLink size={12} />} onClick={() => open({ kind: 'feature', card: running.card! })} title={kind === 'workflow' ? 'Open the team’s session while it works' : 'Open the agent’s session while it works'}>
             Watch
           </Button>
         )}
         {running ? (
-          <Button small icon={<Square size={10} fill="currentColor" />} onClick={() => send({ type: 'stop_schedule', id: schedule.id })} title="Stop the agent. The schedule stays.">
+          <Button small icon={<Square size={10} fill="currentColor" />} onClick={() => send({ type: 'stop_schedule', id: schedule.id })} title="Stop this run. The schedule stays.">
             Stop
           </Button>
         ) : (
@@ -136,6 +168,9 @@ function ScheduleRow({ schedule, now }: { schedule: Schedule; now: number }) {
             {job ? 'Run now' : 'Ask now'}
           </Button>
         )}
+        <button type="button" className="icon-btn" aria-label="Change this schedule" title="Change what it does, or when" onClick={onChange}>
+          <Pencil size={14} />
+        </button>
         <button
           type="button"
           className="icon-btn"
@@ -145,7 +180,7 @@ function ScheduleRow({ schedule, now }: { schedule: Schedule; now: number }) {
             ask({
               title: 'Delete this schedule?',
               body: job
-                ? `"${schedule.question}" will no longer be run${running ? ', and the agent at work on it now is stopped' : ''}. What it reported goes with it.`
+                ? `"${schedule.question}" will no longer be run${running ? ', and the run at work on it now is stopped' : ''}. What it reported goes with it.`
                 : `"${schedule.question}" will no longer be asked.`,
               action: 'Delete',
               danger: true,
@@ -228,50 +263,67 @@ function Run({ run, folder }: { run: ScheduleRun; folder: string }) {
   );
 }
 
-function NewSchedule({ onClose }: { onClose(): void }) {
+/** The form a schedule is made with, or with `changing` the one it is changed with. */
+function ScheduleForm({ changing, onClose }: { changing?: Schedule; onClose(): void }) {
   const cards = useStore((s) => s.cards);
   const agents = useStore((s) => s.agents);
+  const workflows = useStore((s) => s.workflows);
   const providers = useStore((s) => s.providers);
   const defaultCwd = useStore((s) => s.defaultCwd);
   const backend = useStore((s) => s.backend);
   const send = useStore((s) => s.send);
   const open = useStore((s) => s.open);
   const view = useStore((s) => s.view);
-  // Running an agent is what is offered first, wherever there is one to run.
-  const [runs, setRuns] = useState(agents.length > 0);
-  const [card, setCard] = useState<number>(view.kind === 'feature' ? view.card : (cards[0]?.id ?? 0));
-  const [agent, setAgent] = useState<number>(agents[0]?.id ?? 0);
-  const [cwd, setCwd] = useState(() => rememberedFolder() || defaultCwd);
-  const [mode, setMode] = useState<PermissionMode>(rememberedMode);
+  // A workflow is what is offered first, wherever there is one to run: then an agent alone.
+  const [kind, setKind] = useState<Does>(() => (changing ? does(changing) : workflows.length > 0 ? 'workflow' : agents.length > 0 ? 'agent' : 'ask'));
+  const [card, setCard] = useState<number>(changing?.card ?? (view.kind === 'feature' ? view.card : (cards[0]?.id ?? 0)));
+  const [agent, setAgent] = useState<number>(changing?.job?.agent || (agents[0]?.id ?? 0));
+  const [workflow, setWorkflow] = useState<number>(changing?.job?.workflow ?? workflows[0]?.id ?? 0);
+  const [cwd, setCwd] = useState(() => changing?.job?.cwd ?? (rememberedFolder() || defaultCwd));
+  const [mode, setMode] = useState<PermissionMode>(() => changing?.job?.permission_mode ?? rememberedMode());
   // Kept, so that words arriving after the form has gone still reach what it creates.
-  const [question, setQuestion, asked] = useKept('');
-  const [cron, setCron] = useState(PRESETS[2].cron);
+  const [question, setQuestion, asked] = useKept(changing?.question ?? '');
+  const [cron, setCron] = useState(changing?.cron ?? PRESETS[2].cron);
   const fields = cron.trim().split(/\s+/).filter(Boolean).length;
   const chosen = cards.find((c) => c.id === card);
   const picked = agents.find((a) => a.id === agent);
-  const target = runs ? picked !== undefined && cwd.trim() !== '' : chosen !== undefined;
+  const laidOut = workflows.find((w) => w.id === workflow);
+  const runs = kind !== 'ask';
+  // What there is to pick from, for what it does.
+  const some = kind === 'workflow' ? workflows.length > 0 : kind === 'agent' ? agents.length > 0 : cards.length > 0;
+  const target = kind === 'workflow' ? laidOut !== undefined && cwd.trim() !== '' : kind === 'agent' ? picked !== undefined && cwd.trim() !== '' : chosen !== undefined;
   const fits = fields === 5 && target;
   const ready = question.trim() !== '' && fits;
+  // The CLI its permissions are those of: the workflow's, or the agent's.
+  const runsOn = (kind === 'workflow' ? laidOut?.team.provider : picked?.provider) || firstProvider(providers);
   // Pressed while still talking, it goes ahead once the last words are in: also when the form
   // was closed meanwhile, unless by Cancel.
-  const [create, waiting, speech] = useAfterSpeech(() => {
+  const [save, waiting, speech] = useAfterSpeech(() => {
     if (!fits || asked.current.trim() === '') return;
     const what = { question: asked.current.trim(), cron: cron.trim() };
-    send({
-      type: 'create_schedule',
-      draft: runs ? { ...what, card: null, job: { agent, cwd: cwd.trim(), permission_mode: mode } } : { ...what, card, job: null },
-    });
+    const job = { cwd: cwd.trim(), permission_mode: mode };
+    const draft =
+      kind === 'workflow'
+        ? { ...what, card: null, job: { ...job, agent: 0, workflow } }
+        : kind === 'agent'
+          ? { ...what, card: null, job: { ...job, agent, workflow: null } }
+          : { ...what, card, job: null };
+    send(changing ? { type: 'update_schedule', id: changing.id, draft } : { type: 'create_schedule', draft });
     if (!speech.left()) onClose();
   });
   const cancel = () => {
     speech.drop();
     onClose();
   };
+  const goTo = (page: 'workflows' | 'agents') => {
+    onClose();
+    open({ kind: page });
+  };
 
   return (
     <Modal
       wide
-      title="New schedule"
+      title={changing ? 'Change schedule' : 'New schedule'}
       onClose={onClose}
       footer={
         <>
@@ -281,75 +333,92 @@ function NewSchedule({ onClose }: { onClose(): void }) {
             disabled={!ready || waiting !== null}
             icon={waiting !== null ? <Spinner size={13} /> : undefined}
             aria-busy={waiting !== null}
-            onClick={create}
+            onClick={save}
           >
-            Create schedule
+            {changing ? 'Save changes' : 'Create schedule'}
           </Button>
         </>
       }
     >
       <div className="field">
         <span className="field-label">What it does</span>
-        <div className="choices">
-          <button type="button" className={`choice ${runs ? 'is-selected' : ''}`} aria-pressed={runs} onClick={() => setRuns(true)}>
-            <span className="choice-title">Run an agent</span>
-            <span className="choice-body">An agent from your library is started afresh each time, does its task in a folder, and leaves a report here.</span>
+        <div className="choices choices-three">
+          <button type="button" className={`choice ${kind === 'workflow' ? 'is-selected' : ''}`} aria-pressed={kind === 'workflow'} onClick={() => setKind('workflow')}>
+            <span className="choice-title">Run a workflow</span>
+            <span className="choice-body">A whole team is started afresh each time: an architect with the workflow’s agents, working through its stages. It leaves a report here.</span>
           </button>
-          <button type="button" className={`choice ${runs ? '' : 'is-selected'}`} aria-pressed={!runs} onClick={() => setRuns(false)}>
+          <button type="button" className={`choice ${kind === 'agent' ? 'is-selected' : ''}`} aria-pressed={kind === 'agent'} onClick={() => setKind('agent')}>
+            <span className="choice-title">Run one agent</span>
+            <span className="choice-body">One agent from your library, alone, for a small chore. It does its task in a folder and leaves a report here.</span>
+          </button>
+          <button type="button" className={`choice ${kind === 'ask' ? 'is-selected' : ''}`} aria-pressed={kind === 'ask'} onClick={() => setKind('ask')}>
             <span className="choice-title">Ask a session</span>
             <span className="choice-body">A question is delivered to a feature’s session as if you had typed it there, and answered in that conversation.</span>
           </button>
         </div>
       </div>
 
-      {runs && agents.length === 0 && (
+      {kind === 'workflow' && workflows.length === 0 && (
+        <p className="field-problem">
+          There are no workflows yet.{' '}
+          <button type="button" className="schedule-session" onClick={() => goTo('workflows')}>
+            Lay one out in Workflows
+          </button>
+          , then schedule it here.
+        </p>
+      )}
+      {kind === 'agent' && agents.length === 0 && (
         <p className="field-problem">
           The library has no agents yet.{' '}
-          <button
-            type="button"
-            className="schedule-session"
-            onClick={() => {
-              onClose();
-              open({ kind: 'agents' });
-            }}
-          >
+          <button type="button" className="schedule-session" onClick={() => goTo('agents')}>
             Add one in Agents
           </button>
           , then schedule it here.
         </p>
       )}
-      {!runs && cards.length === 0 && <p className="field-problem">There is no feature to ask yet. Create one on the board first.</p>}
+      {kind === 'ask' && cards.length === 0 && <p className="field-problem">There is no feature to ask yet. Create one on the board first.</p>}
 
-      {runs && agents.length > 0 && (
-        <>
-          <Field label="Agent" hint={picked ? ranOn(picked, providers) : undefined}>
-            <select value={agent} onChange={(e) => setAgent(Number(e.target.value))}>
-              {agents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}: {a.description}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Folder" hint="The agent works inside this folder, as it is: not in a copy.">
-            <div className="row">
-              <input value={cwd} onChange={(e) => setCwd(e.target.value)} spellCheck={false} className="mono" />
-              {backend?.pickFolder && (
-                <Button
-                  icon={<FolderOpen size={14} />}
-                  onClick={async () => {
-                    const folder = await backend.pickFolder!();
-                    if (folder) setCwd(folder);
-                  }}
-                >
-                  Browse
-                </Button>
-              )}
-            </div>
-          </Field>
-        </>
+      {kind === 'workflow' && some && (
+        <Field label="Workflow" hint={laidOut ? `${teamLine(laidOut, agents)} Each run uses the workflow and its agents as they are then, so what you put right there is right here.` : undefined}>
+          <select value={workflow} onChange={(e) => setWorkflow(Number(e.target.value))}>
+            {workflows.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}: {w.description}
+              </option>
+            ))}
+          </select>
+        </Field>
       )}
-      {!runs && cards.length > 0 && (
+      {kind === 'agent' && some && (
+        <Field label="Agent" hint={picked ? ranOn(picked, providers) : undefined}>
+          <select value={agent} onChange={(e) => setAgent(Number(e.target.value))}>
+            {agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}: {a.description}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+      {runs && some && (
+        <Field label="Folder" hint={`${kind === 'workflow' ? 'The team works' : 'The agent works'} inside this folder, as it is: not in a copy. What it changes is changed there.`}>
+          <div className="row">
+            <input value={cwd} onChange={(e) => setCwd(e.target.value)} spellCheck={false} className="mono" />
+            {backend?.pickFolder && (
+              <Button
+                icon={<FolderOpen size={14} />}
+                onClick={async () => {
+                  const folder = await backend.pickFolder!();
+                  if (folder) setCwd(folder);
+                }}
+              >
+                Browse
+              </Button>
+            )}
+          </div>
+        </Field>
+      )}
+      {kind === 'ask' && some && (
         <Field label="Session to ask" hint={chosen && !chosen.session ? 'This feature has not been started yet. The question can only be delivered once it has.' : undefined}>
           <select value={card} onChange={(e) => setCard(Number(e.target.value))}>
             {cards.map((c) => (
@@ -361,20 +430,29 @@ function NewSchedule({ onClose }: { onClose(): void }) {
         </Field>
       )}
 
-      {runs ? (
+      {kind === 'workflow' && (
+        <Field label="Task" hint="What the team is given each time, as a feature’s brief would be, with what it reported the time before. It sees nothing else.">
+          <SpeechArea autoFocus rows={3} value={question} onValue={setQuestion} placeholder="Take the oldest open ticket labelled ready, build it, and open a pull request. If none is ready, say so and stop." />
+        </Field>
+      )}
+      {kind === 'agent' && (
         <Field label="Task" hint="What it is given each time, with its own standing instructions and what it reported the time before. It sees nothing else.">
           <SpeechArea autoFocus rows={3} value={question} onValue={setQuestion} placeholder="Merge the open pull requests that are approved and mergeable. Leave the others alone." />
         </Field>
-      ) : (
+      )}
+      {kind === 'ask' && (
         <Field label="Question" hint="Delivered to the session's architect as a message. If its agents are stopped, the session is reopened first.">
           <SpeechArea autoFocus rows={3} value={question} onValue={setQuestion} placeholder="Summarise what changed since yesterday and anything that is blocked." />
         </Field>
       )}
 
-      {runs && agents.length > 0 && (
-        <Field label="Permissions" hint="Nobody is there to ask when it runs. Whatever it would have asked about is refused, and its report says so.">
+      {runs && some && (
+        <Field
+          label="Permissions"
+          hint={`Nobody is there to ask when it runs. Whatever ${kind === 'workflow' ? 'the team' : 'it'} would have asked about is refused, and the run’s steps say so.${kind === 'workflow' ? ' A run has three hours.' : ' A run has 45 minutes.'}`}
+        >
           <select value={mode} onChange={(e) => setMode(e.target.value as PermissionMode)}>
-            {permissionChoices(kindOf(providers, picked?.provider ?? firstProvider(providers))).map((choice) => (
+            {permissionChoices(kindOf(providers, runsOn)).map((choice) => (
               <option key={choice.mode} value={choice.mode}>
                 {choice.mode === 'default' ? 'Only what your CLI settings already allow' : choice.line}
               </option>
@@ -394,7 +472,7 @@ function NewSchedule({ onClose }: { onClose(): void }) {
         </div>
         <input className="mono" spellCheck={false} value={cron} onChange={(e) => setCron(e.target.value)} aria-label="Cron expression" />
         <span className={`field-hint ${fields === 5 ? '' : 'tone-red'}`}>
-          Cron format, in this computer's local time: minute, hour, day of month, month, day of week. Schedules only run while Arbor is open.
+          Pick one above, or write your own in cron format, in this computer’s local time: minute, hour, day of month, month, day of week. Schedules only run while Arbor is open.
         </span>
       </div>
     </Modal>

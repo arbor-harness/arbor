@@ -14,6 +14,12 @@
 //!
 //! An agent on a local model has no session of its own to show: the application runs it, and
 //! keeps only its report and what it did.
+//!
+//! A schedule that runs a workflow has a run of the same kind, with the workflow's team in
+//! the lone agent's place: the card is laid out by the workflow as a feature that picked it
+//! is, and its architect takes the task through the workflow's stages with its workers. The
+//! run is over when the architect hands over after the last stage, and has longer to get
+//! there than one agent has.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -35,6 +41,10 @@ use crate::transcript::Entry;
 const TOLD_EVERY: Duration = Duration::from_secs(1);
 /// The most of one step that is kept, in characters.
 const MOST_OF_A_STEP: usize = 160;
+
+/// How long a workflow's team has for one run: several agents, working in stages, need more
+/// than the one agent a schedule otherwise runs.
+const TEAM_DEADLINE_SECS: u64 = 3 * 60 * 60;
 
 /// How a step begins that the agent asked leave for and was refused.
 const REFUSED: &str = "Refused, with nobody there to ask";
@@ -116,9 +126,13 @@ impl State {
         }
         if let Err(why) = self.start_job(schedule) {
             let note = format!("Not started: {why}");
+            let what = match schedule.job.as_ref().and_then(|job| job.workflow) {
+                Some(_) => "workflow",
+                None => "agent",
+            };
             self.notify(
                 NoticeLevel::Warn,
-                &format!("A scheduled agent was not run. {why}"),
+                &format!("A scheduled {what} was not run. {why}"),
             );
             self.ran(schedule.id, ScheduleRun::noted(now_ms(), false, note));
         }
@@ -129,6 +143,9 @@ impl State {
         let Some(job) = &schedule.job else {
             return Err("This schedule runs no agent.".to_owned());
         };
+        if let Some(workflow) = job.workflow {
+            return self.start_team_job(schedule, job, workflow);
+        }
         let Some(agent) = self.board.agent(job.agent).cloned() else {
             return Err("Its agent is no longer in the library.".to_owned());
         };
@@ -162,32 +179,76 @@ impl State {
                 agent.name
             ));
         }
-        self.start_card_job(schedule, job, &agent, on)
+        let chosen = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
+        // The agent alone, as the library has it now. With no model picked, its CLI's own
+        // default, as for a feature's architect.
+        let team = TeamDesign {
+            provider: on,
+            architect_model: chosen(&agent.model),
+            architect_effort: chosen(&agent.effort),
+            architect_instructions: chosen(&Some(agent.instructions.trim().to_owned())),
+            ..TeamDesign::default()
+        };
+        self.start_card_job(schedule, job, &agent.name, team, outside::DEADLINE_SECS)
     }
 
-    /// Make the card a run of `schedule` is had as, and start `agent` as its lead on `on`.
+    /// Run a schedule's workflow: its team, laid out as the workflow has it now, on the
+    /// provider the workflow names, or where that one is gone on the first CLI that is ready.
+    fn start_team_job(
+        &mut self,
+        schedule: &Schedule,
+        job: &AgentJob,
+        workflow: u64,
+    ) -> Result<(), String> {
+        let Some(workflow) = self.board.workflow(workflow).cloned() else {
+            return Err("Its workflow is no longer there.".to_owned());
+        };
+        if !Path::new(&job.cwd).is_dir() {
+            return Err(format!("The folder {} does not exist.", job.cwd));
+        }
+        let named = workflow.team.provider.clone();
+        let on = match self.provider(&named) {
+            Some(_) => named.clone(),
+            None => self
+                .providers
+                .iter()
+                .find(|known| known.status == ProviderStatus::Ready)
+                .or(self.providers.first())
+                .map(|known| known.id.clone())
+                .unwrap_or_default(),
+        };
+        if self.provider(&on).is_none() {
+            return Err(format!(
+                "\"{named}\", which the workflow {} runs on, is not available.",
+                workflow.name
+            ));
+        }
+        // Its models are names of the CLI it was made for, and mean nothing to another.
+        let same_kind = self.same_kind(&named, &on);
+        let onto = TeamDesign {
+            provider: on,
+            ..TeamDesign::default()
+        };
+        let team = workflow.team_for(&onto, same_kind);
+        self.start_card_job(schedule, job, &workflow.name, team, TEAM_DEADLINE_SECS)
+    }
+
+    /// Make the card a run of `schedule` is had as, and start `team` on its task: one agent
+    /// alone as its lead, or a workflow's architect with its workers. `name` is what is run.
     fn start_card_job(
         &mut self,
         schedule: &Schedule,
         job: &AgentJob,
-        agent: &LibraryAgent,
-        on: String,
+        name: &str,
+        team: TeamDesign,
+        deadline_secs: u64,
     ) -> Result<(), String> {
-        let chosen = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
         let card = self.board.add(CardDraft {
             images: Vec::new(),
-            title: agent.name.clone(),
+            title: name.to_owned(),
             description: schedule.task(),
             cwd: job.cwd.clone(),
-            // The agent alone, as the library has it now. With no model picked, its CLI's own
-            // default, as for a feature's architect.
-            team: TeamDesign {
-                provider: on,
-                architect_model: chosen(&agent.model),
-                architect_effort: chosen(&agent.effort),
-                architect_instructions: chosen(&Some(agent.instructions.trim().to_owned())),
-                ..TeamDesign::default()
-            },
+            team,
             permission_mode: job.permission_mode,
             ticket: None,
         });
@@ -211,7 +272,7 @@ impl State {
         let Some(generation) = generation else {
             let why = self.last_said(card);
             self.remove_card(card);
-            return Err(format!("{} could not be started. {why}", agent.name)
+            return Err(format!("{name} could not be started. {why}")
                 .trim()
                 .to_owned());
         };
@@ -232,7 +293,7 @@ impl State {
         // However long it goes on, it is stopped when its time is up.
         let (messages, id) = (self.messages.clone(), schedule.id);
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(outside::DEADLINE_SECS)).await;
+            tokio::time::sleep(Duration::from_secs(deadline_secs)).await;
             if let Some(messages) = messages.upgrade() {
                 let _ = messages.send(Message::JobOverdue {
                     schedule: id,
@@ -447,11 +508,12 @@ impl State {
             .schedules
             .iter()
             .find(|saved| saved.id == schedule)
-            .and_then(|saved| self.board.agent(saved.job.as_ref()?.agent))
-            .map_or_else(
-                || "A scheduled agent".to_owned(),
-                |agent| agent.name.clone(),
-            );
+            .and_then(|saved| saved.job.as_ref())
+            .and_then(|job| match job.workflow {
+                Some(workflow) => self.board.workflow(workflow).map(|w| w.name.clone()),
+                None => self.board.agent(job.agent).map(|agent| agent.name.clone()),
+            })
+            .unwrap_or_else(|| "A scheduled agent".to_owned());
         if outcome.is_err() && !job.stopped {
             self.notify(
                 NoticeLevel::Warn,

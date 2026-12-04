@@ -11,7 +11,7 @@ use crate::images::{self, Image};
 use crate::library::{self, LibraryAgent};
 use crate::local::LocalModel;
 use crate::own_copy::OwnCopy;
-use crate::schedule::{Schedule, ScheduleDraft};
+use crate::schedule::{AgentJob, Schedule, ScheduleDraft};
 use crate::servers::Server;
 use crate::shipped::Shipped;
 use crate::workflow::Workflow;
@@ -690,7 +690,7 @@ impl Board {
         };
         let gone = self.agents.remove(at);
         self.schedules
-            .retain(|schedule| schedule.job.as_ref().is_none_or(|job| job.agent != id));
+            .retain(|schedule| schedule.job.as_ref().and_then(AgentJob::runs_agent) != Some(id));
         for card in &mut self.cards {
             if !card.team.library.contains(&id) {
                 continue;
@@ -753,6 +753,9 @@ impl Board {
     pub fn remove_workflow(&mut self, id: u64) -> bool {
         let before = self.workflows.len();
         self.workflows.retain(|workflow| workflow.id != id);
+        // A schedule that ran it has nothing left to run.
+        self.schedules
+            .retain(|schedule| schedule.job.as_ref().and_then(|job| job.workflow) != Some(id));
         for card in &mut self.cards {
             if card.team.workflow == Some(id) {
                 card.team.workflow = None;

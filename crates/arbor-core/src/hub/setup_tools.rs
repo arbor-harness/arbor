@@ -9,8 +9,8 @@
 //! so what it may do without asking is settled when the schedule is made; one that is asked
 //! to do more than its maker may is made switched off, for the person to switch on, and a
 //! caller cannot run or change a schedule that reaches further than it does itself. It can
-//! change the agent such a schedule runs, and the schedule is then switched off until the
-//! person, who is told, switches it on. Whatever a schedule made here says, to an agent or to a
+//! change the agent or the workflow such a schedule runs, and the schedule is then switched
+//! off until the person, who is told, switches it on. Whatever a schedule made here says, to an agent or to a
 //! session, is said as the words of whoever made it and not as the person's.
 
 use std::path::Path;
@@ -247,8 +247,9 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "list_schedules",
             description: "List what Arbor does on a timer: each schedule's id, when it comes \
-                          due, whether it runs an agent from the library on a task or puts a \
-                          question to a feature's session, and how its last run went.",
+                          due, whether it runs an agent from the library or a workflow's \
+                          whole team on a task, or puts a question to a feature's session, \
+                          and how its last run went.",
             input: nothing(),
         },
         ToolSpec {
@@ -260,23 +261,27 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "add_schedule",
-            description: "Have something done on a timer, while Arbor is open. Either run an \
-                          agent from the library on a task of its own (give agent): it starts \
-                          afresh each time in the folder, with nobody there to ask, so what \
-                          it may do is settled here and the rest is refused, and its last \
-                          words are kept as its report. Or put a question to a feature's \
-                          session (give feature), where its architect answers and may act on \
-                          it. Each run spends the person's subscription, so choose the timing \
+            description: "Have something done on a timer, while Arbor is open. One of three. \
+                          Run a workflow on a task (give workflow): its whole team, an \
+                          architect with the workflow's workers, library agents and stages, \
+                          starts afresh each time in the folder. Or run one agent from the \
+                          library on a task of its own (give agent), alone. Either way nobody \
+                          is there to ask, so what may be done is settled here and the rest \
+                          is refused, and the last words are kept as the report. Or put a \
+                          question to a feature's session (give feature), where its architect \
+                          answers and may act on it. Each run spends the person's \
+                          subscription, a team's more than one agent's, so choose the timing \
                           with care.",
             input: json!({
                 "type": "object",
                 "properties": {
                     "cron": { "type": "string", "description": "When: a five-field cron expression (minute hour day-of-month month day-of-week) in this computer's local time, such as \"0 9 * * 1-5\" for weekdays at 9:00." },
-                    "task": { "type": "string", "description": "The agent's task, or the question for the session. Complete in itself: it is all that is said each time." },
+                    "task": { "type": "string", "description": "The task for the workflow's team or the agent, or the question for the session. Complete in itself: it is all that is said each time." },
+                    "workflow": workflow.clone(),
                     "agent": agent,
-                    "folder": { "type": "string", "description": "The folder the agent works in, as a full path. Left out, your feature's project folder." },
+                    "folder": { "type": "string", "description": "The folder the team or the agent works in, as a full path. Left out, your feature's project folder." },
                     "permissions": { "type": "string", "enum": ["plan", "default", "accept_edits", "bypass"], "description": "What the agent may do without asking: plan (read only), default (what the person's CLI lets it), accept_edits (also change files), bypass (anything). Left out, what you may yourself. Asked for more than that, the schedule is made switched off, for the person to switch on." },
-                    "feature": { "type": "string", "description": "The feature whose session is asked, by its id from list_features, instead of an agent." },
+                    "feature": { "type": "string", "description": "The feature whose session is asked, by its id from list_features, instead of a workflow or an agent." },
                 },
                 "required": ["cron", "task"],
                 "additionalProperties": false,
@@ -442,7 +447,7 @@ impl State {
             "remove_agent" => self.remove_agent(arguments),
             "list_workflows" => Ok(self.list_workflows()),
             "add_workflow" => self.add_workflow(caller, arguments),
-            "update_workflow" => self.update_workflow(arguments),
+            "update_workflow" => self.update_workflow(caller, arguments),
             "remove_workflow" => self.remove_workflow(arguments),
             "list_schedules" => Ok(self.list_schedules()),
             "get_schedule" => self
@@ -763,10 +768,7 @@ impl State {
             .schedules
             .iter()
             .filter(|schedule| {
-                schedule
-                    .job
-                    .as_ref()
-                    .is_some_and(|job| job.agent == agent.id)
+                schedule.job.as_ref().and_then(AgentJob::runs_agent) == Some(agent.id)
             })
             .map(|schedule| schedule.id.to_string())
             .collect();
@@ -869,10 +871,7 @@ impl State {
             .board
             .schedules
             .iter()
-            .filter(|schedule| {
-                schedule.job.as_ref().is_some_and(|job| job.agent == was.id)
-                    && self.beyond(caller, schedule)
-            })
+            .filter(|schedule| self.runs_agent(schedule, was.id) && self.beyond(caller, schedule))
             .map(|schedule| schedule.id)
             .collect();
         let provider = choice(arguments, "provider", was.provider.clone());
@@ -920,7 +919,7 @@ impl State {
             || draft.effort != was.effort;
         self.save_agent(Some(was.id), draft)?;
         let held = match does_otherwise {
-            true => self.hold_schedules(caller, &was.name, &wider),
+            true => self.hold_schedules(caller, &format!("The agent \"{}\"", was.name), &wider),
             false => 0,
         };
         let mut said = "Changed. A team already at work has the agent as it was when the team \
@@ -955,10 +954,26 @@ impl State {
         Ok(said)
     }
 
-    /// Switch off the schedules in `wider`, whose agent `name` the caller has just changed and
-    /// which reach further than the caller does, and tell the person, who alone can switch
-    /// them on again. Says how many were on.
-    fn hold_schedules(&mut self, caller: Caller, name: &str, wider: &[u64]) -> usize {
+    /// Whether `schedule` runs the library agent `agent`: alone, or in the team of the
+    /// workflow it runs.
+    fn runs_agent(&self, schedule: &Schedule, agent: u64) -> bool {
+        let Some(job) = &schedule.job else {
+            return false;
+        };
+        match job.workflow {
+            Some(workflow) => self
+                .board
+                .workflow(workflow)
+                .is_some_and(|workflow| workflow.team.library.contains(&agent)),
+            None => job.agent == agent,
+        }
+    }
+
+    /// Switch off the schedules in `wider`, which run `what` (an agent or a workflow, as it
+    /// is called at the start of a sentence) that the caller has just changed and which reach
+    /// further than the caller does, and tell the person, who alone can switch them on again.
+    /// Says how many were on.
+    fn hold_schedules(&mut self, caller: Caller, what: &str, wider: &[u64]) -> usize {
         if wider.is_empty() {
             return 0;
         }
@@ -982,14 +997,14 @@ impl State {
             NoticeLevel::Info,
             &match held {
                 0 => format!(
-                    "The agent \"{name}\" was changed by {who}. A schedule that is switched off \
-                     runs it with leave to do more without asking than {who} has, so look at \
-                     the agent before you switch it on, under Schedules."
+                    "{what} was changed by {who}. A schedule that is switched off runs it with \
+                     leave to do more without asking than {who} has, so look at the change \
+                     before you switch it on, under Schedules."
                 ),
                 _ => format!(
-                    "The agent \"{name}\" was changed by {who}. A schedule runs it with leave \
-                     to do more without asking than {who} has, so it is switched off until you \
-                     have looked at the agent and switch it on, under Schedules."
+                    "{what} was changed by {who}. A schedule runs it with leave to do more \
+                     without asking than {who} has, so it is switched off until you have \
+                     looked at the change and switch it on, under Schedules."
                 ),
             },
         );
@@ -999,7 +1014,9 @@ impl State {
     fn remove_agent(&mut self, arguments: &Value) -> Result<String, String> {
         let agent = self.agent_named(&arguments["agent"])?;
         let (id, name) = (agent.id, agent.name.clone());
-        let ran = |schedule: &&Schedule| schedule.job.as_ref().is_some_and(|job| job.agent == id);
+        let ran = |schedule: &&Schedule| {
+            schedule.job.as_ref().and_then(AgentJob::runs_agent) == Some(id)
+        };
         let schedules = self.board.schedules.iter().filter(ran).count();
         self.delete_agent(id);
         Ok(format!(
@@ -1193,8 +1210,20 @@ impl State {
         Ok(said)
     }
 
-    fn update_workflow(&mut self, arguments: &Value) -> Result<String, String> {
+    fn update_workflow(&mut self, caller: Caller, arguments: &Value) -> Result<String, String> {
         let was = self.workflow_named(&arguments["workflow"])?.clone();
+        // What a workflow lays out is what a schedule's team does with that schedule's leave,
+        // so a schedule that reaches further than the caller is held once it is changed.
+        let wider: Vec<u64> = self
+            .board
+            .schedules
+            .iter()
+            .filter(|schedule| {
+                schedule.job.as_ref().and_then(|job| job.workflow) == Some(was.id)
+                    && self.beyond(caller, schedule)
+            })
+            .map(|schedule| schedule.id)
+            .collect();
         let parts = [
             "name",
             "description",
@@ -1243,10 +1272,35 @@ impl State {
                 .to_owned(),
             team,
         };
+        // Its name and what it is said to be for change nothing a schedule's run does.
+        let does_otherwise = draft.team != was.team;
         self.save_workflow(Some(was.id), draft)?;
+        let held = match does_otherwise {
+            true => {
+                self.hold_schedules(caller, &format!("The workflow \"{}\"", was.name), &wider)
+            }
+            false => 0,
+        };
         let mut said = "Changed. Features made from here on are laid out by it as it is now; \
                         the ones already made keep the team they have."
             .to_owned();
+        if !wider.is_empty() && does_otherwise {
+            said.push_str(&format!(
+                "\n\nNote: {} runs this workflow with leave to do more without asking than you \
+                 have yourself, so {} until the person has seen the change and switches it on, \
+                 under Schedules. Tell them so.",
+                match wider.len() {
+                    1 => "a schedule".to_owned(),
+                    many => format!("{many} schedules"),
+                },
+                match (wider.len(), held) {
+                    (1, 0) => "it stays switched off",
+                    (_, 0) => "they stay switched off",
+                    (1, _) => "it is switched off",
+                    _ => "they are switched off",
+                }
+            ));
+        }
         for note in notes {
             said.push_str(&format!("\n\nNote: {note}"));
         }
@@ -1256,9 +1310,18 @@ impl State {
     fn remove_workflow(&mut self, arguments: &Value) -> Result<String, String> {
         let workflow = self.workflow_named(&arguments["workflow"])?;
         let (id, name) = (workflow.id, workflow.name.clone());
+        let ran = |schedule: &&Schedule| {
+            schedule.job.as_ref().and_then(|job| job.workflow) == Some(id)
+        };
+        let schedules = self.board.schedules.iter().filter(ran).count();
         self.delete_workflow(id);
         Ok(format!(
-            "Removed the workflow \"{name}\". The features laid out by it keep their teams."
+            "Removed the workflow \"{name}\". The features laid out by it keep their teams.{}",
+            match schedules {
+                0 => "",
+                1 => " The schedule that ran it was deleted with it.",
+                _ => " The schedules that ran it were deleted with it.",
+            }
         ))
     }
 
@@ -1311,8 +1374,16 @@ impl State {
         });
         match (&schedule.job, schedule.card) {
             (Some(job), _) => {
-                let agent = self.board.agent(job.agent).map(|agent| agent.name.clone());
-                view["runs_agent"] = json!(agent);
+                match job.workflow {
+                    Some(workflow) => {
+                        let workflow = self.board.workflow(workflow).map(|w| w.name.clone());
+                        view["runs_workflow"] = json!(workflow);
+                    }
+                    None => {
+                        let agent = self.board.agent(job.agent).map(|agent| agent.name.clone());
+                        view["runs_agent"] = json!(agent);
+                    }
+                }
                 view["folder"] = json!(job.cwd);
                 view["permissions"] = json!(job.permission_mode);
             }
@@ -1364,10 +1435,21 @@ impl State {
         let task = text(arguments, "task").unwrap_or_default().to_owned();
         let cron = text(arguments, "cron").unwrap_or_default().to_owned();
         let (agent, feature) = (&arguments["agent"], &arguments["feature"]);
+        let team = &arguments["workflow"];
         let leave = self.leave_of(caller);
-        let job = match (agent.is_null(), feature.is_null()) {
+        let job = match (agent.is_null() && team.is_null(), feature.is_null()) {
+            (false, true) if !agent.is_null() && !team.is_null() => {
+                return Err(
+                    "Give \"workflow\" to run its whole team, or \"agent\" to run one agent \
+                     alone: not both."
+                        .to_owned(),
+                );
+            }
             (false, true) => {
-                let agent = self.agent_named(agent)?.id;
+                let (agent, workflow) = match team.is_null() {
+                    true => (self.agent_named(agent)?.id, None),
+                    false => (0, Some(self.workflow_named(team)?.id)),
+                };
                 let permission_mode = match &arguments["permissions"] {
                     Value::Null => leave,
                     given => {
@@ -1395,6 +1477,7 @@ impl State {
                 }
                 Some(AgentJob {
                     agent,
+                    workflow,
                     cwd,
                     permission_mode,
                 })
@@ -1402,9 +1485,10 @@ impl State {
             (true, false) => None,
             _ => {
                 return Err(
-                    "Say what the schedule does, one of the two: \"agent\" to run an agent \
-                     from the library on the task, or \"feature\" to put the task to that \
-                     feature's session as a question."
+                    "Say what the schedule does, one of the three: \"workflow\" to run a \
+                     workflow's whole team on the task, \"agent\" to run one agent from the \
+                     library on it, or \"feature\" to put the task to that feature's session \
+                     as a question."
                         .to_owned(),
                 );
             }
@@ -1466,10 +1550,14 @@ impl State {
         let next = self.due.get(&id).map(|next| at(*next)).unwrap_or_default();
         Ok(match &made.job {
             Some(job) => format!(
-                "Made as schedule {id}: {when}, next at {next}. Each time, the agent starts \
-                 afresh in {} and may do without asking what \"{}\" allows; anything else it \
-                 asks for is refused, as nobody is there to ask. Read what it reports with \
-                 get_schedule, or try it now with run_schedule.",
+                "Made as schedule {id}: {when}, next at {next}. Each time, {} afresh in {} \
+                 and may do without asking what \"{}\" allows; anything else it asks for is \
+                 refused, as nobody is there to ask. Read what it reports with get_schedule, \
+                 or try it now with run_schedule.",
+                match job.workflow {
+                    Some(_) => "the workflow's team starts",
+                    None => "the agent starts",
+                },
                 job.cwd,
                 json!(job.permission_mode).as_str().unwrap_or_default()
             ),

@@ -52,7 +52,9 @@ impl State {
 
     pub(super) fn delete_workflow(&mut self, id: u64) {
         if self.board.remove_workflow(id) {
-            // The features laid out by it no longer say so.
+            // The features laid out by it no longer say so, and the schedules that ran it
+            // went with it: a team of theirs at work is stopped.
+            self.forget_schedules_gone();
             self.board_dirty = true;
             self.workflows_dirty = true;
         }

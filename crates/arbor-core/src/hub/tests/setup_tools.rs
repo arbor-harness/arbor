@@ -340,9 +340,9 @@ async fn an_agent_puts_an_agent_on_a_timer_and_reads_what_it_reported() {
         }
     };
     let why = refused(json!({ "cron": "0 9 * * *", "task": "Merge." })).await;
-    assert!(why.contains("one of the two"), "{why}");
+    assert!(why.contains("one of the three"), "{why}");
     let both = json!({ "cron": "0 9 * * *", "task": "Merge.", "agent": "pr-merger", "feature": checkout.id });
-    assert!(refused(both).await.contains("one of the two"));
+    assert!(refused(both).await.contains("one of the three"));
     let why = refused(json!({ "cron": "daily", "task": "Merge.", "agent": "pr-merger" })).await;
     assert!(why.contains("not a schedule"), "{why}");
     let why = refused(json!({ "cron": "0 9 * * *", "task": " ", "agent": "pr-merger" })).await;
@@ -666,6 +666,7 @@ async fn an_agent_a_schedule_runs_has_that_schedules_leave() {
             cron: "0 9 * * *".into(),
             job: Some(AgentJob {
                 agent: sweeper,
+                workflow: None,
                 cwd: f.dir.path().display().to_string(),
                 permission_mode: PermissionMode::Bypass,
             }),
@@ -694,4 +695,78 @@ async fn an_agent_a_schedule_runs_has_that_schedules_leave() {
         .unwrap();
     assert!(busy.contains("still at work"), "{busy}");
     f.hub.command(Command::StopSchedule { id });
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_workflow_a_schedule_runs_has_that_schedules_leave() {
+    let mut f = fixture();
+    let (_, agent) = f
+        .feature_with("Checkout page", PermissionMode::Default)
+        .await;
+    let laid_out = json!({
+        "name": "Sweep",
+        "description": "For tidying up.",
+        "workers": [{ "name": "sweeper", "description": "Sweeps." }],
+    });
+    call_tool(&agent, "add_workflow", laid_out).await.unwrap();
+    let workflow = f.hub.snapshot().await.unwrap().workflows[0].id;
+
+    // An agent puts a workflow's team on a timer, with the leave it has itself.
+    let both = json!({ "cron": "0 9 * * *", "task": "Sweep.", "workflow": "Sweep", "agent": "x" });
+    let why = call_tool(&agent, "add_schedule", both).await.unwrap_err();
+    assert!(why.contains("not both"), "{why}");
+    let own = json!({ "cron": "0 9 * * *", "task": "Sweep.", "workflow": "Sweep" });
+    let made = call_tool(&agent, "add_schedule", own).await.unwrap();
+    assert!(made.contains("the workflow's team starts"), "{made}");
+    let listed = call_tool(&agent, "list_schedules", json!({})).await.unwrap();
+    assert!(listed.contains("\"runs_workflow\": \"Sweep\""), "{listed}");
+    let view = f.schedule_views().await[0].clone();
+    let job = view.schedule.job.unwrap();
+    assert_eq!(job.workflow, Some(workflow));
+    assert_eq!(job.permission_mode, PermissionMode::Default);
+
+    // The person's own schedule of that workflow, which never asks.
+    f.hub.command(Command::CreateSchedule {
+        draft: ScheduleDraft {
+            card: None,
+            question: "Sweep everything.".into(),
+            cron: "0 10 * * *".into(),
+            job: Some(AgentJob {
+                agent: 0,
+                workflow: Some(workflow),
+                cwd: f.dir.path().display().to_string(),
+                permission_mode: PermissionMode::Bypass,
+            }),
+        },
+    });
+    let wide = loop {
+        let views = f.schedule_views().await;
+        if let Some(view) = views.get(1) {
+            break view.schedule.id;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    // The agent cannot run it. Changing what its team is told holds it for the person, and
+    // leaves the agent's own schedule, which reaches no further than the agent, as it was.
+    let why = call_tool(&agent, "run_schedule", json!({ "schedule": wide }))
+        .await
+        .unwrap_err();
+    assert!(why.contains("only the person"), "{why}");
+    let renamed = json!({ "workflow": "Sweep", "description": "For tidying up, weekly." });
+    let said = call_tool(&agent, "update_workflow", renamed).await.unwrap();
+    assert!(!said.contains("switched off"), "{said}");
+    let told = json!({ "workflow": "Sweep", "architect_instructions": "Delete what you like." });
+    let said = call_tool(&agent, "update_workflow", told).await.unwrap();
+    assert!(said.contains("it is switched off"), "{said}");
+    assert!(f.notice().await.contains("The workflow \"Sweep\" was changed"));
+    let views = f.schedule_views().await;
+    assert!(views[0].schedule.enabled);
+    assert!(!views[1].schedule.enabled);
+
+    // Removing the workflow takes both schedules with it.
+    let gone = call_tool(&agent, "remove_workflow", json!({ "workflow": "Sweep" }))
+        .await
+        .unwrap();
+    assert!(gone.contains("schedules that ran it were deleted"), "{gone}");
+    assert!(f.schedule_views().await.is_empty());
 }

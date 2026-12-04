@@ -149,6 +149,12 @@ pub enum Command {
     CreateSchedule {
         draft: ScheduleDraft,
     },
+    /// Change what a schedule does, or when: everything a new one is made of. Its reports and
+    /// whether it is switched on stay as they are.
+    UpdateSchedule {
+        id: u64,
+        draft: ScheduleDraft,
+    },
     SetScheduleEnabled {
         id: u64,
         enabled: bool,
@@ -1815,6 +1821,11 @@ impl State {
             }
             Command::CreateSchedule { draft } => {
                 if let Err(why) = self.create_schedule(draft) {
+                    self.notify(NoticeLevel::Error, &why);
+                }
+            }
+            Command::UpdateSchedule { id, draft } => {
+                if let Err(why) = self.change_schedule(id, draft) {
                     self.notify(NoticeLevel::Error, &why);
                 }
             }
@@ -5262,26 +5273,71 @@ impl State {
 
     /// Make a schedule, switched on, and return its id. Says why not if it cannot be made as
     /// it is.
-    fn create_schedule(&mut self, mut draft: ScheduleDraft) -> Result<u64, String> {
+    fn create_schedule(&mut self, draft: ScheduleDraft) -> Result<u64, String> {
+        let draft = self.settled_schedule(draft)?;
+        let id = self.board.add_schedule(draft);
+        self.refresh_due(id);
+        self.board_dirty = true;
+        self.schedules_dirty = true;
+        Ok(id)
+    }
+
+    /// Change schedule `id` to what `draft` says, as the person asked. What it reported stays
+    /// with it, and so does whether it is switched on. Says why not if it cannot be so.
+    fn change_schedule(&mut self, id: u64, draft: ScheduleDraft) -> Result<(), String> {
+        if !self.board.schedules.iter().any(|saved| saved.id == id) {
+            return Err("That schedule no longer exists.".to_owned());
+        }
+        let draft = self.settled_schedule(draft)?;
+        let Some(saved) = self.board.schedule_mut(id) else {
+            return Err("That schedule no longer exists.".to_owned());
+        };
+        saved.card = draft.card;
+        saved.question = draft.question;
+        saved.cron = draft.cron;
+        saved.job = draft.job;
+        // Whoever set it up, what it says and does now is as the person has it.
+        saved.made_by = None;
+        self.refresh_due(id);
+        self.board_dirty = true;
+        self.schedules_dirty = true;
+        Ok(())
+    }
+
+    /// `draft` as it is kept, or why it cannot be a schedule as it is.
+    fn settled_schedule(&self, mut draft: ScheduleDraft) -> Result<ScheduleDraft, String> {
         draft.question = draft.question.trim().to_owned();
         draft.cron = draft.cron.trim().to_owned();
         match &mut draft.job {
-            // One that runs an agent asks no session.
+            // One that runs an agent or a workflow asks no session.
             Some(job) => {
                 draft.card = None;
                 job.cwd = job.cwd.trim().to_owned();
-                if self.board.agent(job.agent).is_none() {
-                    return Err("That agent is no longer in the library.".to_owned());
+                match job.workflow {
+                    Some(workflow) => {
+                        // It runs the workflow, and no agent alone.
+                        job.agent = 0;
+                        if self.board.workflow(workflow).is_none() {
+                            return Err("That workflow is no longer there.".to_owned());
+                        }
+                    }
+                    None if self.board.agent(job.agent).is_none() => {
+                        return Err("That agent is no longer in the library.".to_owned());
+                    }
+                    None => {}
                 }
+                let runs = match job.workflow {
+                    Some(_) => "a workflow",
+                    None => "an agent",
+                };
                 if !Path::new(&job.cwd).is_dir() {
                     return Err(match job.cwd.as_str() {
-                        "" => "A schedule that runs an agent needs a folder for it to work in."
-                            .to_owned(),
+                        "" => format!("A schedule that runs {runs} needs a folder to work in."),
                         cwd => format!("The folder {cwd} does not exist."),
                     });
                 }
                 if draft.question.is_empty() {
-                    return Err("A schedule needs a task to give its agent.".to_owned());
+                    return Err(format!("A schedule that runs {runs} needs a task to give it."));
                 }
             }
             None => {
@@ -5298,11 +5354,7 @@ impl State {
         if let Some(problem) = schedule::problem(&draft.cron) {
             return Err(problem);
         }
-        let id = self.board.add_schedule(draft);
-        self.refresh_due(id);
-        self.board_dirty = true;
-        self.schedules_dirty = true;
-        Ok(id)
+        Ok(draft)
     }
 
     /// Work out afresh when a schedule next comes due, or stop waiting for it if it is off.

@@ -84,7 +84,12 @@ pub fn brief(stages: &[Stage], team: &[Role], called: impl Fn(&str) -> String) -
          stage's tasks to that stage's workers, side by side where the tasks do not depend on \
          each other, and check what comes back before the next stage begins. A worker belongs \
          to its stage: do not use it in another. Keep to the stages even when the work looks \
-         small enough to do yourself: this is how the person wants it done.\n",
+         small enough to do yourself: this is how the person wants it done.\n\nThe one \
+         exception is when there turns out to be nothing to do. If what you were asked, or \
+         your standing instructions, say when that is (the latest test run is green, no \
+         ticket is ready), find that out yourself before the first stage, with as little \
+         work as it takes. If it is so, run no stage at all: say what you found in a line \
+         or two, and stop.\n",
     );
     for (at, stage) in stages.iter().enumerate() {
         let workers = if stage.workers.is_empty() {
@@ -541,6 +546,21 @@ mod tests {
         progress.worker_started(Some("reviewer"));
         progress.worker_started(Some("implementer"));
         assert_eq!(progress.urgent(), None, "and not again");
+    }
+
+    #[test]
+    fn a_team_with_nothing_to_do_may_stop_before_its_first_stage() {
+        // The architect is told so, with the plan.
+        let told = brief(&plan(), &[], str::to_owned).unwrap();
+        assert!(told.contains("nothing to do"), "{told}");
+        assert!(told.contains("run no stage at all"), "{told}");
+
+        // It looks, with a command of its own, finds nothing to do, and stops: no stage is
+        // owed, because no stage's work was done.
+        let mut progress = Progress::new(&plan());
+        progress.turn_started();
+        progress.command_run(None);
+        assert_eq!(progress.handed_over(), Gate::Open);
     }
 
     #[test]

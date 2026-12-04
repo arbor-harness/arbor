@@ -206,15 +206,17 @@ export interface ScheduleRun {
   card: number | null;
 }
 
-/** An agent from the library, run by a schedule on a task of its own. */
+/** What a schedule runs on a task of its own: an agent from the library alone, or a workflow's whole team. */
 export interface AgentJob {
-  /** The library agent's id. */
+  /** The library agent's id. 0, and not looked at, when it runs a workflow. */
   agent: number;
+  /** The workflow's id, for a schedule that runs one: its team does the task. */
+  workflow?: number | null;
   cwd: string;
   permission_mode: PermissionMode;
 }
 
-/** Something done on a timer: a question put to a card's session, or an agent run on a task. */
+/** Something done on a timer: a question put to a card's session, or a task given to a workflow's team or to one agent. */
 export interface Schedule {
   id: number;
   /** The card whose session is asked; null for a schedule that runs an agent. */
@@ -677,6 +679,7 @@ export type Command =
   | { type: 'interrupt'; id: number }
   | { type: 'answer_approval'; id: number; request: string; allow: boolean }
   | { type: 'create_schedule'; draft: ScheduleDraft }
+  | { type: 'update_schedule'; id: number; draft: ScheduleDraft }
   | { type: 'set_schedule_enabled'; id: number; enabled: boolean }
   | { type: 'delete_schedule'; id: number }
   | { type: 'run_schedule'; id: number }

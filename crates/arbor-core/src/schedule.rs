@@ -1,5 +1,5 @@
-//! Things done on a timer: a question put to a session, or an agent from the library run on a
-//! task of its own.
+//! Things done on a timer: a question put to a session, or a task given to an agent from the
+//! library or to a workflow's whole team.
 //!
 //! When a schedule that asks comes due, its question is delivered to the session as if the
 //! person had typed it: it joins the conversation, the agent answers there, and it may act on
@@ -10,6 +10,10 @@
 //! a card of its own that is kept off the board, gives it the task, and keeps what it reports
 //! with the schedule. Nobody is there to be asked anything, so what it may do is settled when
 //! the schedule is made, and anything beyond that is refused.
+//!
+//! A schedule that runs a workflow is the same with a team in the agent's place: the card is
+//! given the workflow's team as a feature that picked it would be, so its architect has the
+//! workers, the library agents and the stages the workflow lays out.
 
 use chrono::{DateTime, TimeZone};
 use croner::Cron;
@@ -55,16 +59,33 @@ pub struct Schedule {
     pub made_by: Option<String>,
 }
 
-/// An agent from the library, run by a schedule on a task of its own.
+/// What a schedule runs on a task of its own: an agent from the library, alone, or a workflow,
+/// which is a whole team with the order it works in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentJob {
-    /// The library agent, by its id.
+    /// The library agent, by its id. Nothing, and left at 0, for a schedule that runs a
+    /// workflow: see [`AgentJob::runs_agent`].
+    #[serde(default)]
     pub agent: u64,
+    /// The workflow, by its id, for a schedule that runs one. Its team does the task: its
+    /// architect, its workers, the agents it has from the library, in its stages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<u64>,
     /// The folder it works in.
     pub cwd: String,
     /// What it may do without asking. Nobody is there to ask, so the rest is refused.
     #[serde(default)]
     pub permission_mode: PermissionMode,
+}
+
+impl AgentJob {
+    /// The library agent it runs alone, if that is what it runs.
+    pub fn runs_agent(&self) -> Option<u64> {
+        match self.workflow {
+            Some(_) => None,
+            None => Some(self.agent),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,9 +158,11 @@ impl Schedule {
     pub fn task(&self) -> String {
         let mut task = format!(
             "{}\n\n[This task was given to you automatically, by a timer {}. Nobody is watching \
-             and nobody can answer a question or approve anything, so do not wait for either: \
-             do what you can, and end with a short report of what you did, what you left and \
-             why. The report is all the person will read.]",
+             and nobody can answer a question or approve anything, so do not wait for either. \
+             If the task says when there is nothing to do, find that out first, and if it is \
+             so, stop there and say so in a line. Otherwise do what you can, and end with a \
+             short report of what you did, what you left and why. The report is all the \
+             person will read.]",
             self.question.trim(),
             self.set_up_by()
         );
@@ -288,6 +311,7 @@ mod tests {
             enabled: true,
             job: Some(AgentJob {
                 agent: 3,
+                workflow: None,
                 cwd: "/tmp".into(),
                 permission_mode: PermissionMode::Bypass,
             }),
