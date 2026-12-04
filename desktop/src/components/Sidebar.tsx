@@ -36,6 +36,11 @@ export function Sidebar() {
   const sessions = cards
     .filter((card) => runs[card.id])
     .sort((a, b) => SESSION_ORDER[a.column] - SESSION_ORDER[b.column] || a.id - b.id);
+  // A schedule's agent at work belongs to no feature, and is a session all the same for as long
+  // as it runs.
+  const schedules = useStore((s) => s.schedules);
+  const agents = useStore((s) => s.agents);
+  const jobs = schedules.filter((schedule) => schedule.job && schedule.running);
 
   // The list of projects and the foot can each be made taller or shorter by dragging the line
   // beside it. Whatever room they are given comes out of the sessions, which never go below
@@ -127,7 +132,25 @@ export function Sidebar() {
       {/* Once something beside them has been dragged, the sessions keep only their own least
           height rather than a share of the window, so that the drag has room to go. */}
       <div className="sessions" ref={sessionsRef} style={projectsHeight.style || footHeight.style ? { minHeight: SESSIONS_MIN } : undefined}>
-        {sessions.length === 0 && <p className="side-empty">Features you start show up here with their agents.</p>}
+        {sessions.length === 0 && jobs.length === 0 && <p className="side-empty">Features you start show up here with their agents.</p>}
+        {jobs.map((schedule) => (
+          <button
+            type="button"
+            key={`schedule-${schedule.id}`}
+            className={`session ${view.kind === 'schedules' ? 'is-active' : ''}`}
+            title="A schedule's agent at work. Open the schedules."
+            onClick={() => open({ kind: 'schedules' })}
+          >
+            <span className="session-mark">
+              <ToneDot tone="working" />
+            </span>
+            <span className="session-text">
+              <span className="session-title">{agents.find((agent) => agent.id === schedule.job?.agent)?.name ?? schedule.question}</span>
+              <span className="session-detail">{schedule.running?.doing ?? schedule.question}</span>
+            </span>
+            <CalendarClock size={12} className="session-kind" />
+          </button>
+        ))}
         {sessions.map((card) => {
           const run = runs[card.id];
           const tone = runTone(run);

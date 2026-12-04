@@ -334,6 +334,13 @@ body.is-resizing-rows {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* What marks a row as a schedule's agent and not a feature. */
+.session-kind {
+  flex: none;
+  margin-top: 3px;
+  color: var(--text-2);
+}
+
 .session-agents {
   flex: none;
   margin-top: 1px;
