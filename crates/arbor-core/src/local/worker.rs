@@ -1187,6 +1187,14 @@ async fn write_file(cwd: &Path, path: &str, content: &str) -> Result<String, Str
     if at.is_dir() {
         return Err(format!("{path} is a folder, not a file."));
     }
+    // A small model that means to look at a file sometimes writes it instead, with nothing,
+    // and what was in it is gone. Nothing asked of one needs a file emptied this way.
+    if content.trim().is_empty() && tokio::fs::metadata(&at).await.is_ok_and(|file| file.len() > 0) {
+        return Err(format!(
+            "{path} has something in it, and `write` with nothing in `content` would empty it. \
+             Nothing was done. To see what is in it, use `read`."
+        ));
+    }
     if let Some(folder) = at.parent() {
         tokio::fs::create_dir_all(folder)
             .await
@@ -1622,6 +1630,10 @@ mod tests {
 
         assert_eq!(write_file(cwd, "src/new/a.txt", "one\ntwo\nthree\n").await.unwrap(), "Wrote 3 lines to src/new/a.txt.");
         assert_eq!(read_file(cwd, "src/new/a.txt", 1, 400, FILE_SHOWN).await.unwrap(), "one\ntwo\nthree\n");
+        // Writing nothing over a file that has something in it is refused, and loses nothing.
+        assert!(write_file(cwd, "src/new/a.txt", "").await.unwrap_err().contains("would empty it"));
+        assert_eq!(read_file(cwd, "src/new/a.txt", 1, 400, FILE_SHOWN).await.unwrap(), "one\ntwo\nthree\n");
+        assert_eq!(write_file(cwd, "src/new/empty.txt", "").await.unwrap(), "Wrote 0 lines to src/new/empty.txt.");
         let part = read_file(cwd, "src/new/a.txt", 2, 1, FILE_SHOWN).await.unwrap();
         assert_eq!(part, "two\n[Lines 2 to 2 of 3. Read on with from_line 3.]");
         let end = read_file(cwd, "src/new/a.txt", 2, 400, FILE_SHOWN).await.unwrap();

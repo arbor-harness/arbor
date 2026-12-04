@@ -604,6 +604,10 @@ computer can do that, and what it does there costs nothing. Arbor hands it those
   under *What every architect is told about them* in the same dialog, and in each session's
   system prompt. An architect asked to suggest a team is told too, so that it proposes no
   worker for chores.
+- **Its workers hand tasks over too.** Most of a feature's test runs, searches and commits
+  are a worker's, not the architect's. So each worker of a team is told of the local models
+  after its own instructions, in fewer words, and the architect is told to say the same to
+  any helper it brings in by itself.
 - **How the work is done.** Arbor runs the local model itself: it asks the model what to do
   next, does it, and shows the model what came of it. The model has four tools: run a command,
   read a file, write one, and change one. It works in the feature's folder, and shows in the

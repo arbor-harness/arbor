@@ -158,6 +158,38 @@ async fn a_local_model_is_set_up_tried_and_told_to_every_architect() {
         .collect();
     assert!(tools.contains(&"local_task"), "{tools:?}");
 
+    // The workers of a team are told too, each after its own instructions: the chores are
+    // mostly theirs, and they see nothing of what the architect was told.
+    f.hub.command(Command::CreateCard {
+        draft: CardDraft {
+            team: TeamDesign {
+                workers: vec![crate::agent::Role {
+                    name: "builder".into(),
+                    description: "Builds things.".into(),
+                    instructions: "You only build.".into(),
+                    model: None,
+                    effort: None,
+                    runs_on: None,
+                }],
+                ..TeamDesign::default()
+            },
+            ..draft("With a team")
+        },
+        start: true,
+    });
+    f.next(|change| match change {
+        Change::Board { cards } => cards
+            .iter()
+            .find(|c| c.title == "With a team" && c.column == Column::Review)
+            .map(|_| ()),
+        _ => None,
+    })
+    .await;
+    let spec = f.spawned.lock().unwrap()[1].clone();
+    let theirs = &spec.team[0].instructions;
+    assert!(theirs.starts_with("You only build.\n\nLocal models. This computer runs"), "{theirs}");
+    assert!(theirs.contains("with the local_task tool of the arbor tools") && theirs.contains("`model`: `tiny`."), "{theirs}");
+
     // Switched off, it is told to nobody; removed, it is gone, and its key with it.
     let id = tried.models[0].model.id;
     for other in local.models.iter().filter(|model| model.model.id != id) {
@@ -178,7 +210,7 @@ async fn a_local_model_is_set_up_tried_and_told_to_every_architect() {
         _ => None,
     })
     .await;
-    let spec = f.spawned.lock().unwrap()[1].clone();
+    let spec = f.spawned.lock().unwrap()[2].clone();
     assert_eq!(spec.instructions.as_deref(), Some(PROGRESS_BRIEF));
     assert_eq!(spec.tool_servers[0].call_timeout_secs, ASK_DEADLINE.as_secs());
 

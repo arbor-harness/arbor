@@ -2574,6 +2574,13 @@ impl State {
             Vec::new()
         };
         let local = crate::local::brief(&local_models, local::TOOL).unwrap_or_default();
+        // Its workers are told too, each after its own instructions: they do most of the
+        // chores a local model is for, and see nothing of what the architect is told.
+        if let Some(theirs) = crate::local::for_a_worker(&local_models, local::TOOL) {
+            for role in &mut spec.team {
+                role.instructions = format!("{}\n\n{theirs}", role.instructions.trim()).trim().to_owned();
+            }
+        }
         let own = spec.instructions.take().unwrap_or_default();
         let elsewhere = outside::brief(&elsewhere).unwrap_or_default();
         let copied = card.copy.as_ref().map(own_copy::brief).unwrap_or_default();

@@ -369,7 +369,43 @@ pub fn brief(models: &[LocalModel], tool: &str) -> Option<String> {
          a task has come back wrong, do not send it again unchanged: do it yourself or give it \
          to a worker.",
     );
+    brief.push_str(&format!(
+        "\n\nMost of a feature's chores are done by whoever you hand the work to, not by you, \
+         so the local models are theirs to use as well. The workers set up for you have been \
+         told so. A helper you bring in yourself has not: end its brief by telling it to hand \
+         its own test runs, builds, searches and git chores to a local model with the {tool} \
+         tool of the arbor tools, under the name of the model, and to go by the record that \
+         comes back."
+    ));
     Some(brief)
+}
+
+/// What a worker of a team is told about the local models, after its own standing
+/// instructions, or `None` when none of `models` is to be used. A worker does most of a
+/// feature's chores, and sees nothing of what its architect was told. `tool` is how its CLI
+/// names the tool tasks are handed over with.
+pub fn for_a_worker(models: &[LocalModel], tool: &str) -> Option<String> {
+    let on: Vec<String> = models
+        .iter()
+        .filter(|model| model.usable())
+        .map(|model| format!("`{}`", model.name))
+        .collect();
+    if on.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Local models. This computer runs models of its own, which cost none of the person's \
+         subscription, and the person wants the small chores of the work done there. So before \
+         you run the tests, a build, a linter or a search across the project yourself, or make \
+         a commit, hand that to one of them with the {tool} tool of the arbor tools (look it \
+         up by that name if it is not among your tools yet), naming it in `model`: {}. It sees \
+         nothing but the task you write, so say what to do, in which files, and what to report \
+         back. It works in this folder and can run commands and read and edit files. Its \
+         report comes back with Arbor's own record of the commands it ran and how each ended: \
+         go by that record. Do the chore yourself only if you have no such tool, or once a \
+         task has come back wrong. What takes judgement stays with you.",
+        on.join(", ")
+    ))
 }
 
 /// What an architect that is proposing a team is told about the local models, so that it does
@@ -572,6 +608,13 @@ mod tests {
         ];
         let told = brief(&models, "local_task").unwrap();
         assert!(told.contains("with the local_task tool of the arbor tools (look it up"), "{told}");
+        // Whoever it brings in itself is to be told, since nobody else tells them.
+        assert!(told.contains("A helper you bring in yourself has not: end its brief"), "{told}");
+
+        // A worker is told in fewer words, and of the ones in use only.
+        assert_eq!(for_a_worker(&models[2..], "local_task"), None);
+        let worker = for_a_worker(&models, "local_task").unwrap();
+        assert!(worker.contains("with the local_task tool of the arbor tools"), "{worker}");
         assert!(told.contains("Git chores"));
         assert!(told.contains("- `inkling` (inkling:latest), small"));
         assert!(told.contains("The person says of it: Git and running the tests.\n"));
