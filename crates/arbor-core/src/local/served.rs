@@ -61,8 +61,18 @@ const FIND_ALSO: [&str; 7] = [
 const MOST_SHOWN: usize = 8;
 const MOST_ALSO: usize = 20;
 const MOST_NAMED: usize = 30;
-/// How much of a tool's description a look-up shows.
+/// How much of a tool's description a look-up shows, and how much when it lists a server's.
 const SUMMARY: usize = 120;
+const BRIEF: usize = 60;
+/// Words a model puts in what it looks for that say nothing of which tool it wants.
+const NOISE: [&str; 22] = [
+    "tool", "tools", "server", "servers", "mcp", "use", "using", "the", "for", "and", "with",
+    "from", "that", "this", "into", "about", "need", "want", "some", "any", "please", "can",
+];
+/// How many of a server's tools the model is told of by name before it starts, and in how
+/// many characters at most, when it looks them up.
+const HINTED: usize = 5;
+const HINT: usize = 90;
 
 /// One tool server, reached.
 pub(crate) struct Connection {
@@ -536,24 +546,36 @@ pub(crate) fn told_of(servers: &[&str]) -> Option<String> {
     ))
 }
 
-/// What the model is told of `servers`, each with how many tools it has, when it looks their
-/// tools up rather than being offered them.
-pub(crate) fn told_to_look_up(servers: &[(&str, usize)]) -> Option<String> {
+/// What the model is told of `servers`, each with the names of its tools, when it looks them
+/// up rather than being offered them: how many each has, and a few by name, for a hint of what
+/// it is for.
+pub(crate) fn told_to_look_up(servers: &[(&str, Vec<&str>)]) -> Option<String> {
     if servers.is_empty() {
         return None;
     }
     let each: Vec<String> = servers
         .iter()
-        .map(|(server, tools)| match tools {
-            1 => format!("{server} (1 tool)"),
-            _ => format!("{server} ({tools} tools)"),
+        .map(|(server, tools)| {
+            let mut hinted: Vec<&str> = Vec::new();
+            for name in tools.iter().take(HINTED) {
+                if hinted.iter().map(|name| name.len() + 2).sum::<usize>() + name.len() > HINT {
+                    break;
+                }
+                hinted.push(name);
+            }
+            match (tools.len(), hinted.is_empty()) {
+                (1, false) => format!("{server} (1 tool: {})", hinted[0]),
+                (1, true) => format!("{server} (1 tool)"),
+                (of, false) => format!("{server} ({of} tools, such as {})", hinted.join(", ")),
+                (of, true) => format!("{server} ({of} tools)"),
+            }
         })
         .collect();
     Some(format!(
         "The person set up tool servers: {}. Their tools are not listed here, to save room. \
          When one could help, call `{FIND}` with a few words on what you need. The tools it \
          finds can then be called like any other, by names that begin `{PREFIX}`.",
-        each.join(", ")
+        each.join("; ")
     ))
 }
 
@@ -583,6 +605,14 @@ fn find_definition() -> Value {
 pub(crate) fn means_find(name: &str) -> bool {
     let name = name.trim();
     name.eq_ignore_ascii_case(FIND) || FIND_ALSO.iter().any(|also| name.eq_ignore_ascii_case(also))
+}
+
+/// The words of `text`, in small letters, however short.
+fn tokens(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(str::to_lowercase)
+        .collect()
 }
 
 /// The words of `text` that are worth looking for: in small letters, and longer than two.
@@ -867,6 +897,7 @@ impl Servers {
         let mut offered = defined(&recent, false);
         if size(&offered) > share {
             offered = defined(&recent, true);
+            // The one used last stays, even if it alone is larger than the share.
             while size(&offered) > share && recent.len() > 1 {
                 recent.remove(0);
                 offered = defined(&recent, true);
@@ -903,55 +934,71 @@ impl Servers {
         if !self.looked_up {
             return told_of(&self.named());
         }
-        let counted: Vec<(&str, usize)> = self
+        let each: Vec<(&str, Vec<&str>)> = self
             .connections
             .iter()
             .enumerate()
             .map(|(at, connection)| {
-                let of = self.tools.iter().filter(|tool| tool.server == at).count();
+                let of = self
+                    .tools
+                    .iter()
+                    .filter(|tool| tool.server == at)
+                    .map(|tool| tool.tool.as_str())
+                    .collect();
                 (connection.name.as_str(), of)
             })
-            .filter(|(_, of)| *of > 0)
+            .filter(|(_, of): &(&str, Vec<&str>)| !of.is_empty())
             .collect();
-        told_to_look_up(&counted)
+        told_to_look_up(&each)
     }
 
     /// Look up the tools that answer to `query`, a few words or a server's name, and offer the
-    /// best of them from now on. Returns what the model is told: how to call those, the names
-    /// of the others, or, when none answer, the names of all of them.
+    /// best of them from now on. Returns what the model is told: how to call the ones it is
+    /// now offered, the names of the others, or, when none answer, the names of all of them.
     pub fn look_up(&mut self, query: &str) -> String {
-        // What a tool scores when it is asked for by its name, or by its server's. A word of
-        // its name scores 3, of its server's name 2, and of its description 1.
-        const BY_NAME: usize = 100;
-        const BY_SERVER: usize = 50;
         let query = query.trim();
-        let asked = words(query);
-        let server = plain(query).to_lowercase();
+        // A tool asked for by its name is all that is shown, or the few that have that name.
+        let named: Vec<usize> = (0..self.tools.len())
+            .filter(|at| {
+                let tool = &self.tools[*at];
+                tool.name.eq_ignore_ascii_case(query)
+                    || tool.answers_to(query, &self.connections[tool.server].name)
+            })
+            .collect();
+        if !named.is_empty() {
+            return self.load(&named);
+        }
+        // The servers it names, if it names any, and what else it asks for.
+        let said = tokens(query);
+        let servers: Vec<usize> = (0..self.connections.len())
+            .filter(|at| {
+                let of = tokens(&self.connections[*at].name);
+                !of.is_empty() && of.iter().all(|token| said.contains(token))
+            })
+            .collect();
+        let besides: Vec<String> = words(query)
+            .into_iter()
+            .filter(|word| !NOISE.contains(&word.as_str()))
+            .filter(|word| {
+                !servers
+                    .iter()
+                    .any(|at| tokens(&self.connections[*at].name).contains(word))
+            })
+            .collect();
+        // A word of a tool's own name scores 3, and of its description 1. A server named only
+        // narrows the tools down to its own.
         let mut scored: Vec<(usize, usize)> = self
             .tools
             .iter()
             .enumerate()
+            .filter(|(_, tool)| servers.is_empty() || servers.contains(&tool.server))
             .map(|(at, tool)| {
-                let from = &self.connections[tool.server].name;
-                // Its own name before anything, then its server's.
-                if tool.name.eq_ignore_ascii_case(query) || tool.answers_to(query, from) {
-                    return (at, BY_NAME);
-                }
-                if !server.is_empty() && plain(from).to_lowercase() == server {
-                    return (at, BY_SERVER);
-                }
-                let (name, of, description) = (
-                    words(&tool.tool),
-                    words(from),
-                    tool.description.to_lowercase(),
-                );
-                let score = asked
+                let (name, description) = (words(&tool.tool), tool.description.to_lowercase());
+                let score = besides
                     .iter()
                     .map(|asked| {
                         if name.iter().any(|word| alike(asked, word)) {
                             3
-                        } else if of.iter().any(|word| alike(asked, word)) {
-                            2
                         } else if description.contains(asked.as_str()) {
                             1
                         } else {
@@ -963,16 +1010,41 @@ impl Servers {
             })
             .filter(|(_, score)| *score > 0)
             .collect();
-        // A tool asked for by its name is all that is shown. Otherwise the best first; of those
-        // as good, the first a server lists.
-        if scored.iter().any(|(_, score)| *score == BY_NAME) {
-            scored.retain(|(_, score)| *score == BY_NAME);
-        }
+        // The best first; of those as good, the first a server lists.
         scored.sort_by_key(|(at, score)| (std::cmp::Reverse(*score), *at));
-        if scored.is_empty() {
-            return self.all_named(query);
+        match (scored.is_empty(), servers.is_empty()) {
+            (false, _) => {
+                let ranked: Vec<usize> = scored.iter().map(|(at, _)| *at).collect();
+                self.load(&ranked)
+            }
+            (true, false) => self.of_servers(&servers),
+            // Asking for nothing in particular, as `tools` does, is no failure to find it.
+            (true, true) if besides.is_empty() => self.all_named(""),
+            (true, true) => self.all_named(query),
         }
-        let shown: Vec<usize> = scored.iter().take(MOST_SHOWN).map(|(at, _)| *at).collect();
+    }
+
+    /// The size of the tools at `at`, shortened, as the model would be offered them.
+    fn size_of(&self, at: &[usize]) -> usize {
+        at.iter()
+            .map(|at| self.tools[*at].definition(true).to_string().len())
+            .sum()
+    }
+
+    /// Offer the best of `ranked` from now on, as many as there is room for and at least one,
+    /// and tell the model how to call those. The rest it is told only the names of.
+    fn load(&mut self, ranked: &[usize]) -> String {
+        let share = self.room / 6;
+        let mut loaded = 1;
+        while loaded < ranked.len().min(MOST_SHOWN) && self.size_of(&ranked[..=loaded]) <= share {
+            loaded += 1;
+        }
+        let (shown, also) = ranked.split_at(loaded);
+        // The best one ends up as the one used last.
+        for at in shown.iter().rev() {
+            self.used(*at);
+        }
+        self.offer();
         let mut told: Vec<String> = shown
             .iter()
             .map(|at| {
@@ -986,13 +1058,13 @@ impl Servers {
                 }
             })
             .collect();
-        let also: Vec<&str> = scored[shown.len()..]
-            .iter()
-            .map(|(at, _)| self.tools[*at].name.as_str())
-            .collect();
         if also.is_empty() {
             told.push("You can call the tools above from now on.".to_owned());
         } else {
+            let also: Vec<&str> = also
+                .iter()
+                .map(|at| self.tools[*at].name.as_str())
+                .collect();
             told.push(format!("Also: {}", some_of(&also, MOST_ALSO)));
             told.push(
                 "You can call the tools above from now on. To call one named under Also, look \
@@ -1000,11 +1072,36 @@ impl Servers {
                     .to_owned(),
             );
         }
-        // The best one ends up as the one used last.
-        for at in shown.iter().rev() {
-            self.used(*at);
+        told.join("\n")
+    }
+
+    /// What the model is told when it names only `servers`: their tools, a line each, and how
+    /// to see how to call one. If they all fit in the room, they are offered at once instead.
+    fn of_servers(&mut self, servers: &[usize]) -> String {
+        let of: Vec<usize> = (0..self.tools.len())
+            .filter(|at| servers.contains(&self.tools[*at].server))
+            .collect();
+        if of.len() <= MOST_SHOWN && self.size_of(&of) <= self.room / 6 {
+            return self.load(&of);
         }
-        self.offer();
+        let names: Vec<&str> = servers
+            .iter()
+            .map(|at| self.connections[*at].name.as_str())
+            .collect();
+        let mut told = vec![format!("The tools of {}:", names.join(" and "))];
+        told.extend(of.iter().take(MOST_NAMED).map(|at| {
+            let tool = &self.tools[*at];
+            match cut(&summary(&tool.description), BRIEF) {
+                about if about.is_empty() => format!("- {}", tool.tool),
+                about => format!("- {} - {about}", tool.tool),
+            }
+        }));
+        if of.len() > MOST_NAMED {
+            told.push(format!("and {} more", of.len() - MOST_NAMED));
+        }
+        told.push(format!(
+            "Call `{FIND}` with the name of the one you want, to see how to call it."
+        ));
         told.join("\n")
     }
 
@@ -1633,7 +1730,12 @@ mod tests {
         assert!(servers.looked_up() && !servers.is_empty());
         assert_eq!(names(&servers), [FIND]);
         assert_eq!(servers.named(), ["tracker"]);
-        assert!(servers.told().unwrap().contains("tracker (40 tools)"));
+        assert!(
+            servers
+                .told()
+                .unwrap()
+                .contains("tracker (40 tools, such as create_issue, list_issues, close_issue,")
+        );
 
         // With room to spare, all of them, up front.
         servers.fit(10_000_000);
@@ -1731,7 +1833,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_servers_name_shows_its_tools_and_nothing_at_all_names_every_one() {
+    async fn a_servers_name_lists_its_tools_and_nothing_at_all_names_every_one() {
         let dir = tempfile::tempdir().unwrap();
         let notes = stub::server(dir.path(), "notes", false);
         let (mut servers, _) =
@@ -1740,9 +1842,15 @@ mod tests {
         assert_eq!(servers.named(), ["tracker", "notes"]);
         assert!(
             servers.told().unwrap().starts_with(
-                "The person set up tool servers: tracker (40 tools), notes (5 tools)."
-            )
+                "The person set up tool servers: tracker (40 tools, such as create_issue, \
+                 list_issues, close_issue, add_comment, tool_0); notes (5 tools, such as \
+                 search, add_note, fail, picture, shape)."
+            ),
+            "{}",
+            servers.told().unwrap()
         );
+
+        // A server whose tools all fit is shown with them offered at once.
         let told = servers.look_up("Notes");
         assert!(
             told.starts_with(
@@ -1754,6 +1862,37 @@ mod tests {
             ),
             "{told}"
         );
+        assert_eq!(names(&servers).len(), 1 + 5);
+
+        // One whose tools do not, by name and a little of what each does, and none offered,
+        // with or without the words that say nothing.
+        let before = names(&servers);
+        for query in ["tracker", "the tracker tool server", "tracker zebra"] {
+            let told = servers.look_up(query);
+            let lines: Vec<&str> = told.lines().collect();
+            assert_eq!(lines[0], "The tools of tracker:", "{query}: {told}");
+            assert_eq!(
+                lines[1],
+                "- create_issue - Create an issue in a repository."
+            );
+            assert_eq!(lines[5], "- tool_0 - Does a thing.");
+            assert_eq!(lines.len(), 1 + 30 + 2, "{told}");
+            assert_eq!(lines[31], "and 10 more");
+            assert_eq!(
+                lines[32],
+                "Call `find_tools` with the name of the one you want, to see how to call it."
+            );
+            assert_eq!(names(&servers), before, "nothing more is offered");
+        }
+        // With more words, the server's name only narrows what they are looked for among.
+        let told = servers.look_up("tracker close");
+        assert!(told.starts_with("mcp__tracker__close_issue(title?: string) - Close one.\n"));
+        // The one whose description says it as well, after it, and nothing else.
+        assert!(told.contains("\nmcp__tracker__create_issue("), "{told}");
+        assert_eq!(told.lines().count(), 3, "{told}");
+        // And a word only in a server's name finds none of its tools.
+        let told = servers.look_up("add something to the tracker");
+        assert!(!told.contains("mcp__tracker__tool_"), "{told}");
 
         let all = servers.look_up("");
         assert!(
@@ -1770,11 +1909,51 @@ mod tests {
             "{all}"
         );
         assert!(!all.contains("string"), "no schemas: {all}");
+        assert!(
+            servers
+                .look_up("tools")
+                .starts_with("The tools of the person's")
+        );
         let before = names(&servers);
         let none = servers.look_up("zebra");
         assert!(none.starts_with("No tool answers to `zebra`."), "{none}");
         assert!(none.ends_with("with words from a name to see how to call that tool."));
         assert_eq!(names(&servers), before, "nothing more is offered");
+    }
+
+    #[tokio::test]
+    async fn a_look_up_in_little_room_says_only_the_tools_it_offers_can_be_called() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut servers, _) =
+            Servers::connect(&http(), &[at_address(many())], dir.path(), 7_000).await;
+        let told = servers.look_up("thing");
+        let with_signatures: Vec<&str> = told
+            .lines()
+            .filter(|line| line.starts_with("mcp__"))
+            .map(|line| &line[..line.find('(').unwrap()])
+            .collect();
+        assert!(
+            with_signatures.len() > 1 && with_signatures.len() < MOST_SHOWN,
+            "{told}"
+        );
+        assert_eq!(names(&servers)[1..], with_signatures);
+        assert!(size(&servers.tools()[1..]) <= 7_000 / 6);
+        let also = told
+            .lines()
+            .find(|line| line.starts_with("Also: "))
+            .unwrap();
+        assert!(also.starts_with(&format!(
+            "Also: mcp__tracker__tool_{},",
+            with_signatures.len()
+        )));
+        assert!(told.ends_with("look it up first by its name."));
+
+        // The next look-up makes room for what it shows, and what it shows is offered.
+        let told = servers.look_up("an issue");
+        for line in told.lines().filter(|line| line.starts_with("mcp__")) {
+            let name = &line[..line.find('(').unwrap()];
+            assert!(names(&servers).contains(&name.to_owned()), "{name}");
+        }
     }
 
     #[tokio::test]
@@ -1849,14 +2028,31 @@ mod tests {
                 .contains("`mcp__linear__...` from linear, `mcp__notes__...` from notes and `mcp__db__...` from db.")
         );
 
-        // When there are too many to offer, how many each server has, and how to find them.
-        assert_eq!(told_to_look_up(&[]), None);
+        // When there are too many to offer, how many each server has, a few by name, and how
+        // to find them.
+        let long = "a_tool_whose_name_is_long_enough_to_fill_the_hint";
+        let mut github = vec![
+            "create_issue",
+            "list_issues",
+            "close_issue",
+            "get_me",
+            "fork",
+        ];
+        github.extend(["merge", "search_code"]);
         assert_eq!(
-            told_to_look_up(&[("github", 41), ("db", 1)]).unwrap(),
-            "The person set up tool servers: github (41 tools), db (1 tool). Their tools are not \
+            told_to_look_up(&[
+                ("github", github),
+                ("db", vec!["query"]),
+                ("wide", vec!["one", long, long]),
+            ])
+            .unwrap(),
+            "The person set up tool servers: github (7 tools, such as create_issue, \
+             list_issues, close_issue, get_me, fork); db (1 tool: query); wide (3 tools, such \
+             as one, a_tool_whose_name_is_long_enough_to_fill_the_hint). Their tools are not \
              listed here, to save room. When one could help, call `find_tools` with a few words \
              on what you need. The tools it finds can then be called like any other, by names \
              that begin `mcp__`."
         );
+        assert_eq!(told_to_look_up(&[]), None);
     }
 }

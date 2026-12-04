@@ -654,7 +654,8 @@ impl Hands {
     /// that is a mistake of its own making: something it could put right.
     pub async fn call(&mut self, tool: &str, arguments: &str) -> (String, bool) {
         // Looking up the tools of the person's servers. Some other name for it will do too,
-        // unless one of their tools goes by that name.
+        // unless one of their tools goes by that name. A tool of theirs called `find_tools`
+        // itself is reached by the name it is offered under, `mcp__server__find_tools`.
         if !self.servers.is_empty()
             && (tool.trim() == served::FIND
                 || (served::means_find(tool) && self.servers.find(tool, true).is_none()))
@@ -3044,7 +3045,7 @@ mod tests {
         assert_eq!(offered(0), ["run", "read", "write", "edit", "find_tools"]);
         let standing = asked_model[0]["messages"][0]["content"].as_str().unwrap();
         assert!(
-            standing.contains("tool servers: tracker (41 tools).")
+            standing.contains("tool servers: tracker (41 tools, such as tool_0, tool_1,")
                 && standing.contains("call `find_tools`"),
             "{standing}"
         );
