@@ -2,7 +2,7 @@
 // library, or a question put to a session. For each: what, when, and how the last time went.
 
 import { Bot, CalendarClock, ChevronDown, ChevronRight, ExternalLink, FolderOpen, Pencil, Play, Plus, Square, Trash2, Workflow as WorkflowIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../store';
 import { agentRunsOn, firstProvider, kindOf, permissionChoices, rememberedFolder, rememberedMode } from '../team';
 import type { LibraryAgent, PermissionMode, ProviderInfo, Schedule, ScheduleRun, Workflow } from '../types';
@@ -38,7 +38,9 @@ function teamLine(workflow: Workflow, agents: LibraryAgent[]): string {
 }
 
 export function Schedules() {
-  const schedules = useStore((s) => s.schedules);
+  // A workflow's test is a schedule in hiding: shown with its workflow, not here.
+  const all = useStore((s) => s.schedules);
+  const schedules = useMemo(() => all.filter((schedule) => !schedule.trial), [all]);
   const nothingToSchedule = useStore((s) => s.cards.length === 0 && s.agents.length === 0 && s.workflows.length === 0);
   // The form that is open: for a new schedule, or to change the one with this id.
   const [form, setForm] = useState<'new' | number | null>(null);
@@ -197,7 +199,7 @@ function ScheduleRow({ schedule, now, onChange }: { schedule: Schedule; now: num
 }
 
 /** What a schedule's agent reported each time it ran, the latest first and open. */
-function Runs({ schedule, folder }: { schedule: Schedule; folder: string }) {
+export function Runs({ schedule, folder }: { schedule: Schedule; folder: string }) {
   const runs = [...schedule.earlier_runs, ...(schedule.last_run ? [schedule.last_run] : [])].reverse();
   // The run that is open, by when it started; the latest until another is chosen.
   const [chosen, setChosen] = useState<number | null>(null);
@@ -225,7 +227,7 @@ function Runs({ schedule, folder }: { schedule: Schedule; folder: string }) {
   );
 }
 
-function Run({ run, folder }: { run: ScheduleRun; folder: string }) {
+export function Run({ run, folder }: { run: ScheduleRun; folder: string }) {
   const open = useStore((s) => s.open);
   const session = useStore((s) => (run.card != null ? s.runCards.some((c) => c.id === run.card) : false));
   return (
@@ -270,7 +272,6 @@ function ScheduleForm({ changing, onClose }: { changing?: Schedule; onClose(): v
   const workflows = useStore((s) => s.workflows);
   const providers = useStore((s) => s.providers);
   const defaultCwd = useStore((s) => s.defaultCwd);
-  const backend = useStore((s) => s.backend);
   const send = useStore((s) => s.send);
   const open = useStore((s) => s.open);
   const view = useStore((s) => s.view);
@@ -401,22 +402,7 @@ function ScheduleForm({ changing, onClose }: { changing?: Schedule; onClose(): v
         </Field>
       )}
       {runs && some && (
-        <Field label="Folder" hint={`${kind === 'workflow' ? 'The team works' : 'The agent works'} inside this folder, as it is: not in a copy. What it changes is changed there.`}>
-          <div className="row">
-            <input value={cwd} onChange={(e) => setCwd(e.target.value)} spellCheck={false} className="mono" />
-            {backend?.pickFolder && (
-              <Button
-                icon={<FolderOpen size={14} />}
-                onClick={async () => {
-                  const folder = await backend.pickFolder!();
-                  if (folder) setCwd(folder);
-                }}
-              >
-                Browse
-              </Button>
-            )}
-          </div>
-        </Field>
+        <FolderField cwd={cwd} setCwd={setCwd} hint={`${kind === 'workflow' ? 'The team works' : 'The agent works'} inside this folder, as it is: not in a copy. What it changes is changed there.`} />
       )}
       {kind === 'ask' && some && (
         <Field label="Session to ask" hint={chosen && !chosen.session ? 'This feature has not been started yet. The question can only be delivered once it has.' : undefined}>
@@ -447,18 +433,12 @@ function ScheduleForm({ changing, onClose }: { changing?: Schedule; onClose(): v
       )}
 
       {runs && some && (
-        <Field
-          label="Permissions"
+        <PermissionField
+          mode={mode}
+          setMode={setMode}
+          runsOn={runsOn}
           hint={`Nobody is there to ask when it runs. Whatever ${kind === 'workflow' ? 'the team' : 'it'} would have asked about is refused, and the run’s steps say so.${kind === 'workflow' ? ' A run has three hours.' : ' A run has 45 minutes.'}`}
-        >
-          <select value={mode} onChange={(e) => setMode(e.target.value as PermissionMode)}>
-            {permissionChoices(kindOf(providers, runsOn)).map((choice) => (
-              <option key={choice.mode} value={choice.mode}>
-                {choice.mode === 'default' ? 'Only what your CLI settings already allow' : choice.line}
-              </option>
-            ))}
-          </select>
-        </Field>
+        />
       )}
 
       <div className="field">
@@ -479,6 +459,45 @@ function ScheduleForm({ changing, onClose }: { changing?: Schedule; onClose(): v
   );
 }
 
+/** The folder a run works in: typed, or picked where the app can. */
+export function FolderField({ cwd, setCwd, hint }: { cwd: string; setCwd(folder: string): void; hint: string }) {
+  const backend = useStore((s) => s.backend);
+  return (
+    <Field label="Folder" hint={hint}>
+      <div className="row">
+        <input value={cwd} onChange={(e) => setCwd(e.target.value)} spellCheck={false} className="mono" />
+        {backend?.pickFolder && (
+          <Button
+            icon={<FolderOpen size={14} />}
+            onClick={async () => {
+              const folder = await backend.pickFolder!();
+              if (folder) setCwd(folder);
+            }}
+          >
+            Browse
+          </Button>
+        )}
+      </div>
+    </Field>
+  );
+}
+
+/** What a run may do with nobody there to ask, among the choices of the CLI it runs on. */
+export function PermissionField({ mode, setMode, runsOn, hint }: { mode: PermissionMode; setMode(mode: PermissionMode): void; runsOn: string; hint: string }) {
+  const providers = useStore((s) => s.providers);
+  return (
+    <Field label="Permissions" hint={hint}>
+      <select value={mode} onChange={(e) => setMode(e.target.value as PermissionMode)}>
+        {permissionChoices(kindOf(providers, runsOn)).map((choice) => (
+          <option key={choice.mode} value={choice.mode}>
+            {choice.mode === 'default' ? 'Only what your CLI settings already allow' : choice.line}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
 /** What a scheduled agent runs on. One set to follow its feature has none here, and runs on the first CLI. */
 function ranOn(agent: LibraryAgent, providers: ProviderInfo[]): string {
   if (agent.provider !== null) return `Runs on ${agentRunsOn(agent, providers)}.`;
@@ -488,13 +507,13 @@ function ranOn(agent: LibraryAgent, providers: ProviderInfo[]): string {
 }
 
 /** A folder in little room: its last two parts. */
-function shortFolder(folder: string): string {
+export function shortFolder(folder: string): string {
   const parts = folder.split(/[\\/]/).filter(Boolean);
   return parts.length <= 2 ? folder : `…/${parts.slice(-2).join('/')}`;
 }
 
 /** The current time, refreshed often enough for "in 4 min" to stay true, and for a run under way to be seen going on. */
-function useNow(busy: boolean): number {
+export function useNow(busy: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), busy ? 1_000 : 15_000);
@@ -511,7 +530,7 @@ function until(at: number, now: number): string {
   return new Date(at).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
-function ago(at: number, now: number): string {
+export function ago(at: number, now: number): string {
   const minutes = Math.floor((now - at) / 60_000);
   if (minutes < 1) return 'Just now';
   if (minutes < 60) return `${minutes} min ago`;
@@ -520,7 +539,7 @@ function ago(at: number, now: number): string {
 }
 
 /** How long something took or has been going. */
-function lasted(ms: number): string {
+export function lasted(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);

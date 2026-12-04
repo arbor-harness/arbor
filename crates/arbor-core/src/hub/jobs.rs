@@ -127,13 +127,11 @@ impl State {
         if let Err(why) = self.start_job(schedule) {
             let note = format!("Not started: {why}");
             let what = match schedule.job.as_ref().and_then(|job| job.workflow) {
-                Some(_) => "workflow",
-                None => "agent",
+                _ if schedule.trial => "The test of the workflow was not run.",
+                Some(_) => "A scheduled workflow was not run.",
+                None => "A scheduled agent was not run.",
             };
-            self.notify(
-                NoticeLevel::Warn,
-                &format!("A scheduled {what} was not run. {why}"),
-            );
+            self.notify(NoticeLevel::Warn, &format!("{what} {why}"));
             self.ran(schedule.id, ScheduleRun::noted(now_ms(), false, note));
         }
         self.schedules_dirty = true;
@@ -503,11 +501,16 @@ impl State {
             Err(_) if job.stopped => "Stopped before it finished.".to_owned(),
             Err(why) => format!("Did not finish: {}.", why.trim().trim_end_matches('.')),
         };
-        let who = self
+        let saved = self
             .board
             .schedules
             .iter()
-            .find(|saved| saved.id == schedule)
+            .find(|saved| saved.id == schedule);
+        let how = match saved.is_some_and(|saved| saved.trial) {
+            true => "run as a test",
+            false => "run by a schedule",
+        };
+        let who = saved
             .and_then(|saved| saved.job.as_ref())
             .and_then(|job| match job.workflow {
                 Some(workflow) => self.board.workflow(workflow).map(|w| w.name.clone()),
@@ -515,10 +518,7 @@ impl State {
             })
             .unwrap_or_else(|| "A scheduled agent".to_owned());
         if outcome.is_err() && !job.stopped {
-            self.notify(
-                NoticeLevel::Warn,
-                &format!("{who}, run by a schedule: {note}"),
-            );
+            self.notify(NoticeLevel::Warn, &format!("{who}, {how}: {note}"));
         }
         let run = ScheduleRun {
             report: Some(report).filter(|report| !report.trim().is_empty()),

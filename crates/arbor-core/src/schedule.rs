@@ -57,6 +57,11 @@ pub struct Schedule {
     /// then not the person's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_by: Option<String>,
+    /// A test of a workflow: it runs only when the person asks, to see how the workflow
+    /// performs, never on its timer. It is shown with its workflow and not among the
+    /// schedules, and a workflow has one at most.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trial: bool,
 }
 
 /// What a schedule runs on a task of its own: an agent from the library, alone, or a workflow,
@@ -154,8 +159,20 @@ impl Schedule {
     }
 
     /// What the agent of a schedule that runs one is given: the task, and after it that a timer
-    /// sent it, with what its last run reported so that it can go on from there.
+    /// sent it, with what its last run reported so that it can go on from there. A test of a
+    /// workflow is the task, and that the person gave it to see how the workflow does it.
     pub fn task(&self) -> String {
+        if self.trial {
+            return format!(
+                "{}\n\n[The person gave you this task to test the workflow you and your team \
+                 follow: to see how it performs on a task like this one. Do the task once, \
+                 through the workflow's stages. Nobody is watching and nobody can answer a \
+                 question or approve anything, so do not wait for either. Do what you can, and \
+                 end with a short report of what you did, what you left and why. The report is \
+                 all the person will read.]",
+                self.question.trim()
+            );
+        }
         let mut task = format!(
             "{}\n\n[This task was given to you automatically, by a timer {}. Nobody is watching \
              and nobody can answer a question or approve anything, so do not wait for either. \
@@ -318,6 +335,7 @@ mod tests {
             last_run: None,
             earlier_runs: Vec::new(),
             made_by: None,
+            trial: false,
         };
         let first = schedule.task();
         assert!(
@@ -374,6 +392,42 @@ mod tests {
         assert!(kept.ends_with("[…cut here]"));
         assert!(kept.chars().count() < MOST_OF_A_REPORT + 20);
         assert!(schedule.task().chars().count() < MOST_SHOWN_AGAIN + 1_500);
+    }
+
+    #[test]
+    fn a_test_of_a_workflow_is_told_it_is_one_and_nothing_of_a_timer() {
+        let mut test = Schedule {
+            id: 2,
+            card: None,
+            question: " Tidy the README. ".into(),
+            cron: "0 0 1 1 *".into(),
+            enabled: false,
+            job: Some(AgentJob {
+                agent: 0,
+                workflow: Some(5),
+                cwd: "/tmp".into(),
+                permission_mode: PermissionMode::AcceptEdits,
+            }),
+            last_run: None,
+            earlier_runs: Vec::new(),
+            made_by: None,
+            trial: true,
+        };
+        test.ran(ScheduleRun {
+            report: Some("Tidied it.".into()),
+            ..ScheduleRun::noted(1, true, "Finished.".into())
+        });
+        let told = test.task();
+        assert!(told.starts_with("Tidy the README.\n\n["), "{told}");
+        assert!(told.contains("to test the workflow"), "{told}");
+        assert!(told.contains("nobody can answer a question"), "{told}");
+        for not in ["timer", "nothing to do", "The last time", "Tidied it."] {
+            assert!(!told.contains(not), "{not}: {told}");
+        }
+        // Kept as a test, and an ordinary schedule says nothing of it.
+        assert_eq!(serde_json::to_value(&test).unwrap()["trial"], true);
+        test.trial = false;
+        assert!(serde_json::to_value(&test).unwrap().get("trial").is_none());
     }
 
     #[test]

@@ -41,7 +41,7 @@ use crate::own_copy;
 use crate::plan::{Gate, PlanView};
 use crate::relay::{Relay, Told, Upstream};
 use crate::run::{Run, RunStatus};
-use crate::schedule::{self, Schedule, ScheduleDraft, ScheduleRun};
+use crate::schedule::{self, AgentJob, Schedule, ScheduleDraft, ScheduleRun};
 use crate::servers::{self, Kept, Reach, Secrets, Server, ServerDraft};
 use crate::shipped::{self, Shipped};
 use crate::signin;
@@ -169,6 +169,16 @@ pub enum Command {
     /// Stop the agent a schedule is running. The schedule itself stays as it is.
     StopSchedule {
         id: u64,
+    },
+    /// Run workflow `id` once on `task`, to see how it performs: its team, in a card kept off
+    /// the board, as a schedule runs it. The run is kept by the workflow's test, a schedule
+    /// that never comes due (see [`Schedule::trial`]), and is stopped as any schedule's is.
+    TestWorkflow {
+        id: u64,
+        task: String,
+        cwd: String,
+        #[serde(default)]
+        permission_mode: PermissionMode,
     },
     /// Look again at which providers are installed and logged in.
     CheckProviders,
@@ -1830,7 +1840,9 @@ impl State {
                 }
             }
             Command::SetScheduleEnabled { id, enabled } => {
-                if let Some(schedule) = self.board.schedule_mut(id) {
+                // A test of a workflow has no timer to switch on.
+                let schedule = self.board.schedule_mut(id).filter(|s| !s.trial);
+                if let Some(schedule) = schedule {
                     schedule.enabled = enabled;
                     self.refresh_due(id);
                     self.board_dirty = true;
@@ -1846,6 +1858,12 @@ impl State {
             }
             Command::RunSchedule { id } => self.fire(id, true),
             Command::StopSchedule { id } => self.stop_job(id),
+            Command::TestWorkflow {
+                id,
+                task,
+                cwd,
+                permission_mode,
+            } => self.test_workflow(id, task, cwd, permission_mode),
             Command::SuggestTeam {
                 request,
                 description,
@@ -5285,7 +5303,9 @@ impl State {
     /// Change schedule `id` to what `draft` says, as the person asked. What it reported stays
     /// with it, and so does whether it is switched on. Says why not if it cannot be so.
     fn change_schedule(&mut self, id: u64, draft: ScheduleDraft) -> Result<(), String> {
-        if !self.board.schedules.iter().any(|saved| saved.id == id) {
+        // A test of a workflow is changed only by testing it again.
+        let mut schedules = self.board.schedules.iter();
+        if !schedules.any(|saved| saved.id == id && !saved.trial) {
             return Err("That schedule no longer exists.".to_owned());
         }
         let draft = self.settled_schedule(draft)?;
@@ -5358,12 +5378,13 @@ impl State {
     }
 
     /// Work out afresh when a schedule next comes due, or stop waiting for it if it is off.
+    /// A test of a workflow never comes due.
     fn refresh_due(&mut self, id: u64) {
         let next = self
             .board
             .schedules
             .iter()
-            .find(|schedule| schedule.id == id && schedule.enabled)
+            .find(|schedule| schedule.id == id && schedule.enabled && !schedule.trial)
             .and_then(|schedule| schedule::next_after(&schedule.cron, &Local::now()).ok())
             .and_then(|next| u64::try_from(next.timestamp_millis()).ok());
         match next {
@@ -5410,6 +5431,69 @@ impl State {
         }
         self.board_dirty = true;
         self.schedules_dirty = true;
+    }
+
+    /// Run workflow `id` once on `task`, as its test: the schedule kept for that, made the
+    /// first time, now given this task, run by hand. One still at work is left to finish.
+    fn test_workflow(&mut self, id: u64, task: String, cwd: String, mode: PermissionMode) {
+        let Some(name) = self.board.workflow(id).map(|w| w.name.clone()) else {
+            self.notify(NoticeLevel::Warn, "That workflow is no longer there.");
+            return;
+        };
+        let task = task.trim().to_owned();
+        if task.is_empty() {
+            self.notify(
+                NoticeLevel::Warn,
+                &format!("Say what {name} is to do, to test it."),
+            );
+            return;
+        }
+        let cwd = cwd.trim().to_owned();
+        if cwd.is_empty() {
+            self.notify(
+                NoticeLevel::Warn,
+                "A test of a workflow needs a folder to work in.",
+            );
+            return;
+        }
+        let trial = |s: &Schedule| s.trial && s.job.as_ref().and_then(|j| j.workflow) == Some(id);
+        let kept = self.board.schedules.iter().find(|s| trial(s)).map(|s| s.id);
+        let schedule = match kept {
+            Some(schedule) => schedule,
+            None => {
+                let schedule = self.board.add_schedule(ScheduleDraft {
+                    card: None,
+                    question: String::new(),
+                    // Never used: a test has no timer.
+                    cron: "0 0 1 1 *".to_owned(),
+                    job: None,
+                });
+                if let Some(saved) = self.board.schedule_mut(schedule) {
+                    saved.enabled = false;
+                    saved.trial = true;
+                }
+                schedule
+            }
+        };
+        if self.jobs.contains_key(&schedule) {
+            self.notify(
+                NoticeLevel::Info,
+                &format!("The test of {name} is still at work from the last time."),
+            );
+            return;
+        }
+        if let Some(saved) = self.board.schedule_mut(schedule) {
+            saved.question = task;
+            saved.job = Some(AgentJob {
+                agent: 0,
+                workflow: Some(id),
+                cwd,
+                permission_mode: mode,
+            });
+        }
+        self.board_dirty = true;
+        self.schedules_dirty = true;
+        self.fire(schedule, true);
     }
 
     /// Deliver a scheduled question to a card's session, reopening the session if it had been

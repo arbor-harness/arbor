@@ -238,6 +238,8 @@ export interface Schedule {
   running: { since_ms: number; doing: string | null; card: number | null } | null;
   /** Who set it up with Arbor's tools, when that was not the person: "an agent of the feature …". */
   made_by?: string | null;
+  /** A workflow's test, kept as a hidden schedule owned by the workflow: not a schedule to the person. */
+  trial?: boolean;
 }
 
 export interface ScheduleDraft {
@@ -684,6 +686,7 @@ export type Command =
   | { type: 'delete_schedule'; id: number }
   | { type: 'run_schedule'; id: number }
   | { type: 'stop_schedule'; id: number }
+  | { type: 'test_workflow'; id: number; task: string; cwd: string; permission_mode: PermissionMode }
   | { type: 'check_providers' }
   | { type: 'sign_in'; provider: string }
   | { type: 'sign_in_code'; provider: string; code: string }

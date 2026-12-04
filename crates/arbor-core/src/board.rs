@@ -616,6 +616,7 @@ impl Board {
             last_run: None,
             earlier_runs: Vec::new(),
             made_by: None,
+            trial: false,
         });
         id
     }

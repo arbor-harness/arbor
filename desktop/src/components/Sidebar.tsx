@@ -25,7 +25,7 @@ export function Sidebar() {
   const projects = projectsOf(cards, added, project);
   const providers = useStore((s) => s.providers);
   const account = useStore((s) => s.account);
-  const scheduled = useStore((s) => s.schedules.filter((schedule) => schedule.enabled).length);
+  const scheduled = useStore((s) => s.schedules.filter((schedule) => schedule.enabled && !schedule.trial).length);
   const library = useStore((s) => s.agents.length);
   const workflows = useStore((s) => s.workflows.length);
   // A session that turned out to be billed per token, by provider. Worth knowing at a glance.
@@ -43,6 +43,7 @@ export function Sidebar() {
   // as it runs.
   const schedules = useStore((s) => s.schedules);
   const agents = useStore((s) => s.agents);
+  const flows = useStore((s) => s.workflows);
   const jobs = schedules.filter((schedule) => schedule.job && schedule.running && !schedule.running.card);
 
   // The list of projects and the foot can each be made taller or shorter by dragging the line
@@ -141,14 +142,14 @@ export function Sidebar() {
             type="button"
             key={`schedule-${schedule.id}`}
             className={`session ${view.kind === 'schedules' ? 'is-active' : ''}`}
-            title="A schedule's agent at work. Open the schedules."
-            onClick={() => open({ kind: 'schedules' })}
+            title={schedule.trial ? 'A workflow’s test at work. Open the workflow.' : 'A schedule’s agent at work. Open the schedules.'}
+            onClick={() => open(schedule.trial && schedule.job?.workflow != null ? { kind: 'workflow', id: schedule.job.workflow } : { kind: 'schedules' })}
           >
             <span className="session-mark">
               <ToneDot tone="working" />
             </span>
             <span className="session-text">
-              <span className="session-title">{agents.find((agent) => agent.id === schedule.job?.agent)?.name ?? schedule.question}</span>
+              <span className="session-title">{schedule.trial ? `Test of ${flows.find((w) => w.id === schedule.job?.workflow)?.name ?? 'a workflow'}` : (agents.find((agent) => agent.id === schedule.job?.agent)?.name ?? schedule.question)}</span>
               <span className="session-detail">{schedule.running?.doing ?? schedule.question}</span>
             </span>
             <CalendarClock size={12} className="session-kind" />

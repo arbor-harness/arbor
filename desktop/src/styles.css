@@ -2108,6 +2108,31 @@ select:focus {
   color: var(--text-3);
   font-size: 12px;
 }
+/* Testing a workflow: under its row, or below the team designer. */
+.workflow-test {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  max-height: 55%;
+  overflow-y: auto;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+.library > .workflow-test {
+  max-height: none;
+  margin-top: -4px;
+}
+.workflow-test h2 {
+  font-size: 14px;
+}
+.workflow-test .design-note,
+.workflow-test .design-problem {
+  margin: 0;
+}
 .library-runs > span:first-child {
   color: var(--text-2);
   font-weight: 500;

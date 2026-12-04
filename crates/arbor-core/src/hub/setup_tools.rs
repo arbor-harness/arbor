@@ -866,11 +866,13 @@ impl State {
             );
         }
         // What a schedule's agent is told is what it does with that schedule's leave, so a
-        // schedule that reaches further than the caller is held once its agent is changed.
+        // schedule that reaches further than the caller is held once its agent is changed. A
+        // test of a workflow runs only when the person asks, with the leave they give it then.
         let wider: Vec<u64> = self
             .board
             .schedules
             .iter()
+            .filter(|schedule| !schedule.trial)
             .filter(|schedule| self.runs_agent(schedule, was.id) && self.beyond(caller, schedule))
             .map(|schedule| schedule.id)
             .collect();
@@ -1213,13 +1215,15 @@ impl State {
     fn update_workflow(&mut self, caller: Caller, arguments: &Value) -> Result<String, String> {
         let was = self.workflow_named(&arguments["workflow"])?.clone();
         // What a workflow lays out is what a schedule's team does with that schedule's leave,
-        // so a schedule that reaches further than the caller is held once it is changed.
+        // so a schedule that reaches further than the caller is held once it is changed. A
+        // test of it runs only when the person asks, with the leave they give it then.
         let wider: Vec<u64> = self
             .board
             .schedules
             .iter()
             .filter(|schedule| {
-                schedule.job.as_ref().and_then(|job| job.workflow) == Some(was.id)
+                !schedule.trial
+                    && schedule.job.as_ref().and_then(|job| job.workflow) == Some(was.id)
                     && self.beyond(caller, schedule)
             })
             .map(|schedule| schedule.id)
@@ -1311,7 +1315,7 @@ impl State {
         let workflow = self.workflow_named(&arguments["workflow"])?;
         let (id, name) = (workflow.id, workflow.name.clone());
         let ran = |schedule: &&Schedule| {
-            schedule.job.as_ref().and_then(|job| job.workflow) == Some(id)
+            !schedule.trial && schedule.job.as_ref().and_then(|job| job.workflow) == Some(id)
         };
         let schedules = self.board.schedules.iter().filter(ran).count();
         self.delete_workflow(id);
@@ -1327,14 +1331,15 @@ impl State {
 
     // ---------------------------------------------------------------- schedules
 
-    /// The schedule a tool was pointed at by its `schedule` argument.
+    /// The schedule a tool was pointed at by its `schedule` argument. A test of a workflow is
+    /// the person's own, and no schedule here.
     fn schedule_named(&self, arguments: &Value) -> Result<&Schedule, String> {
         id_in(&arguments["schedule"])
             .and_then(|id| {
                 self.board
                     .schedules
                     .iter()
-                    .find(|schedule| schedule.id == id)
+                    .find(|schedule| schedule.id == id && !schedule.trial)
             })
             .ok_or_else(|| {
                 "There is no schedule with that id. Call list_schedules for the ones there are."
@@ -1419,15 +1424,16 @@ impl State {
     }
 
     fn list_schedules(&self) -> String {
-        if self.board.schedules.is_empty() {
-            return "Nothing is scheduled. Set something up with add_schedule.".to_owned();
-        }
         let schedules: Vec<Value> = self
             .board
             .schedules
             .iter()
+            .filter(|schedule| !schedule.trial)
             .map(|schedule| self.schedule_view(schedule, false))
             .collect();
+        if schedules.is_empty() {
+            return "Nothing is scheduled. Set something up with add_schedule.".to_owned();
+        }
         pretty(&json!(schedules))
     }
 

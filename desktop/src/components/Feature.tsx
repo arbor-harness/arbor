@@ -44,6 +44,11 @@ export function Feature({ card }: { card: Card }) {
   const { draft, change, flush, adopt } = useDraft(card);
   /** A run of a schedule's agent: kept off the board, with no brief or team to design. */
   const isRun = card.schedule != null;
+  /** The workflow whose test this run is, if it is one. */
+  const testOf = useStore((s) => {
+    const schedule = s.schedules.find((x) => x.id === card.schedule);
+    return schedule?.trial && schedule.job?.workflow != null ? schedule.job.workflow : null;
+  });
   const startedAt = useStore((s) => {
     const schedule = s.schedules.find((x) => x.id === card.schedule);
     return [schedule?.last_run, ...(schedule?.earlier_runs ?? [])].find((r) => r?.card === card.id)?.at_ms ?? (schedule?.running?.card === card.id ? schedule.running.since_ms : null);
@@ -109,7 +114,7 @@ export function Feature({ card }: { card: Card }) {
   return (
     <div className="feature">
       <header className="feature-head">
-        <button type="button" className="icon-btn" onClick={() => (isRun ? open({ kind: 'schedules' }) : project === null ? open({ kind: 'board' }) : openProject(projectOf(card.cwd)))} aria-label={isRun ? 'Back to the schedules' : 'Back to the board'}>
+        <button type="button" className="icon-btn" onClick={() => (isRun ? open(testOf !== null ? { kind: 'workflow', id: testOf } : { kind: 'schedules' }) : project === null ? open({ kind: 'board' }) : openProject(projectOf(card.cwd)))} aria-label={isRun ? (testOf !== null ? 'Back to the workflow' : 'Back to the schedules') : 'Back to the board'}>
           <ArrowLeft size={17} />
         </button>
         <div className="feature-title">
@@ -117,7 +122,7 @@ export function Feature({ card }: { card: Card }) {
           <div className="feature-chips">
             {isRun ? (
               <Chip title={startedAt != null ? new Date(startedAt).toLocaleString() : undefined}>
-                <CalendarClock size={11} />A run of a schedule{startedAt != null && `, started ${when(startedAt)}`}
+                <CalendarClock size={11} />{testOf !== null ? 'A test of a workflow' : 'A run of a schedule'}{startedAt != null && `, started ${when(startedAt)}`}
               </Chip>
             ) : (
               <Chip tone={card.column} title={doneAt !== null ? new Date(doneAt).toLocaleString() : undefined}>

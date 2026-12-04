@@ -2,7 +2,7 @@
 // to follow in any feature. A new feature is given one by picking it, or its architect is left
 // to choose among them when the feature starts.
 
-import { ArrowLeft, Plus, Trash2, Workflow as WorkflowIcon } from 'lucide-react';
+import { ArrowLeft, Play, Plus, Trash2, Workflow as WorkflowIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import { firstProvider, kindOf, planLine, starterTeam, teamForWorkflow, teamProblem, workersLine } from '../team';
@@ -10,6 +10,7 @@ import type { TeamDesign, Workflow, WorkflowDraft } from '../types';
 import { SpeechArea, useAfterSpeech, useKept } from './Dictation';
 import { TeamDesigner, type Part } from './Feature';
 import { Button, Field, Spinner } from './ui';
+import { TestStatus, WorkflowTest } from './WorkflowTest';
 
 export function Workflows() {
   const workflows = useStore((s) => s.workflows);
@@ -55,53 +56,70 @@ function WorkflowRow({ workflow }: { workflow: Workflow }) {
   // The features laid out by it.
   const users = useStore((s) => s.cards.filter((card) => card.team.workflow === workflow.id).length);
   const edit = () => open({ kind: 'workflow', id: workflow.id });
+  const [testing, setTesting] = useState(false);
   return (
-    <article
-      className="library-agent"
-      role="button"
-      tabIndex={0}
-      aria-label={`Open ${workflow.name}`}
-      onClick={edit}
-      onKeyDown={(event) => {
-        // Only the row itself: a key pressed on the delete button inside it is that button's.
-        if (event.target !== event.currentTarget) return;
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          edit();
-        }
-      }}
-    >
-      <div className="library-main">
-        <p className="library-name">{workflow.name}</p>
-        <p className="library-description">{workflow.description}</p>
-        <p className="workflow-plan">{planLine(workflow.team.stages)}</p>
-      </div>
-      <div className="library-runs">
-        <span>{workersLine(workflow.team, library)}</span>
-        <span>{users === 0 ? 'Not followed by any feature yet' : users === 1 ? 'Followed by 1 feature' : `Followed by ${users} features`}</span>
-      </div>
-      <div className="schedule-actions">
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={`Delete ${workflow.name}`}
-          title="Delete this workflow"
-          onClick={(event) => {
-            // The row opens on a click; deleting it is not opening it.
-            event.stopPropagation();
-            ask({
-              title: `Delete ${workflow.name}?`,
-              body: users === 0 ? 'It is no longer offered for new features.' : `It is no longer offered for new features. The ${users === 1 ? 'feature' : `${users} features`} laid out by it keep${users === 1 ? 's its team' : ' their teams'}.`,
-              action: 'Delete',
-              danger: true,
-              run: () => send({ type: 'delete_workflow', id: workflow.id }),
-            });
-          }}
-        >
-          <Trash2 size={15} />
-        </button>
-      </div>
-    </article>
+    <>
+      <article
+        className="library-agent"
+        role="button"
+        tabIndex={0}
+        aria-label={`Open ${workflow.name}`}
+        onClick={edit}
+        onKeyDown={(event) => {
+          // Only the row itself: a key pressed on the delete button inside it is that button's.
+          if (event.target !== event.currentTarget) return;
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            edit();
+          }
+        }}
+      >
+        <div className="library-main">
+          <p className="library-name">{workflow.name}</p>
+          <p className="library-description">{workflow.description}</p>
+          <p className="workflow-plan">{planLine(workflow.team.stages)}</p>
+        </div>
+        <div className="library-runs">
+          <span>{workersLine(workflow.team, library)}</span>
+          <TestStatus workflow={workflow.id} />
+          <span>{users === 0 ? 'Not followed by any feature yet' : users === 1 ? 'Followed by 1 feature' : `Followed by ${users} features`}</span>
+        </div>
+        <div className="schedule-actions">
+          <Button
+            small
+            icon={<Play size={11} fill="currentColor" />}
+            aria-expanded={testing}
+            title="Run it once, to see how it performs"
+            onClick={(event) => {
+              event.stopPropagation();
+              setTesting(!testing);
+            }}
+          >
+            Test
+          </Button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={`Delete ${workflow.name}`}
+            title="Delete this workflow"
+            onClick={(event) => {
+              // The row opens on a click; deleting it is not opening it.
+              event.stopPropagation();
+              ask({
+                title: `Delete ${workflow.name}?`,
+                body: users === 0 ? 'It is no longer offered for new features.' : `It is no longer offered for new features. The ${users === 1 ? 'feature' : `${users} features`} laid out by it keep${users === 1 ? 's its team' : ' their teams'}.`,
+                action: 'Delete',
+                danger: true,
+                run: () => send({ type: 'delete_workflow', id: workflow.id }),
+              });
+            }}
+          >
+            <Trash2 size={15} />
+          </button>
+        </div>
+      </article>
+      {testing && <WorkflowTest workflow={workflow} />}
+    </>
   );
 }
 
@@ -147,6 +165,7 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
           ? 'It lays nothing out yet: give it workers, or stages for the architect to go through.'
           : teamProblem(draft.team, library);
   const problem = problemWith(draft);
+  const changed = !!existing && JSON.stringify({ name: draft.name.trim(), description: draft.description.trim(), team: draft.team }) !== JSON.stringify({ name: existing.name, description: existing.description, team: existing.team });
   // Pressed while still talking, it goes ahead once the last words are in: also when the page
   // was left meanwhile, unless by Cancel.
   const [save, waiting, speech] = useAfterSpeech(() => {
@@ -225,6 +244,7 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
         {!existing && !from && <p className="design-note">It starts out as the starter team. Change it into the way you want the work done.</p>}
         {refused && <p className="design-problem">{refused}</p>}
       </TeamDesigner>
+      {existing && <WorkflowTest workflow={existing} unsaved={changed} />}
     </div>
   );
 }
