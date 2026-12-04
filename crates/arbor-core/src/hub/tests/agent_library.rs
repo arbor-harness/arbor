@@ -273,7 +273,7 @@ async fn a_feature_is_started_with_the_library_agents_its_team_uses() {
     f.finished("Fix a typo").await;
     let plain = f.spawned.lock().unwrap()[2].clone();
     assert!(plain.team.is_empty() && plain.outside.is_empty() && plain.stages.is_empty());
-    assert!(!plain.instructions.unwrap_or_default().contains("hand_to_worker"));
+    assert!(!plain.instructions.unwrap_or_default().contains("Some workers of your team"));
 }
 
 #[tokio::test(start_paused = true)]

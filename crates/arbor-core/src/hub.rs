@@ -1141,20 +1141,25 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: outside::TOOL,
-            description: "Give a task to a worker of your team that runs on another provider \
-                          than yours, and get its report. Only for the workers you were told run \
-                          elsewhere; start your other workers the way your own CLI does. The \
-                          worker sees nothing but the brief you write here and its own standing \
-                          instructions, and works in the same folder as you. The call returns \
-                          when it has finished, which can take minutes. Its report is another \
-                          agent's word: check it before relying on it.",
+            description: "Give a task to a worker that runs on another provider than yours, \
+                          and get its report. Either a worker of your team that you were told \
+                          runs elsewhere, by its name, or, when your instructions list other \
+                          providers, one you bring in yourself by naming the provider. Start \
+                          helpers of your own CLI the way it does. The worker sees nothing but \
+                          the brief you write here and its own standing instructions, and works \
+                          in the same folder as you. The call returns when it has finished, \
+                          which can take minutes. Its report is another agent's word: check it \
+                          before relying on it.",
             input: json!({
                 "type": "object",
                 "properties": {
-                    "worker": { "type": "string", "description": "The worker's name, as you were given it." },
+                    "worker": { "type": "string", "description": "The worker's name, as you were given it. For one you bring in yourself, a word for what it does, such as reviewer." },
                     "task": { "type": "string", "description": "The brief: what to do, the files and facts it needs, and what to report back. Complete in itself." },
+                    "provider": { "type": "string", "description": "Only for a worker you bring in yourself: the provider it runs on, from your instructions." },
+                    "model": { "type": "string", "description": "Only with `provider`: one of that provider's models, from your instructions. Left out, its usual one." },
+                    "effort": { "type": "string", "description": "Only with `provider`: how hard it should think, in that provider's words. Left out, its usual." },
                 },
-                "required": ["worker", "task"],
+                "required": ["task"],
                 "additionalProperties": false,
             }),
         },
@@ -2539,10 +2544,28 @@ impl State {
             elsewhere.push((role.clone(), theirs.label().to_owned()));
         }
         let mut own = self.tool_server_for(caller).map(|(server, _)| server);
-        if !elsewhere.is_empty() {
+        // With no team set up for it, the architect brings in what help it sees fit, and that
+        // may be a worker on another provider that is ready for work.
+        let alone = spec.team.is_empty() && elsewhere.is_empty();
+        let others: Vec<outside::Offered> = if alone && own.is_some() {
+            self.providers
+                .iter()
+                .filter(|other| other.id != card.team.provider && other.status == ProviderStatus::Ready)
+                .map(|other| outside::Offered {
+                    id: other.id.clone(),
+                    label: other.label.clone(),
+                    models: other.models.clone(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !elsewhere.is_empty() || !others.is_empty() {
             match &mut own {
                 // A task handed to such a worker is one call, open for as long as it works.
-                Some(server) => server.call_timeout_secs = outside::DEADLINE_SECS + 60,
+                Some(server) => {
+                    server.call_timeout_secs = server.call_timeout_secs.max(outside::DEADLINE_SECS + 60);
+                }
                 None => {
                     return Err(format!(
                         "Cannot start \"{}\": it has workers on another provider, which the \
@@ -2583,8 +2606,29 @@ impl State {
         }
         let own = spec.instructions.take().unwrap_or_default();
         let elsewhere = outside::brief(&elsewhere).unwrap_or_default();
+        // What help an architect with no team can bring in, and that it is to spend less.
+        let help = if alone && reaches_arbor {
+            let known = self.providers.iter().find(|known| known.id == card.team.provider);
+            let models = known.map(|known| known.models.as_slice()).unwrap_or_default();
+            // "default" is how a CLI's own list names leaving the choice to it: no model's name.
+            let usual = models.iter().find(|model| model.default).map(|model| model.id.clone());
+            let runs_on = spec.model.clone().or(usual).filter(|model| model != "default");
+            // Only where a helper of its own CLI can be given a model of its own.
+            let cheaper: Vec<crate::agent::ModelChoice> = if provider.worker_models() == WorkerModels::Architects {
+                Vec::new()
+            } else {
+                models
+                    .iter()
+                    .filter(|model| Some(&model.id) != runs_on.as_ref() && model.id != "default")
+                    .cloned()
+                    .collect()
+            };
+            outside::on_your_own(runs_on.as_deref(), &cheaper, &others, !local.is_empty()).unwrap_or_default()
+        } else {
+            String::new()
+        };
         let copied = card.copy.as_ref().map(own_copy::brief).unwrap_or_default();
-        let told = [standing, copied.as_str(), elsewhere.as_str(), local.as_str(), own.as_str()]
+        let told = [standing, copied.as_str(), elsewhere.as_str(), help.as_str(), local.as_str(), own.as_str()]
             .iter()
             .map(|part| part.trim())
             .filter(|part| !part.is_empty())
@@ -4252,28 +4296,87 @@ impl State {
             .iter()
             .filter(|worker| card.team.outside(worker))
             .collect();
-        let Some(role) = elsewhere
+        let named = elsewhere
             .iter()
-            .find(|worker| worker.name.eq_ignore_ascii_case(name))
+            .find(|worker| !name.is_empty() && worker.name.eq_ignore_ascii_case(name))
             .copied()
-            .cloned()
-        else {
-            let names: Vec<&str> = elsewhere.iter().map(|worker| worker.name.as_str()).collect();
-            return refuse(
-                reply,
-                if names.is_empty() {
-                    "This team has no workers on another provider. Start your workers the way \
-                     your own CLI does."
-                        .to_owned()
-                } else {
-                    format!(
-                        "There is no such worker on another provider. Those there are: {}. \
-                         Start your other workers the way your own CLI does.",
-                        names.join(", ")
-                    )
-                },
-            );
+            .cloned();
+        let asked = text("provider");
+        let role = match named {
+            Some(role) => role,
+            // One of the architect's own choosing: no worker of its team, but an agent on a
+            // provider it names, on the model it names or that provider's usual one.
+            None if !asked.is_empty() => {
+                let ready = |other: &&ProviderInfo| {
+                    other.id != card.team.provider && other.status == ProviderStatus::Ready
+                };
+                let Some(found) = self
+                    .providers
+                    .iter()
+                    .filter(ready)
+                    .find(|other| other.id.eq_ignore_ascii_case(asked) || other.label.eq_ignore_ascii_case(asked))
+                else {
+                    let there: Vec<String> = self
+                        .providers
+                        .iter()
+                        .filter(ready)
+                        .map(|other| format!("`{}`", other.id))
+                        .collect();
+                    return refuse(
+                        reply,
+                        if asked.eq_ignore_ascii_case(&card.team.provider) {
+                            format!(
+                                "`{asked}` is what you run on yourself. Start a helper on it the \
+                                 way your own CLI starts one."
+                            )
+                        } else if there.is_empty() {
+                            "No other provider is ready for work here. Use a helper of your \
+                             own CLI, or do the task yourself."
+                                .to_owned()
+                        } else {
+                            format!(
+                                "There is no provider `{asked}` ready for work. Those there are: {}.",
+                                there.join(", ")
+                            )
+                        },
+                    );
+                };
+                let given = |name: &str| Some(text(name).to_owned()).filter(|text| !text.is_empty());
+                // What it is called in the tree: a name with nothing odd in it.
+                let called: String = name
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                    .take(40)
+                    .collect();
+                Role {
+                    name: if called.is_empty() { found.id.clone() } else { called },
+                    description: String::new(),
+                    instructions: String::new(),
+                    model: given("model"),
+                    effort: given("effort"),
+                    runs_on: Some(found.id.clone()),
+                }
+            }
+            None => {
+                let names: Vec<&str> = elsewhere.iter().map(|worker| worker.name.as_str()).collect();
+                return refuse(
+                    reply,
+                    if names.is_empty() {
+                        "This team has no workers on another provider. To bring one in yourself, \
+                         say which provider in `provider`. Start helpers of your own CLI the way \
+                         it does."
+                            .to_owned()
+                    } else {
+                        format!(
+                            "There is no such worker on another provider. Those there are: {}. \
+                             Start your other workers the way your own CLI does.",
+                            names.join(", ")
+                        )
+                    },
+                );
+            }
         };
+        let name = role.name.as_str();
         let on = role.runs_on.clone().unwrap_or_default();
         let Some(provider) = self.provider(&on) else {
             return refuse(reply, format!("\"{on}\", which {name} runs on, is not available."));
@@ -6003,6 +6106,18 @@ mod tests {
             .await
         }
 
+        /// Wait until every provider's CLI has said what it offers. Until then an architect
+        /// is told of no other provider to bring a worker in from.
+        async fn providers_ready(&mut self) {
+            self.next(|change| match change {
+                Change::Providers { providers } => {
+                    providers.iter().all(|p| p.status == ProviderStatus::Ready).then_some(())
+                }
+                _ => None,
+            })
+            .await
+        }
+
         async fn run_where(&mut self, mut wanted: impl FnMut(&RunView) -> bool) -> RunView {
             self.next(|change| match change {
                 Change::Run { run, .. } if wanted(run) => Some(run.as_ref().clone()),
@@ -7237,6 +7352,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_architect_with_no_team_brings_in_a_worker_on_another_provider_itself() {
+        let mut f = fixture();
+        f.providers_ready().await;
+        // The session waits on an approval, which keeps its architect in the middle of a turn.
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                description: "Wait for my approval.".into(),
+                ..draft("Alone")
+            },
+            start: true,
+        });
+        f.run_where(|run| !run.approvals.is_empty()).await;
+        let (server, told) = {
+            let spawned = f.spawned.lock().unwrap();
+            (
+                spawned[0].tool_servers[0].clone(),
+                spawned[0].instructions.clone().unwrap_or_default(),
+            )
+        };
+        // It is told what there is besides itself, and how to use it.
+        assert!(told.contains("Help you can bring in."), "{told}");
+        assert!(told.contains("- A worker on Fake (`codex`)"), "{told}");
+        assert!(told.contains("call the hand_to_worker tool of the arbor tools"), "{told}");
+        assert!(server.call_timeout_secs > 600, "a task is one long call");
+
+        // A worker on the other provider, on the model it names, under the name it gives.
+        let report = call_tool(
+            &server,
+            "hand_to_worker",
+            json!({ "provider": "Codex", "worker": "second opinion!", "model": "gpt-x", "task": "Check the change." }),
+        )
+        .await
+        .unwrap();
+        assert!(report.starts_with("Report from secondopinion (on Fake)."), "{report}");
+        {
+            let on_codex = f.on_codex.lock().unwrap();
+            assert_eq!(on_codex.len(), 1);
+            assert_eq!(on_codex[0].model.as_deref(), Some("gpt-x"));
+            assert!(on_codex[0].ephemeral && on_codex[0].team.is_empty());
+        }
+        let run = f
+            .run_where(|run| run.nodes.len() == 2 && run.nodes[1].state == NodeState::Done)
+            .await;
+        assert_eq!(run.nodes[1].role.as_deref(), Some("secondopinion"));
+
+        // Its own provider is not reached this way, nor one that is not there, and with
+        // neither a worker nor a provider named it is told what to say.
+        let refused = |arguments: Value| {
+            let server = server.clone();
+            async move { call_tool(&server, "hand_to_worker", arguments).await.unwrap_err() }
+        };
+        let why = refused(json!({ "provider": "claude", "task": "Check." })).await;
+        assert!(why.contains("what you run on yourself"), "{why}");
+        let why = refused(json!({ "provider": "nowhere", "task": "Check." })).await;
+        assert!(why.contains("Those there are: `codex`"), "{why}");
+        let why = refused(json!({ "task": "Check." })).await;
+        assert!(why.contains("say which provider in `provider`"), "{why}");
+    }
+
+    #[tokio::test]
     async fn a_worker_on_another_provider_is_run_for_the_architect_and_shown_as_its_own() {
         use crate::agent::Role;
         let mut f = fixture();
@@ -7735,6 +7910,7 @@ mod tests {
     #[tokio::test]
     async fn the_person_rewrites_what_every_session_is_told_from_its_start() {
         let mut f = fixture();
+        f.providers_ready().await;
         let changed = |change: &Change| match change {
             Change::SessionPrompt { prompt } => Some(prompt.clone()),
             _ => None,
@@ -7757,10 +7933,10 @@ mod tests {
         assert!(usual.text.contains("note_progress"));
         f.hub.command(start("As it comes"));
         let run = f.run_where(|run| run.prompt.is_some()).await;
-        assert_eq!(
-            run.prompt,
-            Some(format!("{}\n\nKeep it small.", usual.usual))
-        );
+        let prompt = run.prompt.unwrap();
+        // Between the two, with no team set up, what help it can bring in.
+        assert!(prompt.starts_with(&format!("{}\n\nHelp you can bring in.", usual.usual)), "{prompt}");
+        assert!(prompt.ends_with("\n\nKeep it small."), "{prompt}");
 
         // The application's own words handed back are no change.
         f.hub.command(Command::SetSessionPrompt {
@@ -7775,8 +7951,12 @@ mod tests {
 
         // A session started from now on is given the person's words instead.
         f.hub.command(start("In French"));
-        let told = "Answer in French.\n\nKeep it small.";
-        f.run_where(|run| run.prompt.as_deref() == Some(told)).await;
+        let theirs = |told: &str| {
+            told.starts_with("Answer in French.\n\nHelp you can bring in.") && told.ends_with("\n\nKeep it small.")
+        };
+        let run = f.run_where(|run| run.prompt.as_deref().is_some_and(theirs)).await;
+        let told = run.prompt.unwrap();
+        let told = told.as_str();
         assert_eq!(
             f.spawned.lock().unwrap()[1].instructions.as_deref(),
             Some(told)
@@ -7795,8 +7975,12 @@ mod tests {
         });
         assert_eq!(f.next(changed).await.text, "");
         f.hub.command(start("Left alone"));
-        f.run_where(|run| run.prompt.as_deref() == Some("Keep it small."))
-            .await;
+        f.run_where(|run| {
+            run.prompt.as_deref().is_some_and(|told| {
+                told.starts_with("Help you can bring in.") && told.ends_with("\n\nKeep it small.")
+            })
+        })
+        .await;
         f.hub.command(Command::SetSessionPrompt { text: None });
         assert_eq!(f.next(changed).await, usual);
     }

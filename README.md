@@ -404,6 +404,13 @@ of Arbor's tools and gets its report back as the result, marked as another agent
 worker shows in the tree like any other, with its provider beside its model, and its approvals
 come to you the same way.
 
+An architect that was given no team (**Architect decides**) brings such a worker in by itself.
+It is told what there is besides itself and that the point of help is to spend less: a local
+model for chores, a helper of its own CLI on a cheaper model, and a worker on each other
+provider that is ready, with that provider's models. It names the provider, and a model unless
+the usual one will do, when it hands the task over. So a Claude architect working alone can ask
+Codex to review what it wrote. An architect with a team uses the workers you gave it.
+
 What to know before leaning on it:
 
 - The worker starts fresh for every task. It knows only what the architect writes in the task.
@@ -856,7 +863,8 @@ actually full.
 
 Workers on another provider have been run for real one way round: a Claude architect handing a
 review to a Codex worker on a ChatGPT account, through the interface, including the worker
-failing on a model its account could not use. A Gemini worker, a Codex or Gemini architect
+failing on a model its account could not use. A Claude architect with no team has also been
+run for real bringing in a Codex reviewer of its own accord. A Gemini worker, a Codex or Gemini architect
 handing work out, and such a worker asking for approval are covered by tests with stand-in
 agents only.
 

@@ -10,7 +10,7 @@
 //! into what a sub-agent of the architect's would have reported, so it has its place in the
 //! tree, a terminal of its own, and its step along the team's stages.
 
-use crate::agent::Role;
+use crate::agent::{ModelChoice, Role};
 use crate::event::{AgentEvent, PermissionRequest};
 
 /// The tool an architect hands such a worker a task with.
@@ -45,6 +45,100 @@ pub fn brief(workers: &[(Role, String)]) -> Option<String> {
         ));
     }
     Some(brief)
+}
+
+/// Somewhere a helper could run: a CLI, as people call it, and the models it offers.
+pub struct Offered {
+    /// What to give as `provider`.
+    pub id: String,
+    pub label: String,
+    pub models: Vec<ModelChoice>,
+}
+
+/// The most models of one CLI that an architect is read out.
+const MODELS_TOLD: usize = 8;
+
+fn models_told(models: &[ModelChoice]) -> String {
+    let mut list = String::new();
+    for model in models.iter().take(MODELS_TOLD) {
+        list.push_str(&format!("  - `{}`", model.id));
+        if model.label.trim() != model.id {
+            list.push_str(&format!(" ({})", model.label.trim()));
+        }
+        if let Some(note) = model.note.as_deref().map(|note| note.trim().trim_end_matches('.'))
+            && !note.is_empty()
+        {
+            list.push_str(&format!(": {note}"));
+        }
+        if model.default {
+            list.push_str(". Its usual one");
+        }
+        list.push_str(".\n");
+    }
+    list
+}
+
+/// What an architect that was given no team is told about the help it can bring in, and what
+/// the person wants of it: to spend less. `runs_on` is the model the architect runs on, when
+/// that is known. `own` is the other models of its own CLI that a helper of that CLI can be
+/// started on, empty when its helpers run on whatever it runs on. `others` is the CLIs besides
+/// its own that are ready for work. `local` says whether it is also told of local models.
+/// `None` when there is nothing cheaper or other than itself to bring in.
+pub fn on_your_own(runs_on: Option<&str>, own: &[ModelChoice], others: &[Offered], local: bool) -> Option<String> {
+    if own.is_empty() && others.is_empty() {
+        return None;
+    }
+    let mut brief = String::from(
+        "Help you can bring in. The person set up no team for this work and leaves it to you \
+         what help it needs. What they want of that help is to spend less of their \
+         subscriptions, and you are the most costly thing at work here: every file you read \
+         and every command whose output you read is paid for at your price. So do the thinking \
+         yourself, understand the request, plan the work, decide, and check what comes back, \
+         and hand on what does not need you. That is most of the reading and most of the \
+         typing: finding out how a part of the code works, a change you can spell out, the \
+         tests for a module, a review of a finished change. Hand such a piece on whenever \
+         briefing it is less work than doing it, which is nearly always once it is more than \
+         a few steps, and run pieces that do not depend on each other at once. A helper sees \
+         nothing but the brief you write, so make it complete. Doing everything yourself is \
+         the costly way, not the careful one.\n\nWhat there is, cheapest first:\n",
+    );
+    if local {
+        brief.push_str(
+            "- A local model, which costs nothing, for the chores described further down.\n",
+        );
+    }
+    if !own.is_empty() {
+        brief.push_str(&format!(
+            "- A helper of your own CLI on a cheaper model than {}, for looking things up, \
+             changes you can spell out, tests and reviews. Start it the way your CLI starts a \
+             sub-agent, with its model set. The models there are, in your CLI's own words:\n{}",
+            runs_on.map_or_else(|| "yours".to_owned(), |model| format!("yours (`{model}`)")),
+            models_told(own),
+        ));
+    }
+    for other in others {
+        brief.push_str(&format!(
+            "- A worker on {} (`{}`), which spends another subscription than yours. Good for \
+             a second pair of eyes, such as a review by a model that did not write the \
+             change, and for a self-contained piece of the work when yours is the costlier. \
+             Its models:\n{}",
+            other.label,
+            other.id,
+            models_told(&other.models),
+        ));
+    }
+    if !others.is_empty() {
+        brief.push_str(&format!(
+            "To use a worker on another provider, call the {TOOL} tool of the arbor tools (look \
+             it up by that name if it is not among your tools yet) with `provider`, with \
+             `model` unless its usual one will do, with a name for it in `worker` that says \
+             what it is for, such as reviewer, and with a brief in `task` that is complete in \
+             itself. It works in the same folder as you, and the call returns its report when \
+             it has finished, which can take minutes. To have several at work at once, make \
+             the calls together.\n",
+        ));
+    }
+    Some(brief.trim_end().to_owned())
 }
 
 /// What `event`, reported by the agent that is the outside worker `worker`, is to the session
@@ -152,6 +246,45 @@ pub fn own_id<'a>(worker: &str, id: &'a str) -> &'a str {
 mod tests {
     use super::*;
     use crate::event::{SubagentOutcome, TextKind};
+
+    #[test]
+    fn an_architect_with_no_team_is_told_what_help_there_is_and_to_spend_less() {
+        let model = |id: &str, note: Option<&str>, default: bool| ModelChoice {
+            id: id.into(),
+            label: id.into(),
+            note: note.map(str::to_owned),
+            default,
+            delegates: true,
+            resolved: None,
+            efforts: Vec::new(),
+            default_effort: None,
+        };
+        // Nothing cheaper and nothing else: nothing to say.
+        assert_eq!(on_your_own(Some("big"), &[], &[], true), None);
+
+        let own = [model("small", Some("Fast, for simple tasks."), false)];
+        let others = [Offered {
+            id: "codex".into(),
+            label: "Codex".into(),
+            models: vec![model("gpt-big", None, true)],
+        }];
+        let told = on_your_own(Some("big"), &own, &others, true).unwrap();
+        assert!(told.starts_with("Help you can bring in."), "{told}");
+        assert!(told.contains("to spend less of their subscriptions"), "{told}");
+        assert!(told.contains("- A local model, which costs nothing"), "{told}");
+        assert!(told.contains("a cheaper model than yours (`big`)"), "{told}");
+        assert!(told.contains("  - `small`: Fast, for simple tasks.\n"), "{told}");
+        assert!(told.contains("- A worker on Codex (`codex`)"), "{told}");
+        assert!(told.contains("  - `gpt-big`. Its usual one.\n"), "{told}");
+        assert!(told.contains("call the hand_to_worker tool of the arbor tools"), "{told}");
+
+        // A CLI whose helpers run on what it runs on is not read out models of its own, and
+        // with no other provider there is no tool to tell of.
+        let told = on_your_own(None, &[], &others, false).unwrap();
+        assert!(!told.contains("local model") && !told.contains("cheaper model than"), "{told}");
+        let told = on_your_own(None, &own, &[], false).unwrap();
+        assert!(told.contains("a cheaper model than yours,") && !told.contains("hand_to_worker"), "{told}");
+    }
 
     #[test]
     fn what_an_outside_worker_does_reads_as_a_sub_agents_work() {

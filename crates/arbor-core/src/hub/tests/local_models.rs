@@ -62,6 +62,7 @@ impl Fixture {
 #[tokio::test]
 async fn a_local_model_is_set_up_tried_and_told_to_every_architect() {
     let mut f = fixture();
+    f.providers_ready().await;
     let server = stand_in::serve(tried_well());
 
     // A draft that cannot be saved says why, to the form that sent it.
@@ -211,8 +212,11 @@ async fn a_local_model_is_set_up_tried_and_told_to_every_architect() {
     })
     .await;
     let spec = f.spawned.lock().unwrap()[2].clone();
-    assert_eq!(spec.instructions.as_deref(), Some(PROGRESS_BRIEF));
-    assert_eq!(spec.tool_servers[0].call_timeout_secs, ASK_DEADLINE.as_secs());
+    let told = spec.instructions.unwrap();
+    assert!(told.starts_with(PROGRESS_BRIEF) && !told.contains("Local models. This computer"), "{told}");
+    assert!(!told.contains("A local model, which costs nothing"), "{told}");
+    // Only as long as a worker on another provider may take, which is all it is left with.
+    assert_eq!(spec.tool_servers[0].call_timeout_secs, crate::outside::DEADLINE_SECS + 60);
 
     f.hub.command(Command::DeleteLocalModel { id });
     let gone = f.local(|local| local.models.is_empty()).await;
