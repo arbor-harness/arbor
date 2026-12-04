@@ -2,7 +2,7 @@
 //! by a model on the person's own computer, with workers that are local models too. The model
 //! servers are stand-ins.
 
-use super::local_models::tried_well;
+use super::local_models::{offered, tried_well, with_servers};
 use super::*;
 use crate::local::stand_in::{self, StandIn, Turn};
 use crate::workflow::WorkflowDraft;
@@ -240,6 +240,64 @@ async fn a_feature_led_by_a_local_model_hands_work_to_a_local_worker_and_carries
     assert!(said(&entries, "Back, and where I was."));
     let again = f.hub.snapshot().await.unwrap().cards[0].clone();
     assert_eq!(again.session.as_deref(), Some(session.as_str()));
+}
+
+#[tokio::test]
+async fn a_local_lead_is_given_the_persons_tool_servers_after_arbors_own() {
+    let mut f = fixture();
+    let scripts = tempfile::tempdir().unwrap();
+    with_servers(&mut f, scripts.path()).await;
+    let mut boss = tried_well();
+    boss.extend([
+        Turn::calls(&[("mcp__notes__search", json!({ "text": "cats" }))]),
+        Turn::says("Found cats."),
+    ]);
+    let boss = stand_in::serve(boss);
+    f.with_local("boss", &boss).await;
+    f.hub.command(Command::CreateCard {
+        draft: led_by("boss", None, "Find cats"),
+        start: true,
+    });
+    f.next(|change| match change {
+        Change::Board { cards } => cards
+            .iter()
+            .find(|c| c.title == "Find cats" && c.column == Column::Review)
+            .cloned(),
+        _ => None,
+    })
+    .await;
+
+    // Its own four tools, then Arbor's, then those of the server that is switched on.
+    let tools = offered(&boss, 2);
+    assert_eq!(tools[..4], ["run", "read", "write", "edit"]);
+    let theirs = tools
+        .iter()
+        .position(|tool| tool.starts_with("mcp__"))
+        .unwrap();
+    assert!(
+        tools[4..theirs].contains(&"hand_to_worker".to_owned()),
+        "{tools:?}"
+    );
+    assert!(
+        tools[4..theirs]
+            .iter()
+            .all(|tool| crate::local::lead::LEAD_TOOLS.contains(&tool.as_str()))
+    );
+    assert!(
+        tools[theirs..]
+            .iter()
+            .all(|tool| tool.starts_with("mcp__notes__")),
+        "{tools:?}"
+    );
+    let standing = boss.asked()[2]["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        standing.contains("`mcp__notes__...` from notes"),
+        "{standing}"
+    );
+    assert!(last_shown(&boss).contains("found: cats"));
 }
 
 #[tokio::test]

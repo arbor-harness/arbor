@@ -27,8 +27,9 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 use super::Strength;
 use super::chat::{self, Ask, Endpoint, Piece, Reply};
-use crate::agent::PermissionMode;
-use crate::event::{AgentEvent, PermissionRequest, SubagentOutcome, TextKind};
+use super::served::{self, Found, Servers};
+use crate::agent::{PermissionMode, ToolServer};
+use crate::event::{AgentEvent, NoticeLevel, PermissionRequest, SubagentOutcome, TextKind};
 
 /// How much of what a command printed the model is shown: its beginning and its end.
 const OUTPUT_SHOWN: usize = 8_000;
@@ -66,6 +67,10 @@ pub struct Job {
     /// Its own standing instructions, when it is a worker somebody designed and not only a
     /// model handed a chore. It is told them before every task.
     pub instructions: Option<String>,
+    /// The tool servers the person set up, which it is given as an agent of a CLI would be.
+    pub servers: Vec<ToolServer>,
+    /// What to say of the ones it goes without, a sentence each.
+    pub without: Vec<String>,
 }
 
 /// What bounds a task.
@@ -223,8 +228,9 @@ impl Done {
 }
 
 /// What the model is told before its task. Short, and spelled out with an example: a small
-/// model follows what it is shown far better than what it is told.
-fn standing(cwd: &Path, own: Option<&str>) -> String {
+/// model follows what it is shown far better than what it is told. `servers` is what it is
+/// told of the tools of the person's tool servers, if it has any.
+fn standing(cwd: &Path, own: Option<&str>, servers: Option<&str>) -> String {
     let mut standing = format!(
         "You are a worker in a software project, on the person's own computer. An architect \
          gives you one small task. You work in the folder {}.\n\n\
@@ -239,7 +245,7 @@ fn standing(cwd: &Path, own: Option<&str>) -> String {
          - read: a file, or what a folder holds. Read a file before you change it.\n\
          - edit: a small change to a file that exists.\n\
          - write: a new file, or a file written again from its first line to its last.\n\n\
-         Rules:\n\
+         {}Rules:\n\
          - Never delete files, throw away changes, or rewrite git history unless the task says \
          so in so many words.\n\
          - When a command fails, read the error first. Put right what it says is wrong. Never \
@@ -251,7 +257,10 @@ fn standing(cwd: &Path, own: Option<&str>) -> String {
          what you will do next: nobody is there to let you. If the task is more than you can do \
          well, begin the report with \"Needs more:\" and say where you are stuck, rather than \
          hand back work you do not trust.",
-        cwd.display()
+        cwd.display(),
+        servers
+            .map(|told| format!("{told}\n\n"))
+            .unwrap_or_default(),
     );
     // What the person, or whoever designed this worker, wants of it every time. Last, where a
     // small model heeds it most.
@@ -408,6 +417,8 @@ pub(super) struct Hands {
     pub tokens_in: u64,
     pub tokens_out: u64,
     pub tool_uses: u64,
+    /// The tool servers the person set up, as far as they could be reached.
+    pub servers: Servers,
     /// How many blocks of text and tool calls have been told, for giving each a name.
     blocks: u64,
     /// The question to the person that is waiting for its answer.
@@ -470,6 +481,7 @@ impl Hands {
             tokens_in: 0,
             tokens_out: 0,
             tool_uses: 0,
+            servers: Servers::default(),
             blocks: 0,
             asking: None,
             plain: false,
@@ -512,13 +524,28 @@ impl Hands {
         }
     }
 
-    /// Now that its server has the model loaded: how much room was it given? Asked once.
+    /// Now that its server has the model loaded: how much room was it given? Asked once. The
+    /// tools of the person's servers are fitted into what it was given, and if fewer of them
+    /// fit than did, the person is told.
     pub async fn fit(&mut self) {
         if !std::mem::replace(&mut self.fitted, true)
             && let Some(tokens) = super::find::room_of(&self.http, &self.at).await
         {
             self.limits = self.limits.fitted(tokens);
+            for problem in self.servers.fit(self.limits.room) {
+                self.say(AgentEvent::Notice {
+                    level: NoticeLevel::Warn,
+                    text: problem,
+                });
+            }
         }
+    }
+
+    /// The tools the model is offered: its own four, and those of the person's servers.
+    pub fn tools(&self) -> Vec<Value> {
+        let mut tools = tool_definitions();
+        tools.extend(self.servers.tools().iter().cloned());
+        tools
     }
 
     /// Ask the model what comes next, telling what it says as it says it. `Err` says why there
@@ -620,11 +647,21 @@ impl Hands {
     /// Do one thing the model asked for, and return what it is told came of it, and whether
     /// that is a mistake of its own making: something it could put right.
     pub async fn call(&mut self, tool: &str, arguments: &str) -> (String, bool) {
+        // One of the person's servers' tools. A name a little wrong is taken for the one it
+        // can only mean, unless it is the name of one of its own.
+        if let Some(found) = self.servers.find(tool, !OWN_TOOLS.contains(&tool)) {
+            return self.call_server(found, arguments).await;
+        }
         let id = self.name("t");
         self.tool_uses += 1;
         let action = match understood(tool, arguments) {
             Ok(action) => action,
             Err(why) => {
+                let why = if self.servers.is_empty() || OWN_TOOLS.contains(&tool) {
+                    why
+                } else {
+                    no_such_tool(tool, self.servers.tools())
+                };
                 // Shown as what it was, so that the person sees the model fumble.
                 self.say(AgentEvent::ToolCall {
                     id: id.clone(),
@@ -698,12 +735,7 @@ impl Hands {
                     self.act(action).await
                 } else {
                     mistaken = false;
-                    (
-                        "The person did not allow this. Do not try it another way: go on without \
-                         it, or report that it could not be done."
-                            .to_owned(),
-                        true,
-                    )
+                    (NOT_ALLOWED.to_owned(), true)
                 }
             }
         };
@@ -713,6 +745,68 @@ impl Hands {
             is_error: failed,
         });
         (output, failed && mistaken)
+    }
+
+    /// Call a tool of one of the person's servers, as `found`, with the model's `arguments`.
+    /// Returns what the model is told, and whether that is a mistake of its own: arguments it
+    /// got wrong. What the server says went wrong is not, nor is being refused.
+    async fn call_server(&mut self, found: Found, arguments: &str) -> (String, bool) {
+        let id = self.name("t");
+        self.tool_uses += 1;
+        let input = match serde_json::from_str::<Value>(arguments.trim()) {
+            Ok(input @ Value::Object(_)) => input,
+            // No arguments at all is how some models call a tool that needs none.
+            _ if arguments.trim().is_empty() => json!({}),
+            _ => {
+                let why = format!(
+                    "The arguments to `{}` were not a JSON object, so nothing was done. Call the \
+                     tool again.",
+                    found.name
+                );
+                self.say(AgentEvent::ToolCall {
+                    id: id.clone(),
+                    name: found.name,
+                    summary: one_line(arguments, 120),
+                    input: Value::Null,
+                    parent: self.parent.clone(),
+                });
+                self.say(AgentEvent::ToolResult {
+                    id,
+                    output: why.clone(),
+                    is_error: true,
+                });
+                return (why, true);
+            }
+        };
+        let summary = one_line(&input.to_string(), 120);
+        self.say(AgentEvent::ToolCall {
+            id: id.clone(),
+            name: found.name.clone(),
+            summary: summary.clone(),
+            input: input.clone(),
+            parent: self.parent.clone(),
+        });
+        self.doing(format!("Calling {}: {}", found.server, found.tool));
+        let goes = self.permission == PermissionMode::Bypass || !found.asks_first;
+        let detail = serde_json::to_string_pretty(&input).unwrap_or_default();
+        let (output, failed) = if goes || self.allowed(&id, &found.name, &summary, &detail).await {
+            let (output, failed) = self.servers.call(found.at, input).await;
+            self.did.push(format!(
+                "called `{}` of `{}`{}",
+                found.tool,
+                found.server,
+                if failed { ": it failed" } else { "" }
+            ));
+            (shortened(&output, self.limits.output_shown()), failed)
+        } else {
+            (NOT_ALLOWED.to_owned(), true)
+        };
+        self.say(AgentEvent::ToolResult {
+            id,
+            output: output.clone(),
+            is_error: failed,
+        });
+        (output, false)
     }
 
     /// Whether `action` may go ahead under the feature's permission setting.
@@ -826,9 +920,33 @@ impl Worker {
     }
 
     async fn work(&mut self) -> Done {
-        let tools = tool_definitions();
+        // The person's tool servers, reached before anything else, and what to say of any it
+        // goes without.
+        let mut problems = self.job.without.clone();
+        if !self.job.servers.is_empty() {
+            self.hands.doing("Reaching its tool servers".to_owned());
+            let (servers, unreached) = Servers::connect(
+                &self.hands.http,
+                &self.job.servers,
+                &self.job.cwd,
+                self.hands.limits.room,
+            )
+            .await;
+            self.hands.servers = servers;
+            problems.extend(unreached);
+        }
+        for problem in problems {
+            self.hands.say(AgentEvent::Notice {
+                level: NoticeLevel::Warn,
+                text: problem,
+            });
+        }
+        let servers = served::told_of(&self.hands.servers.named());
         self.messages = vec![
-            json!({ "role": "system", "content": standing(&self.job.cwd, self.job.instructions.as_deref()) }),
+            json!({
+                "role": "system",
+                "content": standing(&self.job.cwd, self.job.instructions.as_deref(), servers.as_deref()),
+            }),
             json!({ "role": "user", "content": self.job.task }),
         ];
         // The call the model made last, and how many times running it has made it.
@@ -842,6 +960,7 @@ impl Worker {
                 return self.out_of_steps().await;
             }
             self.steps += 1;
+            let tools = self.hands.tools();
             let reply = match self.hands.ask(&self.messages, &tools).await {
                 Ok(reply) => reply,
                 Err(why) => return self.done(SubagentOutcome::Failed, why),
@@ -938,6 +1057,48 @@ impl Worker {
         };
         self.done(SubagentOutcome::Stopped, report)
     }
+}
+
+/// What the model is told when the person said no.
+const NOT_ALLOWED: &str = "The person did not allow this. Do not try it another way: go on \
+     without it, or report that it could not be done.";
+
+/// Every name the model's own tools are known by, the ones models reach for included.
+const OWN_TOOLS: [&str; 11] = [
+    "run",
+    "bash",
+    "shell",
+    "run_command",
+    "read",
+    "read_file",
+    "write",
+    "write_file",
+    "edit",
+    "edit_file",
+    "replace",
+];
+
+/// What a model that called `tool`, which there is none of, is told when it has `theirs`, the
+/// tools of the person's servers, besides its own.
+fn no_such_tool(tool: &str, theirs: &[Value]) -> String {
+    let names: Vec<String> = theirs
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .take(8)
+        .map(|name| format!("`{name}`"))
+        .collect();
+    let more = if theirs.len() > names.len() {
+        ", …"
+    } else {
+        ""
+    };
+    format!(
+        "There is no tool named `{tool}`. Your own tools are `run`, `read`, `write` and `edit`. \
+         The others are from tool servers, and their names begin with `{}`: {}{more}. Use a \
+         name exactly as it is given.",
+        served::PREFIX,
+        names.join(", ")
+    )
 }
 
 /// What a model that answered with nothing is told.
@@ -1535,7 +1696,7 @@ fn shortened(text: &str, most: usize) -> String {
 
 /// The process group of a command that is running. Dropped while the command is still going,
 /// it takes the command down, with whatever the command started.
-struct Group(Option<u32>);
+pub(super) struct Group(pub(super) Option<u32>);
 
 impl Drop for Group {
     fn drop(&mut self) {
@@ -1791,6 +1952,10 @@ mod tests {
         assert!(wrong("write", r#"{"path":"a","content":"cut of"#).contains("not a JSON object"));
         assert!(wrong("run", "[1]").contains("not a JSON object"));
         assert!(wrong("delete", "{}").contains("no tool named `delete`"));
+        // Every name its own tools go by is one of them.
+        for own in OWN_TOOLS {
+            assert!(!wrong(own, "{}").contains("no tool named"), "{own}");
+        }
     }
 
     #[test]
@@ -2049,6 +2214,8 @@ mod tests {
                     room: ROOM,
                 },
                 instructions: None,
+                servers: Vec::new(),
+                without: Vec::new(),
             }
         }
 
@@ -2610,6 +2777,178 @@ mod tests {
                 outcome: SubagentOutcome::Failed
             }
         );
+    }
+
+    /// The person, allowing a call to the tools `allow` says yes to and no other, and noting
+    /// what was asked: the tool and the detail. Done once the worker's events end, with them.
+    #[allow(clippy::type_complexity)]
+    fn person(
+        bench: &mut Bench,
+        allow: fn(&str) -> bool,
+    ) -> tokio::task::JoinHandle<(Vec<(String, String)>, Vec<AgentEvent>)> {
+        let answers = bench.outside.answers.clone();
+        let mut events = std::mem::replace(&mut bench.events, mpsc::unbounded_channel().1);
+        tokio::spawn(async move {
+            let (mut asked, mut told) = (Vec::new(), Vec::new());
+            while let Some(event) = events.recv().await {
+                told.push(event.clone());
+                if let AgentEvent::PermissionRequest(request) = event {
+                    asked.push((request.tool.clone(), request.detail.clone()));
+                    let answer = answers.lock().unwrap().remove(&request.id).unwrap();
+                    answer.send(allow(&request.tool)).unwrap();
+                }
+            }
+            (asked, told)
+        })
+    }
+
+    #[tokio::test]
+    async fn the_tools_of_the_persons_servers_are_offered_called_and_asked_about() {
+        let mut bench = set_up(vec![
+            Turn::calls(&[("mcp__notes__search", json!({ "text": "cats" }))]),
+            Turn::calls(&[("mcp__notes__add_note", json!({ "text": "milk" }))]),
+            Turn::calls_badly("mcp__notes__search", "[1]"),
+            Turn::calls(&[("delete_note", json!({}))]),
+            // A name a little wrong is taken for the one tool it can mean.
+            Turn::calls(&[("notes.fail", json!({}))]),
+            Turn::says("Found cats, and was not let add milk."),
+        ]);
+        let mut job = bench.job(PermissionMode::AcceptEdits);
+        job.limits.steps = 10;
+        job.servers = vec![
+            served::stub::server(bench.dir.path(), "notes", false),
+            ToolServer {
+                name: "gone".into(),
+                transport: crate::agent::Transport::Command {
+                    program: "no-such-program-for-arbor".into(),
+                    args: Vec::new(),
+                    env: Vec::new(),
+                },
+                trusted: true,
+                call_timeout_secs: 20,
+            },
+        ];
+        job.without = vec!["These agents go without the \"linear\" tools. Its key is lost.".into()];
+        let person = person(&mut bench, |tool| tool == "mcp__notes__fail");
+        let done = bench.run(job).await;
+        bench.outside.events = mpsc::unbounded_channel().0;
+        let (asked, told) = person.await.unwrap();
+
+        assert_eq!(done.outcome, SubagentOutcome::Completed);
+        // It was offered them beside its own, on every ask, and told where they come from.
+        let asked_model = bench.server.asked();
+        for ask in &asked_model {
+            let tools: Vec<&str> = ask["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["function"]["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                tools,
+                [
+                    "run",
+                    "read",
+                    "write",
+                    "edit",
+                    "mcp__notes__search",
+                    "mcp__notes__add_note",
+                    "mcp__notes__fail",
+                    "mcp__notes__picture",
+                    "mcp__notes__shape",
+                ]
+            );
+        }
+        let standing = asked_model[0]["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            standing.contains("`mcp__notes__...` from notes. Call them like any other tool.")
+                && !standing.contains("gone"),
+            "{standing}"
+        );
+
+        // Searching only reads, and was not asked about. Adding a note was, and refused.
+        assert_eq!(
+            asked,
+            [
+                (
+                    "mcp__notes__add_note".to_owned(),
+                    "{\n  \"text\": \"milk\"\n}".to_owned()
+                ),
+                ("mcp__notes__fail".to_owned(), "{}".to_owned()),
+            ]
+        );
+        assert!(!bench.dir.path().join("notes.txt").exists());
+        assert!(bench.shown(0).starts_with("found: cats\n"));
+        assert!(bench.shown(1).starts_with("The person did not allow this."));
+        assert!(bench.shown(2).contains("were not a JSON object"));
+        let unknown = bench.shown(3);
+        assert!(
+            unknown.contains("no tool named `delete_note`")
+                && unknown.contains("`mcp__notes__add_note`"),
+            "{unknown}"
+        );
+        assert_eq!(bench.shown(4), "no such note");
+        assert_eq!(
+            done.did,
+            [
+                "called `search` of `notes`",
+                "called `fail` of `notes`: it failed",
+            ]
+        );
+
+        // What it did shows as calls of its own, and what it goes without is said.
+        let calls: Vec<(&str, &str)> = told
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ToolCall { name, summary, .. } => {
+                    Some((name.as_str(), summary.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls[0], ("mcp__notes__search", r#"{"text":"cats"}"#));
+        assert_eq!(calls[4], ("mcp__notes__fail", "{}"));
+        let notices: Vec<&str> = told
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::Notice {
+                    level: NoticeLevel::Warn,
+                    text,
+                } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(notices[0].contains("\"linear\""));
+        assert!(notices[1].starts_with("The tool server `gone` could not be reached"));
+        // A server's failure is not the model's own mistake: it was not sent back over it.
+        assert_eq!(bench.server.left(), 0);
+        assert_eq!(asked_model.len(), 6);
+    }
+
+    #[tokio::test]
+    async fn the_tools_of_a_trusted_server_or_with_everything_allowed_are_not_asked_about() {
+        for (trusted, permission) in [
+            (true, PermissionMode::Default),
+            (false, PermissionMode::Bypass),
+        ] {
+            let mut bench = set_up(vec![
+                Turn::calls(&[("mcp__notes__add_note", json!({ "text": "milk" }))]),
+                Turn::says("Added milk."),
+            ]);
+            let mut job = bench.job(permission);
+            job.servers = vec![served::stub::server(bench.dir.path(), "notes", trusted)];
+            let person = person(&mut bench, |_| false);
+            let done = bench.run(job).await;
+            bench.outside.events = mpsc::unbounded_channel().0;
+            assert!(person.await.unwrap().0.is_empty());
+            assert_eq!(done.report, "Added milk.");
+            assert_eq!(bench.shown(0), "added: milk");
+            assert_eq!(
+                std::fs::read_to_string(bench.dir.path().join("notes.txt")).unwrap(),
+                "milk\n"
+            );
+        }
     }
 
     #[test]

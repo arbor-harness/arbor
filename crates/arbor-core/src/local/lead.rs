@@ -6,7 +6,8 @@
 //! what comes back, and reports. It acts with the same four tools a local worker has, under
 //! the same rules ([`super::worker`]), and with a few of the application's own tools, reached
 //! as any MCP client reaches them: handing a task to a worker, handing a chore to a local
-//! model, and noting where the work stands. A small model drowns in more.
+//! model, and noting where the work stands. A small model drowns in more. The tool servers the
+//! person set up it is given as any agent is ([`super::served`]).
 //!
 //! The conversation is kept in a file of its own after every turn, so that it can be picked
 //! up again as a CLI's can.
@@ -15,19 +16,19 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use reqwest::Client;
-use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::chat::Endpoint;
+use super::served::{self, Connection, Servers};
 use super::worker::{self, Answers, Hands, Limits};
 use super::{PROVIDER, Strength};
 use crate::agent::{
     AgentCommand, AgentHandle, AgentSpec, ModelChoice, Prompt, Provider, ProviderInfo,
-    ProviderStatus, SpawnError, ToolServer, Transport,
+    ProviderStatus, ServerReport, SpawnError, ToolServer, Transport,
 };
 use crate::event::{AgentEvent, Auth, NoticeLevel, SessionInfo, TurnOutcome, TurnSummary};
 
@@ -159,7 +160,24 @@ impl Provider for Lead {
         } else {
             Vec::new()
         };
-        Some(system(spec, &offered))
+        let theirs = theirs(spec);
+        let named: Vec<&str> = theirs.iter().map(|server| server.name.as_str()).collect();
+        Some(system(spec, &offered, &named))
+    }
+
+    fn takes_servers(&self) -> bool {
+        true
+    }
+
+    fn check_servers(
+        &self,
+        servers: &[ToolServer],
+        cwd: &Path,
+    ) -> Option<Pin<Box<dyn Future<Output = Vec<ServerReport>> + Send>>> {
+        let (http, servers, cwd) = (self.http.clone(), servers.to_vec(), cwd.to_owned());
+        Some(Box::pin(async move {
+            served::check(&http, &servers, &cwd).await
+        }))
     }
 
     fn describe(&self) -> Pin<Box<dyn Future<Output = ProviderInfo> + Send>> {
@@ -200,15 +218,31 @@ impl Provider for Lead {
 /// The application's own tool server among those `spec` was given: the one it answers for,
 /// reached over HTTP.
 fn arbor_server(spec: &AgentSpec) -> Option<&ToolServer> {
+    spec.tool_servers.iter().find(|server| is_arbors(server))
+}
+
+/// Whether `server` is the application's own: it goes by its own name, which no server the
+/// person sets up can have, and is trusted and reached over HTTP.
+fn is_arbors(server: &ToolServer) -> bool {
+    server.name == crate::servers::OWN
+        && server.trusted
+        && matches!(server.transport, Transport::Http { .. })
+}
+
+/// The tool servers among those `spec` was given that the person set up: all but the
+/// application's own.
+fn theirs(spec: &AgentSpec) -> Vec<ToolServer> {
     spec.tool_servers
         .iter()
-        .find(|server| server.trusted && matches!(server.transport, Transport::Http { .. }))
+        .filter(|server| !is_arbors(server))
+        .cloned()
+        .collect()
 }
 
 /// What a lead is told before anything else. Short, and spelled out: a small model follows
 /// what it is shown far better than what it is told. `offered` are the application's tools it
-/// has.
-fn standing(cwd: &Path, offered: &[&str]) -> String {
+/// has, and `theirs` the person's tool servers whose tools it has.
+fn standing(cwd: &Path, offered: &[&str], theirs: &[&str]) -> String {
     let has = |tool: &str| offered.contains(&tool);
     let mut standing = format!(
         "You lead the work on a feature for the person, on their own computer. You work in the \
@@ -248,8 +282,14 @@ fn standing(cwd: &Path, offered: &[&str]) -> String {
          quotes that says what this change is.\n\
          - read: a file, or what a folder holds. Read a file before you change it.\n\
          - edit: a small change to a file that exists.\n\
-         - write: a new file, or a file written again from its first line to its last.\n\n\
-         Rules:\n\
+         - write: a new file, or a file written again from its first line to its last.\n\n",
+    );
+    if let Some(told) = served::told_of(theirs) {
+        standing.push_str(&told);
+        standing.push_str("\n\n");
+    }
+    standing.push_str(
+        "Rules:\n\
          - Never delete files, throw away changes, or rewrite git history unless the person \
          asks for it in so many words.\n\
          - When a command fails, read the error first. Put right what it says is wrong. Never \
@@ -261,8 +301,8 @@ fn standing(cwd: &Path, offered: &[&str]) -> String {
 
 /// The whole of what a lead started with `spec` is told before the person's first message:
 /// how to lead, what the application says of this work, and the stages, if there are any.
-fn system(spec: &AgentSpec, offered: &[&str]) -> String {
-    let mut told = standing(&spec.cwd, offered);
+fn system(spec: &AgentSpec, offered: &[&str], theirs: &[&str]) -> String {
+    let mut told = standing(&spec.cwd, offered, theirs);
     if let Some(own) = spec
         .instructions
         .as_deref()
@@ -388,73 +428,32 @@ fn mend(messages: &mut Vec<Value>) {
     }
 }
 
-/// The application's own tools, as a client of its MCP server.
+/// The application's own tools, as a client of its MCP server: the ones a lead is offered.
 struct Arbor {
-    http: Client,
-    url: String,
-    headers: Vec<(String, String)>,
-    /// The longest one call may take.
-    within: Duration,
-    /// What the server named this connection, if it did.
-    connection: Option<String>,
-    asked: u64,
+    connection: Connection,
     /// The tools offered to the model, as chat-completions tool definitions.
     tools: Vec<Value>,
 }
 
 impl Arbor {
-    /// Reach the server and find out which of the lead's tools it has.
-    async fn connect(http: Client, server: &ToolServer) -> Result<Self, String> {
-        let Transport::Http { url, headers } = &server.transport else {
-            return Err("They are not served over HTTP.".to_owned());
-        };
-        let mut arbor = Self {
-            http,
-            url: url.clone(),
-            headers: headers.clone(),
-            within: Duration::from_secs(server.call_timeout_secs.max(1)),
-            connection: None,
-            asked: 0,
-            tools: Vec::new(),
-        };
-        let opening = Duration::from_secs(30).min(arbor.within);
-        arbor
-            .rpc(
-                "initialize",
-                json!({
-                    "protocolVersion": "2025-06-18",
-                    "capabilities": {},
-                    "clientInfo": { "name": "arbor-local-lead", "version": env!("CARGO_PKG_VERSION") },
-                }),
-                opening,
-            )
-            .await?;
-        arbor.notify("notifications/initialized").await;
-        let listed = arbor.rpc("tools/list", json!({}), opening).await?;
-        arbor.tools = listed["tools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|tool| {
-                tool["name"]
+    /// Reach the server and find out which of the lead's tools it has. `Err` says why not, in a
+    /// few words.
+    async fn connect(http: &Client, server: &ToolServer, cwd: &Path) -> Result<Self, String> {
+        if !matches!(server.transport, Transport::Http { .. }) {
+            return Err("they are not served over HTTP".to_owned());
+        }
+        let (connection, listed) = Connection::open(http, server, cwd).await?;
+        let tools = listed
+            .iter()
+            .filter_map(|tool| {
+                let name = tool["name"]
                     .as_str()
-                    .is_some_and(|name| LEAD_TOOLS.contains(&name))
-            })
-            .map(|tool| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": tool["name"],
-                        "description": tool["description"],
-                        "parameters": match &tool["inputSchema"] {
-                            Value::Object(schema) => Value::Object(schema.clone()),
-                            _ => json!({ "type": "object", "properties": {} }),
-                        },
-                    },
-                })
+                    .filter(|name| LEAD_TOOLS.contains(name))?;
+                let description = tool["description"].as_str().unwrap_or_default();
+                Some(served::definition(name, description, &tool["inputSchema"]))
             })
             .collect();
-        Ok(arbor)
+        Ok(Self { connection, tools })
     }
 
     /// The names of the tools it offers the lead.
@@ -465,112 +464,9 @@ impl Arbor {
             .collect()
     }
 
-    fn request(&self, body: &Value) -> reqwest::RequestBuilder {
-        let mut request = self
-            .http
-            .post(&self.url)
-            .header(CONTENT_TYPE, "application/json")
-            .header(ACCEPT, "application/json, text/event-stream")
-            .body(body.to_string());
-        for (name, value) in &self.headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
-        if let Some(connection) = &self.connection {
-            request = request.header("Mcp-Session-Id", connection.as_str());
-        }
-        request
-    }
-
-    async fn notify(&mut self, method: &str) {
-        let body = json!({ "jsonrpc": "2.0", "method": method });
-        let _ = tokio::time::timeout(Duration::from_secs(10), self.request(&body).send()).await;
-    }
-
-    /// Ask the server something and return its answer, or why there is none.
-    async fn rpc(
-        &mut self,
-        method: &str,
-        params: Value,
-        within: Duration,
-    ) -> Result<Value, String> {
-        self.asked += 1;
-        let id = self.asked;
-        let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        let answered = tokio::time::timeout(within, async {
-            let response = self
-                .request(&body)
-                .send()
-                .await
-                .map_err(|error| error.without_url().to_string())?;
-            let status = response.status();
-            let connection = response
-                .headers()
-                .get("mcp-session-id")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
-            let streamed = response
-                .headers()
-                .get(CONTENT_TYPE)
-                .and_then(|kind| kind.to_str().ok())
-                .is_some_and(|kind| kind.contains("event-stream"));
-            let text = response
-                .text()
-                .await
-                .map_err(|error| error.without_url().to_string())?;
-            Ok::<_, String>((status, connection, streamed, text))
-        })
-        .await;
-        let (status, connection, streamed, text) = match answered {
-            Ok(answered) => answered?,
-            Err(_) => {
-                return Err(format!(
-                    "Arbor's tools did not answer within {} seconds.",
-                    within.as_secs()
-                ));
-            }
-        };
-        if connection.is_some() {
-            self.connection = connection;
-        }
-        if !status.is_success() {
-            return Err(format!("Arbor's tools answered {status}."));
-        }
-        let answer = if streamed {
-            text.lines()
-                .filter_map(|line| line.trim().strip_prefix("data:"))
-                .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
-                .find(|answer| answer["id"] == id)
-                .unwrap_or(Value::Null)
-        } else {
-            serde_json::from_str(&text).unwrap_or(Value::Null)
-        };
-        if let Some(error) = answer.get("error") {
-            return Err(error["message"]
-                .as_str()
-                .unwrap_or("Arbor's tools refused the request.")
-                .to_owned());
-        }
-        match answer.get("result") {
-            Some(result) => Ok(result.clone()),
-            None => Err("Arbor's tools answered with something that is not an answer.".to_owned()),
-        }
-    }
-
     /// Call the tool `name`: what it said, and whether that is a failure.
     async fn call(&mut self, name: &str, arguments: Value) -> (String, bool) {
-        let params = json!({ "name": name, "arguments": arguments });
-        match self.rpc("tools/call", params, self.within).await {
-            Ok(result) => {
-                let said: Vec<&str> = result["content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|part| part["text"].as_str())
-                    .collect();
-                (said.join("\n"), result["isError"] == true)
-            }
-            Err(why) => (why, true),
-        }
+        self.connection.call(name, arguments).await
     }
 }
 
@@ -608,13 +504,22 @@ struct Conversation {
     hands: Hands,
     messages: Vec<Value>,
     arbor: Option<Arbor>,
-    /// Every tool the model is offered: its own four, and the application's.
-    tools: Vec<Value>,
     /// Where it is kept, unless it is not to be.
     file: Option<PathBuf>,
 }
 
 impl Conversation {
+    /// Every tool the model is offered: its own four, the application's, and those of the
+    /// person's servers.
+    fn tools(&self) -> Vec<Value> {
+        let mut tools = worker::tool_definitions();
+        if let Some(arbor) = &self.arbor {
+            tools.extend(arbor.tools.iter().cloned());
+        }
+        tools.extend(self.hands.servers.tools().iter().cloned());
+        tools
+    }
+
     fn keep(&self) {
         if let Some(file) = &self.file
             && let Err(why) = save(file, &self.messages)
@@ -641,7 +546,8 @@ impl Conversation {
             taken += 1;
             let room = self.hands.limits.room;
             trim(&mut self.messages, room);
-            let reply = match self.hands.ask(&self.messages, &self.tools).await {
+            let tools = self.tools();
+            let reply = match self.hands.ask(&self.messages, &tools).await {
                 Ok(reply) => reply,
                 Err(why) => return TurnOutcome::Failed(why),
             };
@@ -808,23 +714,31 @@ async fn session(
     // The application's own tools, if it gave them.
     let mut arbor = None;
     if let Some(server) = arbor_server(&spec) {
-        match Arbor::connect(lead.http.clone(), server).await {
+        match Arbor::connect(&lead.http, server, &spec.cwd).await {
             Ok(reached) => arbor = Some(reached),
             Err(why) => say(AgentEvent::Notice {
                 level: NoticeLevel::Warn,
                 text: format!(
-                    "The lead could not reach Arbor's own tools, so it goes on without them: it \
-                     cannot hand work to its workers or note where the work stands. {why}"
+                    "The lead could not reach Arbor's own tools ({why}), so it goes on without \
+                     them: it cannot hand work to its workers or note where the work stands."
                 ),
             }),
         }
     }
-    let offered: Vec<&str> = arbor.as_ref().map(Arbor::names).unwrap_or_default();
-    let mut tools = worker::tool_definitions();
-    if let Some(arbor) = &arbor {
-        tools.extend(arbor.tools.iter().cloned());
+    // And the person's, as many as can be reached.
+    let (servers, problems) =
+        Servers::connect(&lead.http, &theirs(&spec), &spec.cwd, model.limits().room).await;
+    for problem in problems {
+        say(AgentEvent::Notice {
+            level: NoticeLevel::Warn,
+            text: problem,
+        });
     }
-    let system = json!({ "role": "system", "content": system(&spec, &offered) });
+    let offered: Vec<&str> = arbor.as_ref().map(Arbor::names).unwrap_or_default();
+    let system = json!({
+        "role": "system",
+        "content": system(&spec, &offered, &servers.named()),
+    });
 
     // The conversation it carries on, if it carries one on.
     let mut earlier = Vec::new();
@@ -854,7 +768,7 @@ async fn session(
     messages.extend(earlier);
 
     let answers = Answers::default();
-    let hands = Hands::lead(
+    let mut hands = Hands::lead(
         lead.http.clone(),
         model.at.clone(),
         spec.cwd.clone(),
@@ -868,11 +782,11 @@ async fn session(
         answers.clone(),
         format!("{}-{}", id, new_id().rsplit('-').next().unwrap_or_default()),
     );
+    hands.servers = servers;
     let mut conversation = Conversation {
         hands,
         messages,
         arbor,
-        tools,
         file: (!spec.ephemeral)
             .then(|| file_of(&lead.sessions, &id))
             .flatten(),

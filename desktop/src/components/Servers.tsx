@@ -20,6 +20,7 @@ export function ServersDialog() {
 function ServersList() {
   const servers = useStore((s) => s.servers);
   const providers = useStore((s) => s.providers);
+  const anyLocal = useStore((s) => s.local.models.length > 0);
   const send = useStore((s) => s.send);
   // The server being changed, or 'new' for one being added.
   const [editing, setEditing] = useState<Server | 'new' | null>(null);
@@ -60,7 +61,7 @@ function ServersList() {
       >
         <p className="modal-text">
           Tools from outside Arbor that your agents can use: an issue tracker, a database, a script of your own. Each comes from a server that speaks MCP, the Model Context
-          Protocol. Set one up here once and every agent gets it, whichever provider runs it. {whoGetsThem(providers)}
+          Protocol. Set one up here once and every agent gets it, whichever provider runs it. {whoGetsThem(providers, anyLocal)}
         </p>
         <div className="accounts">
           {servers.length === 0 && (
@@ -184,11 +185,13 @@ function Copied({ label, value, shown, hidden }: { label: string; value: string;
   );
 }
 
-/** Which providers' agents are given the servers, in a sentence or two. */
-function whoGetsThem(providers: ProviderInfo[]): string {
+/** Which providers' agents are given the servers, in a sentence or two. Local models, when
+ * there are any, are given them too: Arbor reaches the servers on their behalf. */
+function whoGetsThem(providers: ProviderInfo[], anyLocal: boolean): string {
   // An account added beyond a provider's usual one runs the same app.
   const apps = providers.filter((provider) => !provider.added);
   const given = apps.filter((provider) => provider.tool_servers).map((provider) => provider.label);
+  if (anyLocal) given.push('local model');
   const not = apps.filter((provider) => !provider.tool_servers).map((provider) => provider.label);
   const are = given.length > 0 ? `${listed(given)} agents are given them.` : '';
   const areNot = not.length > 0 ? `${listed(not)} agents are not yet.` : '';

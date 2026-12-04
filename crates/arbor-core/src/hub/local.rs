@@ -362,6 +362,8 @@ impl State {
         let Some(http) = self.local.http.clone() else {
             return Err("This copy of Arbor cannot reach model servers.".to_owned());
         };
+        // The person's tool servers, as an agent of a CLI is given them.
+        let (servers, without) = self.servers_given();
         let job = Job {
             id: format!("local-{}", now_ms()),
             at: self.local_endpoint(model),
@@ -383,6 +385,8 @@ impl State {
                 .or_else(|| model.effort.clone()),
             limits: Limits::of(model.strength),
             instructions: Some(agent.instructions.clone()),
+            servers,
+            without,
         };
         Ok((http, job, model.name.clone()))
     }
@@ -982,6 +986,7 @@ impl State {
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| task.lines().next().unwrap_or_default());
         let title: String = title.chars().take(80).collect();
+        let (servers, without) = self.servers_given();
         self.local.next_task += 1;
         let number = self.local.next_task;
         let job = Job {
@@ -1015,6 +1020,8 @@ impl State {
                 .or_else(|| model.effort.clone()),
             limits: Limits::of(model.strength),
             instructions: worker.map(|worker| worker.instructions.clone()),
+            servers,
+            without,
         };
         let (name, called) = (model.name.clone(), model.model.clone());
         let who = worker.map(|worker| worker.name.clone());

@@ -154,6 +154,8 @@ async fn main() {
         effort,
         limits: Limits::of(strength),
         instructions: None,
+        servers: Vec::new(),
+        without: Vec::new(),
     };
     let printing = tokio::spawn(async move {
         while let Some(event) = events.recv().await {

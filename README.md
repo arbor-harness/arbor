@@ -445,7 +445,8 @@ any other work.
 Agents can be given tools beyond their CLI's own, from servers that speak MCP, the Model
 Context Protocol. Each CLI has its own place and its own format for setting these up. In Arbor
 a server is set up once, under *MCP servers* at the foot of the sidebar, and the agents of
-every feature are given it, whichever of Claude Code, Codex and Gemini runs them.
+every feature are given it, whichever of Claude Code, Codex and Gemini runs them, or a
+[local model](#local-models).
 
 - **Two kinds.** A server is either at a web address, such as Linear's
   `https://mcp.linear.app/mcp`, with the API key it wants or a sign-in in your browser, and
@@ -497,6 +498,14 @@ every feature are given it, whichever of Claude Code, Codex and Gemini runs them
   written in the file Claude Code would take it for a reference to a variable and change it. A
   header's value it changes either way, so a key with `${` in it is not accepted at all.
   A sign-in is kept in the same file and handed to no CLI at all: see above.
+- **Local models.** A local model has no CLI to reach a server, so Arbor reaches it on the
+  model's behalf: a local worker, a local lead, and an agent a schedule runs on a local model
+  are all given the same servers, and the model sees each tool as `mcp__server__tool`. Asking
+  first works as above: a server not marked to be used without asking is asked about first,
+  unless the tool only reads. A small model has little room, so if a server's tools would
+  take up too much of it Arbor shortens their descriptions, and if that is not enough it
+  leaves some tools out and says so in the terminal. A server that cannot be reached is said
+  there too, and the model goes on without it.
 - **Who is not given them.** A copy of a session made to answer another session's question is
   to change nothing anywhere, so it gets Arbor's own tools and no others.
 - **Not yet.** Signing in to a server from a browser on another computer than the one Arbor
@@ -642,6 +651,11 @@ computer can do that, and what it does there costs nothing. Arbor hands it those
   next, does it, and shows the model what came of it. The model has four tools: run a command,
   read a file, write one, and change one. It works in the feature's folder, and shows in the
   feature's tree as one more worker, with a terminal of its own and its tokens counted.
+- **Tool servers.** The [tool servers](#tool-servers-mcp) you set up are given to local models
+  too: to a worker, to a lead, and to an agent a schedule runs on one. The model sees their
+  tools as `mcp__server__tool` beside its own four. One from a server not marked to be used
+  without asking is asked about first, unless it only reads. For a model with little room,
+  Arbor shortens the tools' descriptions, and may leave some tools out, and says so.
 - **Permissions** are the feature's own. On *Ask first*, reading files in the folder and
   commands that only look (`git status`, `git log`, `git diff`, `ls`, `grep` and the like,
   with nothing chained to them and no path that leads out of the folder) go ahead, and
@@ -678,8 +692,7 @@ computer can do that, and what it does there costs nothing. Arbor hands it those
   and of the report. The saving grows with the size of the chore, and depends on the local
   model doing it right: one that fails costs more than it saved, because the architect then
   does the task as well. A model that is too small for its tasks is better switched off.
-- **Not yet.** A local model as a feature's architect. Tool servers for local workers.
-  Pictures.
+- **Not yet.** Pictures.
 
 ### Schedules
 

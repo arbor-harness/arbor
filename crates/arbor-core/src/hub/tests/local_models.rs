@@ -564,6 +564,76 @@ async fn an_architect_hands_a_task_to_a_local_model_and_gets_its_report() {
     assert_eq!(snapshot.local.models[0].model.name, "tiny");
 }
 
+/// The stand-in tool server, set up in Arbor as a program called `notes`, and a server at an
+/// address that nothing answers at, called `linear` and switched off. The program is written
+/// into `dir`.
+pub(super) async fn with_servers(f: &mut Fixture, dir: &Path) {
+    let script = crate::local::served::stub::script(dir);
+    f.save(
+        None,
+        running("notes", &format!("sh {}", script.display()), Some("k3y")),
+    );
+    f.save(
+        None,
+        at("linear", "http://127.0.0.1:1/mcp", Some("lin_k3y")),
+    );
+    let servers = f.servers(|servers| servers.len() == 2).await;
+    let linear = servers.iter().find(|s| s.server.name == "linear").unwrap();
+    f.hub.command(Command::SetServerEnabled {
+        id: linear.server.id,
+        enabled: false,
+    });
+    f.servers(|servers| servers.iter().any(|s| !s.server.enabled))
+        .await;
+}
+
+/// The names of the tools the model was offered when it was asked the `nth` time.
+pub(super) fn offered(server: &StandIn, nth: usize) -> Vec<String> {
+    server.asked()[nth]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_task_handed_to_a_local_model_carries_the_tool_servers_that_are_switched_on() {
+    let mut f = fixture();
+    let scripts = tempfile::tempdir().unwrap();
+    with_servers(&mut f, scripts.path()).await;
+    let mut turns = tried_well();
+    turns.extend([
+        Turn::calls(&[("mcp__notes__search", json!({ "text": "cats" }))]),
+        Turn::says("Found cats."),
+    ]);
+    let server = stand_in::serve(turns);
+    f.with_local("tiny", &server).await;
+    f.finished("Add search").await;
+
+    let told = call_tool(
+        &f.tools_of(0),
+        "local_task",
+        json!({ "task": "Look for cats in the notes." }),
+    )
+    .await
+    .unwrap();
+    assert!(told.contains("- called `search` of `notes`\n"), "{told}");
+    // Its own four, and the tools of the server that is switched on. Not Arbor's own: a
+    // worker hands nothing on.
+    let tools = offered(&server, 2);
+    assert_eq!(tools[..4], ["run", "read", "write", "edit"]);
+    assert!(
+        tools[4..]
+            .iter()
+            .all(|tool| tool.starts_with("mcp__notes__"))
+            && tools.len() > 4,
+        "{tools:?}"
+    );
+    let shown = server.asked().last().unwrap()["messages"].to_string();
+    assert!(shown.contains("found: cats"), "{shown}");
+}
+
 #[tokio::test]
 async fn a_task_stops_with_the_turn_and_one_that_cannot_be_given_says_why() {
     let mut f = fixture();

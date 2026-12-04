@@ -3631,14 +3631,14 @@ impl State {
     /// The tool servers the person set up and has switched on, as an agent of `provider` is
     /// given them, and what to say in that agent's terminal of any it goes without.
     fn servers_for(&self, provider: &dyn Provider) -> (Vec<ToolServer>, Vec<String>) {
-        let wanted: Vec<&Server> = self
-            .board
-            .servers
-            .iter()
-            .filter(|server| server.enabled)
-            .collect();
         if !provider.takes_servers() {
-            let names: Vec<&str> = wanted.iter().map(|server| server.name.as_str()).collect();
+            let names: Vec<&str> = self
+                .board
+                .servers
+                .iter()
+                .filter(|server| server.enabled)
+                .map(|server| server.name.as_str())
+                .collect();
             let without = (!names.is_empty()).then(|| {
                 format!(
                     "{} agents are not given the tool servers set up in Arbor yet, so this one \
@@ -3649,8 +3649,14 @@ impl State {
             });
             return (Vec::new(), without.into_iter().collect());
         }
+        self.servers_given()
+    }
+
+    /// The tool servers the person set up and has switched on, as any agent that takes them is
+    /// given them, and what to say of any it goes without: a local model's as much as a CLI's.
+    fn servers_given(&self) -> (Vec<ToolServer>, Vec<String>) {
         let (mut given, mut without) = (Vec::new(), Vec::new());
-        for server in wanted {
+        for server in self.board.servers.iter().filter(|server| server.enabled) {
             match self.tool_of(server) {
                 Ok(tool) => given.push(tool),
                 Err(why) => without.push(format!(
