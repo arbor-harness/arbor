@@ -170,12 +170,13 @@ pub enum Command {
     StopSchedule {
         id: u64,
     },
-    /// Run workflow `id` once on `task`, to see how it performs: its team, in a card kept off
-    /// the board, as a schedule runs it. The run is kept by the workflow's test, a schedule
-    /// that never comes due (see [`Schedule::trial`]), and is stopped as any schedule's is.
+    /// Run workflow `id` once as its test, to see how it performs, and ask nothing: its team,
+    /// in a card kept off the board, as a schedule runs it. An empty `cwd` means the project's
+    /// folder. The run is kept by the workflow's test, a schedule that never comes due (see
+    /// [`Schedule::trial`]), and is stopped as any schedule's is.
     TestWorkflow {
         id: u64,
-        task: String,
+        #[serde(default)]
         cwd: String,
         #[serde(default)]
         permission_mode: PermissionMode,
@@ -1860,10 +1861,9 @@ impl State {
             Command::StopSchedule { id } => self.stop_job(id),
             Command::TestWorkflow {
                 id,
-                task,
                 cwd,
                 permission_mode,
-            } => self.test_workflow(id, task, cwd, permission_mode),
+            } => self.test_workflow(id, cwd, permission_mode),
             Command::SuggestTeam {
                 request,
                 description,
@@ -5484,29 +5484,17 @@ impl State {
         self.schedules_dirty = true;
     }
 
-    /// Run workflow `id` once on `task`, as its test: the schedule kept for that, made the
-    /// first time, now given this task, run by hand. One still at work is left to finish.
-    fn test_workflow(&mut self, id: u64, task: String, cwd: String, mode: PermissionMode) {
+    /// Run workflow `id` once as its test: the schedule kept for that, made the first time,
+    /// run by hand, with no task typed. One still at work is left to finish.
+    fn test_workflow(&mut self, id: u64, cwd: String, mode: PermissionMode) {
         let Some(name) = self.board.workflow(id).map(|w| w.name.clone()) else {
             self.notify(NoticeLevel::Warn, "That workflow is no longer there.");
             return;
         };
-        let task = task.trim().to_owned();
-        if task.is_empty() {
-            self.notify(
-                NoticeLevel::Warn,
-                &format!("Say what {name} is to do, to test it."),
-            );
-            return;
-        }
-        let cwd = cwd.trim().to_owned();
-        if cwd.is_empty() {
-            self.notify(
-                NoticeLevel::Warn,
-                "A test of a workflow needs a folder to work in.",
-            );
-            return;
-        }
+        let cwd = match cwd.trim() {
+            "" => self.config.default_cwd.clone(),
+            folder => folder.to_owned(),
+        };
         let trial = |s: &Schedule| s.trial && s.job.as_ref().and_then(|j| j.workflow) == Some(id);
         let kept = self.board.schedules.iter().find(|s| trial(s)).map(|s| s.id);
         let schedule = match kept {
@@ -5534,7 +5522,7 @@ impl State {
             return;
         }
         if let Some(saved) = self.board.schedule_mut(schedule) {
-            saved.question = task;
+            saved.question = String::new();
             saved.job = Some(AgentJob {
                 agent: 0,
                 workflow: Some(id),
@@ -6166,6 +6154,11 @@ mod tests {
             };
             let copy_of = spec.resume.clone().filter(|_| spec.fork);
             let name = self.name;
+            // An agent whose standing instructions say so never finishes, whatever it is asked.
+            let stuck_by_instructions = spec
+                .instructions
+                .as_deref()
+                .is_some_and(|instructions| instructions.contains("never finishes"));
             tokio::spawn(async move {
                 let say = |event| {
                     let _ = outbox.send(event);
@@ -6282,7 +6275,7 @@ mod tests {
                                 finish();
                                 continue;
                             }
-                            if text.contains("never finishes") {
+                            if text.contains("never finishes") || stuck_by_instructions {
                                 // Hands a task to a worker and is still waiting on it when
                                 // the test is done with it.
                                 // Each worker has an id no other ever had, as real ones do.

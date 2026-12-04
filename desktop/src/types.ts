@@ -686,7 +686,7 @@ export type Command =
   | { type: 'delete_schedule'; id: number }
   | { type: 'run_schedule'; id: number }
   | { type: 'stop_schedule'; id: number }
-  | { type: 'test_workflow'; id: number; task: string; cwd: string; permission_mode: PermissionMode }
+  | { type: 'test_workflow'; id: number; cwd: string; permission_mode: PermissionMode }
   | { type: 'check_providers' }
   | { type: 'sign_in'; provider: string }
   | { type: 'sign_in_code'; provider: string; code: string }

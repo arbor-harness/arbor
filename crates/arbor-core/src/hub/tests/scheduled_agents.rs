@@ -704,11 +704,10 @@ async fn a_schedule_is_changed_and_keeps_what_it_reported() {
 }
 
 impl Fixture {
-    /// Test `workflow` on `task` in this test's folder.
-    fn test_of(&self, workflow: u64, task: &str) -> Command {
+    /// Test `workflow` in this test's folder.
+    fn test_of(&self, workflow: u64) -> Command {
         Command::TestWorkflow {
             id: workflow,
-            task: task.into(),
             cwd: self.dir.path().display().to_string(),
             permission_mode: PermissionMode::AcceptEdits,
         }
@@ -716,11 +715,10 @@ impl Fixture {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_workflow_is_tested_once_on_a_task_and_its_test_keeps_the_runs() {
+async fn a_workflow_is_tested_once_with_nothing_asked_and_its_test_keeps_the_runs() {
     let mut f = fixture();
     let workflow = f.kept_workflow(build_then_review()).await;
-    f.hub
-        .command(f.test_of(workflow, "  Bring the dependencies up to date. "));
+    f.hub.command(f.test_of(workflow));
 
     // Its team is at work at once, in a card of its own kept off the board, for the workflow's
     // test: a schedule that never comes due.
@@ -730,7 +728,7 @@ async fn a_workflow_is_tested_once_on_a_task_and_its_test_keeps_the_runs() {
     assert!(!test.enabled);
     assert_eq!(at_work.next_run_ms, None);
     assert_eq!(test.card, None);
-    assert_eq!(test.question, "Bring the dependencies up to date.");
+    assert_eq!(test.question, "");
     let job = test.job.clone().unwrap();
     assert_eq!(job.workflow, Some(workflow));
     assert_eq!(job.permission_mode, PermissionMode::AcceptEdits);
@@ -749,7 +747,7 @@ async fn a_workflow_is_tested_once_on_a_task_and_its_test_keeps_the_runs() {
         .unwrap();
     assert_eq!(had.schedule, Some(id));
     assert_eq!(had.team.workflow, Some(workflow));
-    // It is told it is a test the person asked for, and nothing of a timer.
+    // It is told to run the workflow as a test, with no task, and nothing of a timer.
     let first = f
         .root_entries(card)
         .await
@@ -760,10 +758,13 @@ async fn a_workflow_is_tested_once_on_a_task_and_its_test_keeps_the_runs() {
         })
         .unwrap();
     assert!(
-        first.starts_with("Bring the dependencies up to date.\n\n"),
+        first.starts_with("Run the workflow you and your team follow once"),
         "{first}"
     );
-    assert!(first.contains("to test the workflow"), "{first}");
+    assert!(
+        first.contains("choose a small, safe piece of work"),
+        "{first}"
+    );
     assert!(!first.contains("timer"), "{first}");
 
     let done = f.schedule_when(|s| s.schedule.last_run.is_some()).await;
@@ -773,13 +774,12 @@ async fn a_workflow_is_tested_once_on_a_task_and_its_test_keeps_the_runs() {
     assert_eq!(run.card, Some(card));
     f.gone_quiet(card).await;
 
-    // Tested again, on another task: the same test, which keeps the run before.
-    f.hub.command(f.test_of(workflow, "Tidy the README."));
+    // Tested again: the same test, which keeps the run before.
+    f.hub.command(f.test_of(workflow));
     let again = f
         .schedule_when(|s| s.running.is_none() && !s.schedule.earlier_runs.is_empty())
         .await;
     assert_eq!(again.schedule.id, id);
-    assert_eq!(again.schedule.question, "Tidy the README.");
     assert_eq!(again.schedule.earlier_runs[0].card, Some(card));
     assert_ne!(again.schedule.last_run.unwrap().card, Some(card));
     assert_eq!(f.hub.snapshot().await.unwrap().schedules.len(), 1);
@@ -800,13 +800,15 @@ async fn a_test_of_a_workflow_never_comes_due_and_is_no_schedule_to_agents() {
     let mut f = fixture();
     // A feature of the person's, whose architect has the application's tools.
     f.finished("Checkout page").await;
-    let workflow = f.kept_workflow(build_then_review()).await;
-    f.hub
-        .command(f.test_of(workflow, "Build something that never finishes."));
+    // With no task typed, the architect that never finishes is the workflow's own.
+    let mut never = build_then_review();
+    never.team.architect_instructions = Some("Build something that never finishes.".into());
+    let workflow = f.kept_workflow(never).await;
+    f.hub.command(f.test_of(workflow));
     let id = f.schedule_when(|s| s.running.is_some()).await.schedule.id;
 
     // Tested again while at work, it is left to finish what it is doing.
-    f.hub.command(f.test_of(workflow, "Something else."));
+    f.hub.command(f.test_of(workflow));
     assert!(f.notice().await.contains("still at work"));
     // Nor is it switched on, or changed, as a schedule is.
     f.hub
@@ -819,10 +821,7 @@ async fn a_test_of_a_workflow_never_comes_due_and_is_no_schedule_to_agents() {
     let view = f.hub.snapshot().await.unwrap().schedules[0].clone();
     assert!(!view.schedule.enabled);
     assert_eq!(view.next_run_ms, None);
-    assert_eq!(
-        view.schedule.question,
-        "Build something that never finishes."
-    );
+    assert_eq!(view.schedule.question, "");
     assert_eq!(view.schedule.cron, "0 0 1 1 *");
 
     // An agent's tools know of no such schedule.
@@ -858,35 +857,49 @@ async fn a_test_of_a_workflow_never_comes_due_and_is_no_schedule_to_agents() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_workflow_is_not_tested_without_a_task_a_folder_or_the_workflow() {
+async fn a_workflow_is_not_tested_when_it_is_gone_and_a_test_without_a_folder_runs_in_the_projects()
+{
     let mut f = fixture();
     let workflow = f.kept_workflow(build_then_review()).await;
-    f.hub.command(f.test_of(41, "Tidy up."));
+    f.hub.command(f.test_of(41));
     assert!(f.notice().await.contains("no longer there"));
-    f.hub.command(f.test_of(workflow, "  "));
-    assert!(f.notice().await.contains("Say what"));
-    f.hub.command(Command::TestWorkflow {
-        id: workflow,
-        task: "Tidy up.".into(),
-        cwd: " ".into(),
-        permission_mode: PermissionMode::Default,
-    });
-    assert!(f.notice().await.contains("needs a folder"));
     assert!(f.hub.snapshot().await.unwrap().schedules.is_empty());
     assert!(f.spawned.lock().unwrap().is_empty());
 
-    // As an interface sends it, leave left out is the least.
-    let sent: Command = serde_json::from_value(json!({
-        "type": "test_workflow", "id": 3, "task": "Tidy up.", "cwd": "/tmp"
-    }))
-    .unwrap();
+    // As an interface sends it, leave left out is the least, and no folder is the project's.
+    let sent: Command =
+        serde_json::from_value(json!({ "type": "test_workflow", "id": 3 })).unwrap();
     assert_eq!(
         sent,
         Command::TestWorkflow {
             id: 3,
-            task: "Tidy up.".into(),
-            cwd: "/tmp".into(),
+            cwd: String::new(),
             permission_mode: PermissionMode::default(),
         }
+    );
+    f.hub.command(Command::TestWorkflow {
+        id: workflow,
+        cwd: " ".into(),
+        permission_mode: PermissionMode::Default,
+    });
+    let at_work = f.schedule_when(|s| s.running.is_some()).await;
+    let project = f.hub.snapshot().await.unwrap().default_cwd;
+    assert_eq!(project, f.dir.path().display().to_string());
+    assert_eq!(at_work.schedule.job.unwrap().cwd, project);
+    let spec = f.spawned.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(spec.cwd, f.dir.path());
+    // Its team is given the task of a test with nothing typed.
+    let card = at_work.running.unwrap().card.unwrap();
+    let had = f
+        .all_cards()
+        .await
+        .into_iter()
+        .find(|c| c.id == card)
+        .unwrap();
+    assert!(
+        had.description
+            .starts_with("Run the workflow you and your team follow once"),
+        "{}",
+        had.description
     );
 }

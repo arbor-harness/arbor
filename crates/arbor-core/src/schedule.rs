@@ -160,8 +160,22 @@ impl Schedule {
 
     /// What the agent of a schedule that runs one is given: the task, and after it that a timer
     /// sent it, with what its last run reported so that it can go on from there. A test of a
-    /// workflow is the task, and that the person gave it to see how the workflow does it.
+    /// workflow has no task typed: it is told to run the workflow once, choosing a small safe
+    /// piece of work where the workflow leaves it open. One saved by an older version, with a
+    /// task, is that task, and that the person gave it to see how the workflow does it.
     pub fn task(&self) -> String {
+        if self.trial && self.question.trim().is_empty() {
+            return "Run the workflow you and your team follow once, from its first stage to its \
+                    last, as a test of it: the person wants to see how it performs. Your \
+                    instructions and the workflow's stages say what the work is. Where they \
+                    leave open what to work on, choose a small, safe piece of work in this \
+                    folder that takes the run through every stage, and say in your report what \
+                    you chose.\n\n[Nobody is watching and nobody can answer a question or \
+                    approve anything, so do not wait for either. Do what you can, and end with \
+                    a short report of what you did, what you left and why. The report is all \
+                    the person will read.]"
+                .to_owned();
+        }
         if self.trial {
             return format!(
                 "{}\n\n[The person gave you this task to test the workflow you and your team \
@@ -399,7 +413,7 @@ mod tests {
         let mut test = Schedule {
             id: 2,
             card: None,
-            question: " Tidy the README. ".into(),
+            question: String::new(),
             cron: "0 0 1 1 *".into(),
             enabled: false,
             job: Some(AgentJob {
@@ -418,12 +432,20 @@ mod tests {
             ..ScheduleRun::noted(1, true, "Finished.".into())
         });
         let told = test.task();
-        assert!(told.starts_with("Tidy the README.\n\n["), "{told}");
-        assert!(told.contains("to test the workflow"), "{told}");
+        assert!(
+            told.starts_with("Run the workflow you and your team follow once"),
+            "{told}"
+        );
+        assert!(told.contains("as a test of it"), "{told}");
         assert!(told.contains("nobody can answer a question"), "{told}");
         for not in ["timer", "nothing to do", "The last time", "Tidied it."] {
             assert!(!told.contains(not), "{not}: {told}");
         }
+        // One saved by an older version, with a task typed, still gives it.
+        test.question = " Tidy the README. ".into();
+        let told = test.task();
+        assert!(told.starts_with("Tidy the README.\n\n["), "{told}");
+        assert!(told.contains("to test the workflow"), "{told}");
         // Kept as a test, and an ordinary schedule says nothing of it.
         assert_eq!(serde_json::to_value(&test).unwrap()["trial"], true);
         test.trial = false;

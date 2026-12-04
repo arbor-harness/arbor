@@ -10,7 +10,7 @@ import type { TeamDesign, Workflow, WorkflowDraft } from '../types';
 import { SpeechArea, useAfterSpeech, useKept } from './Dictation';
 import { TeamDesigner, type Part } from './Feature';
 import { Button, Field, Spinner } from './ui';
-import { TestStatus, WorkflowTest } from './WorkflowTest';
+import { TestStatus, WorkflowTest, useRunTest, useTest } from './WorkflowTest';
 
 export function Workflows() {
   const workflows = useStore((s) => s.workflows);
@@ -57,6 +57,8 @@ function WorkflowRow({ workflow }: { workflow: Workflow }) {
   const users = useStore((s) => s.cards.filter((card) => card.team.workflow === workflow.id).length);
   const edit = () => open({ kind: 'workflow', id: workflow.id });
   const [testing, setTesting] = useState(false);
+  const test = useTest(workflow.id);
+  const runTest = useRunTest(workflow);
   return (
     <>
       <article
@@ -88,11 +90,11 @@ function WorkflowRow({ workflow }: { workflow: Workflow }) {
           <Button
             small
             icon={<Play size={11} fill="currentColor" />}
-            aria-expanded={testing}
-            title="Run it once, to see how it performs"
+            title="Run it once now, to see how it performs. It takes real usage."
             onClick={(event) => {
               event.stopPropagation();
-              setTesting(!testing);
+              if (!test?.running) runTest();
+              setTesting(true);
             }}
           >
             Test
@@ -143,6 +145,8 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
   const [designing, setDesigning] = useState<Part>('architect');
   // The test panel, which is out of the way until asked for.
   const [testing, setTesting] = useState(false);
+  const test = useTest(existing?.id ?? -1);
+  const runTest = useRunTest({ id: existing?.id ?? -1 });
 
   // The page stays on what was typed until it hears whether that was saved.
   const [saving, setSaving] = useState<number | null>(null);
@@ -216,7 +220,15 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
             Cancel
           </Button>
           {existing && (
-            <Button icon={<Play size={11} fill="currentColor" />} aria-expanded={testing} title="Run it once, to see how it performs" onClick={() => setTesting(!testing)}>
+            <Button
+              icon={<Play size={11} fill="currentColor" />}
+              disabled={changed}
+              title={changed ? 'Save the changes first, then test' : 'Run it once now, to see how it performs. It takes real usage.'}
+              onClick={() => {
+                if (!test?.running) runTest();
+                setTesting(true);
+              }}
+            >
               Test
             </Button>
           )}
@@ -250,7 +262,7 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
         </p>
         {!existing && !from && <p className="design-note">It starts out as the starter team. Change it into the way you want the work done.</p>}
         {refused && <p className="design-problem">{refused}</p>}
-        {existing && testing && <WorkflowTest workflow={existing} unsaved={changed} />}
+        {existing && testing && <WorkflowTest workflow={existing} />}
       </TeamDesigner>
     </div>
   );
