@@ -47,9 +47,16 @@ export function runByArbor(agent: LibraryAgent, provider: string): boolean {
   return agent.provider !== null && agent.provider !== provider;
 }
 
+/**
+ * What an agent or a worker is said to run on when it runs on a local model, where a provider
+ * is otherwise named. Its model is then that local model's name.
+ */
+export const LOCAL = 'local';
+
 /** What a library agent runs on, in a few words: "Codex · gpt-small · low", "the feature's own". */
 export function agentRunsOn(agent: LibraryAgent, providers: ProviderInfo[]): string {
   if (agent.provider === null) return 'whatever the feature runs on';
+  if (agent.provider === LOCAL) return ['Local model', agent.model, agent.effort].filter(Boolean).join(' · ');
   const label = providers.find((p) => p.id === agent.provider)?.label ?? `${agent.provider} (not available)`;
   return [label, agent.model, agent.effort].filter(Boolean).join(' · ');
 }
@@ -319,6 +326,7 @@ export function firstProvider(providers: ProviderInfo[]): string {
 
 /** A provider's name in as little room as possible: "Claude Code 2" is "Claude 2" on a card. */
 export function shortProvider(providers: ProviderInfo[], id: string): string {
+  if (id === LOCAL) return 'Local';
   const label = providers.find((p) => p.id === id)?.label ?? id;
   const words = label.split(' ');
   const which = words.length > 1 && /^\d+$/.test(words[words.length - 1]) ? ` ${words[words.length - 1]}` : '';

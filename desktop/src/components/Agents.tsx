@@ -5,7 +5,7 @@ import { Bot, Flag, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { effortOn, usualModel } from '../models';
 import { useStore } from '../store';
-import { agentRunsOn, inOrder, usedAgents } from '../team';
+import { LOCAL, agentRunsOn, inOrder, usedAgents } from '../team';
 import type { AgentDraft, LibraryAgent } from '../types';
 import { Modal } from './Dialogs';
 import { SpeechArea, useAfterSpeech, useKept } from './Dictation';
@@ -58,7 +58,8 @@ function AgentRow({ agent, onEdit }: { agent: LibraryAgent; onEdit(): void }) {
   const users = useStore((s) => s.cards.filter((card) => usedAgents(card.team, agents).includes(agent)).length);
   // The schedules that run it on a timer.
   const timed = useStore((s) => s.schedules.filter((schedule) => schedule.job?.agent === agent.id).length);
-  const missing = agent.provider !== null && !providers.some((p) => p.id === agent.provider);
+  const local = useStore((s) => s.local.models);
+  const missing = agent.provider === LOCAL ? !local.some((model) => model.name === agent.model) : agent.provider !== null && !providers.some((p) => p.id === agent.provider);
   return (
     <article className="library-agent">
       <div className="library-main">
@@ -135,11 +136,13 @@ function AgentForm({ agent, onClose }: { agent: LibraryAgent | null; onClose(): 
     if (typeof verdict === 'string') setRefused(verdict);
   }, [verdict]);
 
+  const local = useStore((s) => s.local.models);
+  const onLocal = draft.provider === LOCAL;
   const provider = providers.find((p) => p.id === draft.provider);
   const models = provider?.models ?? [];
   const usual = usualModel(models);
   const nameFits = /^[A-Za-z0-9_-]*$/.test(draft.name.trim());
-  const ready = draft.name.trim() !== '' && nameFits && draft.description.trim() !== '';
+  const ready = draft.name.trim() !== '' && nameFits && draft.description.trim() !== '' && (!onLocal || draft.model !== null);
   // Pressed while still talking, it goes ahead once the last words are in: also when the form
   // was closed meanwhile, unless by Cancel.
   const [save, waiting, speech] = useAfterSpeech(() => {
@@ -189,7 +192,11 @@ function AgentForm({ agent, onClose }: { agent: LibraryAgent | null; onClose(): 
       <div className="field">
         <div className="row row-top">
           <Field label="Runs on">
-          <select value={draft.provider ?? ''} onChange={(e) => change({ provider: e.target.value || null, model: null, effort: null })}>
+          <select
+            value={draft.provider ?? ''}
+            // A local model is chosen with it: on one of them is all "local" can mean.
+            onChange={(e) => change({ provider: e.target.value || null, model: e.target.value === LOCAL ? (local[0]?.name ?? null) : null, effort: null })}
+          >
             <option value="">Whatever the feature runs on</option>
             {inOrder(providers).map((p) => (
               <option key={p.id} value={p.id}>
@@ -197,10 +204,24 @@ function AgentForm({ agent, onClose }: { agent: LibraryAgent | null; onClose(): 
                 {p.needs_sign_in ? ' (not signed in)' : p.status === 'unavailable' ? ' (not set up)' : ''}
               </option>
             ))}
-            {draft.provider !== null && !provider && <option value={draft.provider}>{draft.provider} (not available)</option>}
+            {(local.length > 0 || onLocal) && <option value={LOCAL}>A local model</option>}
+            {draft.provider !== null && !provider && !onLocal && <option value={draft.provider}>{draft.provider} (not available)</option>}
           </select>
         </Field>
-          {draft.provider !== null && (
+          {onLocal && (
+            <Field label="Model">
+              <select value={draft.model ?? ''} onChange={(e) => change({ model: e.target.value || null })}>
+                {draft.model === null && <option value="">Choose one</option>}
+                {local.map((model) => (
+                  <option key={model.id} value={model.name}>
+                    {model.name} ({model.model}){model.enabled ? '' : ' (switched off)'}
+                  </option>
+                ))}
+                {draft.model !== null && !local.some((model) => model.name === draft.model) && <option value={draft.model}>{draft.model} (no longer set up)</option>}
+              </select>
+            </Field>
+          )}
+          {draft.provider !== null && !onLocal && (
             <>
               <Field label="Model">
                 <ModelPicker
@@ -218,7 +239,9 @@ function AgentForm({ agent, onClose }: { agent: LibraryAgent | null; onClose(): 
           )}
         </div>
         <span className="field-hint">
-          {draft.provider === null
+          {onLocal
+            ? 'Arbor runs it itself, on this model on your own computer, whenever an architect hands it a task, and it costs none of your subscription. A local model is far less capable than a provider’s: give it work that is small and spelled out. It thinks as hard as the model is set to under Local models.'
+            : draft.provider === null
             ? 'It is one of the architect’s own workers in every feature, on the architect’s model. Choose a provider to give it a model of its own.'
             : `In a feature that runs on ${provider?.label ?? 'this provider'} it is one of the architect’s own workers, on this model. In a feature that runs on another, Arbor runs it as an agent of its own on ${provider?.label ?? 'this provider'} and the architect hands it tasks through Arbor, so it keeps this model wherever it is used.`}
         </span>

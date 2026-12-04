@@ -8,7 +8,7 @@ import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models'
 import { projectOf } from '../projects';
 import { insertSpoken } from '../dictation';
 import { useStore } from '../store';
-import { CLOSING_STAGE, USUAL_ROUNDS, addStage, agentRunsOn, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, placesOf, removeStage, renameInStages, runByArbor, shortProvider, stageAfter, stageOf, teamProblem, times, usedAgents, withAgent, withPlaces, wrapsUp } from '../team';
+import { CLOSING_STAGE, LOCAL, USUAL_ROUNDS, addStage, agentRunsOn, editStage, inOrder, kindOf, moveStage, moveTeam, newWorker, permissionChoices, placeWorker, placesOf, removeStage, renameInStages, runByArbor, shortProvider, stageAfter, stageOf, teamProblem, times, usedAgents, withAgent, withPlaces, wrapsUp } from '../team';
 import { COLUMNS, type ApprovalView, type Card, type CardDraft, type Image, type NodeView, type Role, type RunView, type TeamDesign } from '../types';
 import { openExternal } from '../api';
 import { ProviderProblem } from './Accounts';
@@ -742,6 +742,9 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
   // A worker that runs on another provider chooses among that provider's models, and with
   // none chosen gets that provider's usual one rather than the architect's.
   const elsewhere = editing?.runs_on && editing.runs_on !== team.provider ? providers.find((p) => p.id === editing.runs_on) : undefined;
+  // Or on a model of the person's own computer, which is chosen among those set up.
+  const local = useStore((s) => s.local.models);
+  const onLocal = editing?.runs_on === LOCAL;
   const workerModels = elsewhere ? elsewhere.models : models;
   const workerLeading = elsewhere ? usualModel(workerModels) : leading;
 
@@ -919,19 +922,21 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
                   </Field>
                 )}
               </div>
-              {providers.length > 1 && (
+              {(providers.length > 1 || local.length > 0 || onLocal) && (
                 <Field
                   label="Runs on"
                   hint={
-                    elsewhere
+                    onLocal
+                      ? 'Arbor runs this worker itself, on a model on your own computer, and the architect hands it tasks through Arbor. It costs none of your subscription, and is far less capable than a provider’s model: give it work that is small and spelled out.'
+                      : elsewhere
                       ? `Arbor runs this worker as an agent of its own on ${elsewhere.label}, and the architect hands it tasks through Arbor. It uses that account's limits, not the team's.`
                       : 'A worker can run on another provider than the team: a second opinion, or a cheaper pair of hands.'
                   }
                 >
                   <select
-                    value={elsewhere?.id ?? ''}
+                    value={onLocal ? LOCAL : (elsewhere?.id ?? '')}
                     // Models and effort levels mean nothing across providers, so they go.
-                    onChange={(e) => editWorker({ runs_on: e.target.value || null, model: null, effort: null })}
+                    onChange={(e) => editWorker({ runs_on: e.target.value || null, model: e.target.value === LOCAL ? (local[0]?.name ?? null) : null, effort: null })}
                   >
                     <option value="">The team's own ({provider?.label ?? team.provider})</option>
                     {inOrder(providers)
@@ -942,9 +947,23 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
                           {p.needs_sign_in ? ' (not signed in)' : p.status === 'unavailable' ? ' (not set up)' : ''}
                         </option>
                       ))}
+                    {(local.length > 0 || onLocal) && <option value={LOCAL}>A local model</option>}
                   </select>
                 </Field>
               )}
+              {onLocal ? (
+                <Field label="Model" hint="It thinks as hard as the model is set to under Local models.">
+                  <select value={editing.model ?? ''} onChange={(e) => editWorker({ model: e.target.value || null })}>
+                    {editing.model === null && <option value="">Choose one</option>}
+                    {local.map((model) => (
+                      <option key={model.id} value={model.name}>
+                        {model.name} ({model.model}){model.enabled ? '' : ' (switched off)'}
+                      </option>
+                    ))}
+                    {editing.model !== null && !local.some((model) => model.name === editing.model) && <option value={editing.model}>{editing.model} (no longer set up)</option>}
+                  </select>
+                </Field>
+              ) : (
               <div className="row row-top">
                 <Field label="Model">
                   <ModelPicker
@@ -958,6 +977,7 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
                   <EffortPicker models={workerModels} model={editing.model} inherited={workerLeading} value={editing.effort} onChange={(effort) => editWorker({ effort })} />
                 </Field>
               </div>
+              )}
               <Field label="When to use it" hint="The architect reads this to decide what to hand over.">
                 <SpeechArea rows={3} value={editing.description} onValue={(description) => editWorker({ description })} />
               </Field>
@@ -990,7 +1010,9 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
               <Field
                 label="Runs on"
                 hint={
-                  runByArbor(borrowed, team.provider)
+                  borrowed.provider === LOCAL
+                    ? 'Arbor runs it itself, on a model on your own computer, and the architect hands it tasks through Arbor. It shows in the tree like any worker, and costs none of your subscription.'
+                    : runByArbor(borrowed, team.provider)
                     ? 'This feature runs on another provider, so Arbor runs it as an agent of its own there and the architect hands it tasks through Arbor. It shows in the tree like any worker, and uses that account’s limits, not the team’s.'
                     : 'One of the architect’s own workers in this feature.'
                 }

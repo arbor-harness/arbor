@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { shortModel } from '../format';
 import { defaultLine, effortName, effortOn, effortsFor, findModel, usualModel } from '../models';
 import { useStore } from '../store';
-import { inOrder, kindOf, moveTeam } from '../team';
+import { LOCAL, inOrder, kindOf, moveTeam } from '../team';
 import type { Card, NodeView, RunView, TeamDesign } from '../types';
 import { ProviderProblem } from './Accounts';
 import { Modal } from './Dialogs';
@@ -75,7 +75,8 @@ export function ModelSwitch({ card, run, node, onSwitch }: ModelSwitchProps) {
   const worker = node.id === 0 ? undefined : team.workers.find((role) => role.name === node.role);
   const architect = node.id === 0;
   // Antigravity's workers run on the architect's model, whatever is chosen for them.
-  const mine = architect || (worker !== undefined && kind !== 'gemini');
+  // Nor is a worker on a local model moved to one of the CLI's from here.
+  const mine = architect || (worker !== undefined && kind !== 'gemini' && worker.runs_on !== LOCAL);
 
   const chosen = architect ? { model: team.architect_model, effort: team.architect_effort } : { model: worker?.model ?? null, effort: worker?.effort ?? null };
   const model = shortModel(modelOf(team, node));

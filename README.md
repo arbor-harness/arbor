@@ -519,7 +519,7 @@ these tools, with nothing to set up, and uses them without asking:
 | `list_sessions`, `ask_session` | Ask another session a question: see above. |
 | `note_progress`, `note_shipped` | Keep the feature's own note of where its work stands, and links to what it shipped. |
 | `list_models` | What agents can run on here: each provider, whether it is ready, its models and the effort levels each takes. And the [local models](#local-models) you set up: what each is called, how much it can be trusted with, what you said it is for, and whether it is ready. |
-| `list_agents`, `add_agent`, `update_agent`, `remove_agent` | The library of agents: design one (what it is for, its instructions, the provider, model and effort it runs on, whether it wraps the work up or joins every feature), change it, or take it out. |
+| `list_agents`, `add_agent`, `update_agent`, `remove_agent` | The library of agents: design one (what it is for, its instructions, the provider, model and effort it runs on, or the local model, whether it wraps the work up or joins every feature), change it, or take it out. |
 | `list_workflows`, `add_workflow`, `update_workflow`, `remove_workflow` | Workflows: lay one out (its own workers, the library agents it uses, its stages and which stage sends the work back to which, how many times), change it, or forget it. |
 | `list_schedules`, `get_schedule` | What is done on a timer, how the last run went, and in full what a scheduled agent reported and did. |
 | `add_schedule`, `update_schedule`, `remove_schedule`, `run_schedule` | Put an agent from the library on a timer with a task, a folder and what it may do without asking, or have a feature's session asked a question on one; change its timing or task, switch it off or on, delete it, or run it now. |
@@ -532,10 +532,10 @@ and add this ticket as a feature that follows it", or "have the merger run every
 nine in this project and tell me tomorrow what it reported".
 
 A model laying a workflow out this way sees your local models too, so it can plan around them:
-leave the test runs and commits to one, and say so in the workflow's instructions to its
-architect, rather than spend a paid worker on them. An agent in the library cannot itself be
-set to run on a local model yet; one that is asked to is told how local models are used
-instead.
+leave the test runs and commits to one rather than spend a paid worker on them. It can set an
+agent of the library, or a worker of a workflow, to run on one: `"provider": "local"` (for a
+worker, `"runs_on"`) with the local model's name as `"model"`. See
+[Local models](#local-models).
 
 - **Tickets.** A feature can carry the ticket it is for in a tracker such as Linear, by the
   ticket's web address. It shows on the card and at the top of the feature, and can be typed
@@ -605,7 +605,7 @@ computer can do that, and what it does there costs nothing. Arbor hands it those
   or an understanding of the whole codebase: design, a feature that spans files, a bug whose
   cause is unknown, a merge conflict. You can add a line of your own for the architect to
   read, such as "use it for every commit and push".
-- **The architect decides.** You do not put a local model in a team. The architect of every
+- **The architect decides.** You need not put a local model in a team. The architect of every
   feature, whichever CLI runs it, is told which local models there are and what suits them,
   and hands tasks over itself, with a tool Arbor gives it (`local_task`). What it is told is
   under *What every architect is told about them* in the same dialog, and in each session's
@@ -615,6 +615,17 @@ computer can do that, and what it does there costs nothing. Arbor hands it those
   are a worker's, not the architect's. So each worker of a team is told of the local models
   after its own instructions, in fewer words, and the architect is told to say the same to
   any helper it brings in by itself.
+- **Or a worker of its own.** An agent in the [library](#the-agent-library), or a worker of a
+  team or a workflow, can be set to run on a local model: choose *A local model* under *Runs
+  on*, and which. It is then a worker like the rest, with a name, its own standing
+  instructions and a place in the team's stages, that costs nothing: a tester that always
+  runs the tests the way you say, a committer that writes commit messages your way. The
+  architect hands it tasks through Arbor, as it does a
+  [worker on another provider](#workers-on-another-provider), and Arbor runs the model. A
+  [schedule](#schedules) can run such an agent on a timer. It is as capable as its model and
+  no more, so what goes for a local model's tasks goes for its: small, and spelled out. A
+  model that is renamed keeps its workers; one that is removed leaves them with nothing to
+  run on, and a feature that uses one says so when it is started.
 - **How the work is done.** Arbor runs the local model itself: it asks the model what to do
   next, does it, and shows the model what came of it. The model has four tools: run a command,
   read a file, write one, and change one. It works in the feature's folder, and shows in the
@@ -655,8 +666,8 @@ computer can do that, and what it does there costs nothing. Arbor hands it those
   and of the report. The saving grows with the size of the chore, and depends on the local
   model doing it right: one that fails costs more than it saved, because the architect then
   does the task as well. A model that is too small for its tasks is better switched off.
-- **Not yet.** A local model as a feature's architect, or as a named worker in a team's
-  stages. Tool servers for local workers. Pictures.
+- **Not yet.** A local model as a feature's architect. Tool servers for local workers.
+  Pictures.
 
 ### Schedules
 
@@ -832,7 +843,8 @@ They are different programs, and some of that shows:
 
 Workers are sub-agents of the architect's own CLI, unless one is set to
 [run on another provider](#workers-on-another-provider). A [local model](#local-models) is
-neither: Arbor runs it itself, for a team of any CLI.
+neither, whether it is handed a chore or is a worker of the team: Arbor runs it itself, for a
+team of any CLI.
 
 ### Arbor's own tools
 
