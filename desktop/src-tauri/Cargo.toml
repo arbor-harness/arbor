@@ -20,8 +20,8 @@ default = ["dictation"]
 dictation = ["dep:arbor-voice"]
 
 [dependencies]
-arbor-core = { version = "0.2.1", path = "../../crates/arbor-core" }
-arbor-voice = { version = "0.2.1", path = "../../crates/arbor-voice", optional = true }
+arbor-core = { version = "0.2.2", path = "../../crates/arbor-core" }
+arbor-voice = { version = "0.2.2", path = "../../crates/arbor-voice", optional = true }
 serde_json = "1.0.154"
 tauri = { version = "2.11.6", features = [] }
 tauri-plugin-dialog = "2.7.3"
