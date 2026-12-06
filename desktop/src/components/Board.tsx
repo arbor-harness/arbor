@@ -4,6 +4,7 @@ import {
   DragOverlay,
   type DragStartEvent,
   PointerSensor,
+  TouchSensor,
   closestCorners,
   useDraggable,
   useDroppable,
@@ -36,7 +37,10 @@ export function Board() {
   // Re-render now and then so that each card's "5 min ago" and "45m so far" keep up.
   const now = useNow();
   // A small movement must pass before a press becomes a drag, so that a click opens the card.
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  const pointer = useSensor(PointerSensor, { activationConstraint: { distance: 6 } });
+  // Under a finger a card is picked up by holding it, so that a swipe still scrolls the board.
+  const touch = useSensor(TouchSensor, { activationConstraint: { delay: 350, tolerance: 8 } });
+  const sensors = useSensors(FINGER ? touch : pointer);
 
   const onDragStart = (event: DragStartEvent) => setDragging(cards.find((c) => `card:${c.id}` === event.active.id) ?? null);
 
@@ -142,6 +146,9 @@ function ColumnView({ column, cards, runs, now }: { column: (typeof COLUMNS)[num
     </section>
   );
 }
+
+/** Whether this screen is worked with a finger rather than a pointer. */
+const FINGER = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 
 function DraggableCard({ card, run, now }: { card: Card; run: RunView | undefined; now: number }) {
   // The card itself stays where it is while its likeness is dragged; only columns take a drop.

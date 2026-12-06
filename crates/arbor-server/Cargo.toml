@@ -1,6 +1,6 @@
 [package]
 name = "arbor-server"
-description = "Arbor served to a browser on this machine"
+description = "Arbor served to a browser: on this machine, or to a phone on the same network"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -216,6 +216,8 @@ and `--provider gemini` on Gemini.
 - **Providers.** The foot of the sidebar shows each CLI, whether it is set up, and how much of
   its subscription limits is used. Click one to check it again, as after logging in.
 - **Dictation.** The microphone in the corner of every prompt box. See [Dictation](#dictation).
+- **Phone.** Use Arbor from your phone while it is on the same Wi-Fi. See
+  [From your phone](#from-your-phone).
 
 ### Closing, crashing, and picking up again
 
@@ -825,6 +827,40 @@ Worth knowing:
   that records, which is the machine the browser is on.
 - On macOS the system asks once whether Arbor may use the microphone.
 
+### From your phone
+
+Arbor can be used from a phone's browser while the phone is on the same Wi-Fi as the computer.
+Nothing is installed on the phone and nothing goes over the internet: the app on the computer
+serves its own interface to the network it is on, and the phone opens it.
+
+*Phone* at the foot of the sidebar switches it on (it is off until you do) and shows a code.
+Point the phone's camera at the code and open the link. The page is the same Arbor, laid out one
+column wide: the sidebar is behind the menu button, the board's columns are swiped between,
+holding a card picks it up to move it, and dialogs fill the screen. Add the page to the home
+screen to keep it like an app. The computer has to stay on with Arbor open; a phone that was
+asleep connects again by itself.
+
+- **More than one computer.** Each computer with *Phone* switched on tells the network its name.
+  The phone's menu lists them under *Computers*, and tapping one goes to it. Scan each
+  computer's code once; the phone keeps them apart from then on. A computer whose code this
+  phone has not scanned says so when you go to it.
+- **Who gets in.** The link in the code carries a token, and whoever has it can run agents on
+  the computer, so show the code to nobody. Arbor answers only devices with an address on the
+  same private network, and only its own page opened at the computer's address: a website open
+  on the phone cannot reach it, with or without the token. *Make a new code* cuts off every
+  phone until it scans the new one. The token is kept in `phone.json` beside the board, readable
+  only by you.
+- **What it does not protect against.** The connection is not encrypted, so someone already on
+  your Wi-Fi who records its traffic can read the token. Keep it to a network you trust, and
+  switch it off on one you share with strangers.
+- **Dictation** is not offered on the phone: it records at the computer. The phone keyboard's
+  own dictation works in every box.
+- **If the phone cannot open the link:** check both are on the same Wi-Fi (not a guest
+  network, which keeps devices apart), and that the computer's firewall lets port 7717 in. A
+  VPN on the computer is fine: Arbor gives the address of the home network, not the VPN's. If
+  the computer's address changes, scan the code again.
+- A development build (`npm run tauri dev`) serves the phone what its dev server makes.
+
 ## How your subscriptions are used
 
 Arbor never handles the credentials of your subscriptions. It starts each CLI in the mode meant
@@ -1002,6 +1038,14 @@ a quarter of a second. How they look was checked in a browser with made-up words
 real microphone and a human voice, the fast model, a slow computer, and the desktop window
 while it is actually recording.
 
+Arbor on a phone has been run on Linux with a browser at a phone's size standing in for the
+phone, reaching the desktop app at the computer's address on the network: the code and the
+switch in the app's own window, a feature created, started on Haiku and answered from the
+"phone", a second copy of Arbor found and switched to and back, a wrong token, another
+website and a name pointed at the computer all refused, and the address chosen rightly with a
+VPN up. Not tried: a real phone (iOS or Android) over real Wi-Fi, a touch screen's dragging of
+cards, a firewall, two separate computers, and macOS.
+
 ## Layout
 
 ```
@@ -1041,7 +1085,8 @@ crates/arbor-voice     Dictation, with no interface: commands in, updates out.
   src/live.rs            Words while they are still being said: quick readings of a recording under way.
   src/load.rs            How busy the computer is, which decides how many threads the model gets.
   examples/dictate.rs    Records for a few seconds and prints what was said.
-crates/arbor-server    Serves the interface to a browser over a WebSocket.
+crates/arbor-server    Serves the interface over a WebSocket: to a browser on this machine as a
+                       program of its own, and to a phone from inside the desktop app.
 crates/arbor-tui       The terminal interface.
 desktop                The interface (React and TypeScript).
   src/api.ts             Reaches the Rust side: Tauri's channel in the app, a WebSocket in a browser.
@@ -1051,6 +1096,9 @@ desktop                The interface (React and TypeScript).
   src/markdown.ts        Telling which names and links point at a Markdown file.
   src/components/        Board, feature page, agent tree, terminal, dialogs.
   src-tauri/             The desktop window (Rust). Starts the hub and passes messages along.
+    src/phone.rs         Letting a phone in: the switch, the token, the code to scan.
+    src/neighbours.rs    The other computers on the network a phone can switch to.
+    src/network.rs       Which of the computer's addresses is on the home network.
 ```
 
 The interface holds no logic of its own: it sends commands to the hub and draws the updates it

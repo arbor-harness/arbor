@@ -3,6 +3,26 @@
 
 import type { ChangeScope, Changes, Command, DocumentFile, Image, Snapshot, Update, VoiceCommand, VoiceStatus, VoiceUpdate } from './types';
 
+/** Whether a phone may reach Arbor over the home network, and how it does. */
+export interface PhoneStatus {
+  on: boolean;
+  /** What this computer is called on the phone, where there are several to choose from. */
+  name: string;
+  /** The address to open on the phone, token included. */
+  link: string | null;
+  /** That address as a code to scan: an SVG picture. */
+  code: string | null;
+  /** How many phones are connected right now. */
+  connected: number;
+  problem: string | null;
+}
+
+/** The computer this page is from, and the others on the network a phone can switch to. */
+export interface Computers {
+  name: string;
+  others: { name: string; address: string }[];
+}
+
 export interface Backend {
   kind: 'desktop' | 'browser';
   snapshot(): Promise<Snapshot>;
@@ -26,6 +46,12 @@ export interface Backend {
   voiceStatus(): Promise<VoiceStatus>;
   voice(command: VoiceCommand): Promise<void>;
   subscribeVoice(onUpdate: (update: VoiceUpdate) => void): () => void;
+  /** Letting a phone in, which only the app on the computer itself can do. */
+  phone?: { status(): Promise<PhoneStatus>; set(on: boolean): Promise<PhoneStatus>; renew(): Promise<PhoneStatus> };
+  /** Which computers there are to switch between, where the page came over the network. */
+  computers?(): Promise<Computers>;
+  /** Told whenever the connection to Arbor is lost or found again, where it can be lost. */
+  subscribeConnection?(onChange: (connected: boolean) => void): () => void;
 }
 
 export function connect(): Promise<Backend> {
@@ -61,21 +87,47 @@ async function desktop(): Promise<Backend> {
       const stop = listen<VoiceUpdate>('arbor://voice', (event) => onUpdate(event.payload));
       return () => void stop.then((unlisten) => unlisten());
     },
+    phone: {
+      status: () => invoke<PhoneStatus>('phone_status'),
+      set: (on) => invoke<PhoneStatus>('phone_set', { on }),
+      renew: () => invoke<PhoneStatus>('phone_renew'),
+    },
   };
 }
 
-/** The access token from the link `arbor-server` prints, kept for reloads of this tab. */
+/** Whether this page was opened on the machine Arbor runs on, rather than on a phone. */
+export function onThisMachine(): boolean {
+  return ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+}
+
+/**
+ * The access token from the link Arbor gave. On the machine itself it is kept for reloads of
+ * this tab and taken out of the address. On a phone it is kept for good and stays in the
+ * address, so that a bookmark or a home screen icon made from the page still opens it.
+ */
 function accessToken(): string {
   const fromLink = new URLSearchParams(location.hash.slice(1)).get('token');
-  if (fromLink) {
-    sessionStorage.setItem('arbor-token', fromLink);
-    history.replaceState(null, '', location.pathname);
-    return fromLink;
+  const kept = onThisMachine() ? sessionStorage : localStorage;
+  try {
+    if (fromLink) {
+      kept.setItem('arbor-token', fromLink);
+      if (onThisMachine()) history.replaceState(null, '', location.pathname);
+      return fromLink;
+    }
+    return kept.getItem('arbor-token') ?? '';
+  } catch {
+    // A browser that keeps nothing (private browsing) still has the link it was opened with.
+    return fromLink ?? '';
   }
-  return sessionStorage.getItem('arbor-token') ?? '';
 }
 
 function browser(): Promise<Backend> {
+  // A code scanned while this page is already open only changes the end of its address, which
+  // loads nothing by itself: start over with the token it brought.
+  window.addEventListener('hashchange', () => {
+    if (new URLSearchParams(location.hash.slice(1)).get('token')) location.reload();
+  });
+
   const host = (import.meta.env.VITE_ARBOR_SERVER as string | undefined) ?? location.host;
   const url = `ws://${host}/ws?token=${encodeURIComponent(accessToken())}`;
 
@@ -83,6 +135,7 @@ function browser(): Promise<Backend> {
   const pending = new Map<number, Pending>();
   const listeners = new Set<{ onUpdate: (u: Update) => void; onResync: () => void }>();
   const voiceListeners = new Set<(update: VoiceUpdate) => void>();
+  const connectionListeners = new Set<(connected: boolean) => void>();
   let socket: WebSocket;
   let nextId = 1;
   let opened: Promise<void>;
@@ -95,6 +148,7 @@ function browser(): Promise<Backend> {
         // Whatever happened while disconnected was missed.
         if (everOpened) listeners.forEach((l) => l.onResync());
         everOpened = true;
+        connectionListeners.forEach((changed) => changed(true));
         resolve();
       };
       socket.onmessage = (message) => {
@@ -112,8 +166,11 @@ function browser(): Promise<Backend> {
       socket.onclose = () => {
         pending.forEach(({ reject }) => reject(new Error('The connection to Arbor was lost.')));
         pending.clear();
-        if (everOpened) setTimeout(open, 1000);
-        else reject(new Error('Could not connect to Arbor. Open the link it printed, with its token.'));
+        if (everOpened) {
+          connectionListeners.forEach((changed) => changed(false));
+          setTimeout(open, 1000);
+        } else if (onThisMachine()) reject(new Error('Could not connect to Arbor. Open the link it printed, with its token.'));
+        else reject(new Error('This phone has not been let in to Arbor on this computer, or the code it scanned was replaced. On that computer, open Phone at the foot of Arbor’s sidebar and scan the code. The computer has to be on, with Arbor open, on the same Wi-Fi as this phone.'));
       };
     });
     // A failed reconnect is retried by `onclose`; nothing awaits this copy of the promise.
@@ -148,6 +205,11 @@ function browser(): Promise<Backend> {
     subscribeVoice(onUpdate) {
       voiceListeners.add(onUpdate);
       return () => voiceListeners.delete(onUpdate);
+    },
+    computers: () => call<Computers>('computers'),
+    subscribeConnection(onChange) {
+      connectionListeners.add(onChange);
+      return () => connectionListeners.delete(onChange);
     },
   };
   return opened!.then(() => backend);

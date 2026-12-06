@@ -6,6 +6,7 @@ import { projectsOf } from '../projects';
 import { useStore } from '../store';
 import type { Column } from '../types';
 import { inOrder } from '../team';
+import { Computers, PhoneRow } from './Phone';
 import { ToneDot, runTone, workingLine } from './ui';
 
 // Where a session sits in the list, by the column its card is in. A card moves to Review by
@@ -62,6 +63,7 @@ export function Sidebar() {
         <span>Arbor</span>
       </div>
 
+      <Computers />
       <nav className="nav">
         <button
           type="button"
@@ -194,6 +196,7 @@ export function Sidebar() {
         <ServersRow />
         <LocalRow />
         <DictationRow />
+        <PhoneRow />
         {inOrder(providers).map((provider) => (
           <div key={provider.id} className="provider-block">
             <button

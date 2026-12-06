@@ -1,7 +1,7 @@
 // Everything the interface shows, kept in step with the Rust side by applying its updates.
 
 import { create } from 'zustand';
-import { type Backend, connect } from './api';
+import { type Backend, type Computers, type PhoneStatus, connect } from './api';
 import { useDictation } from './dictation';
 import { limitKey, rememberLimits, rememberedLimits } from './limits';
 import { projectOf, rememberProject, rememberProjects, rememberedProject, rememberedProjects } from './projects';
@@ -116,6 +116,16 @@ interface State {
   serversOpen: boolean;
   /** The dialog for the models on this computer. */
   localOpen: boolean;
+  /** The dialog for letting a phone in. */
+  phoneOpen: boolean;
+  /** Whether a phone may reach Arbor; null where that is not this window's to say. */
+  phone: PhoneStatus | null;
+  /** On a phone: the computer this is, and the others it can switch to. */
+  computers: Computers | null;
+  /** The connection to Arbor was lost and is being made again (a browser or a phone only). */
+  offline: boolean;
+  /** On a narrow screen the sidebar is a drawer: whether it is out. */
+  sideOpen: boolean;
   /** A feature was just created to be started: open it as soon as it exists. */
   openNewCard: boolean;
   confirm: Confirm | null;
@@ -138,6 +148,12 @@ interface State {
   setSessionPromptOpen(open: boolean): void;
   setServersOpen(open: boolean): void;
   setLocalOpen(open: boolean): void;
+  setPhoneOpen(open: boolean): void;
+  setSideOpen(open: boolean): void;
+  /** Ask again which computers there are. */
+  lookForComputers(): void;
+  /** Look at how letting a phone in stands, switch it on or off, or make its link anew. */
+  phoneDo(what: 'look' | 'on' | 'off' | 'renew'): void;
   /**
    * Show who is signed in to what and, if nobody is signed in to `provider`, start signing in
    * to it there and then: the browser opens without anything more being asked.
@@ -195,6 +211,11 @@ export const useStore = create<State>()((set, get) => ({
   sessionPromptOpen: false,
   serversOpen: false,
   localOpen: false,
+  phoneOpen: false,
+  phone: null,
+  computers: null,
+  offline: false,
+  sideOpen: false,
   openNewCard: false,
   confirm: null,
   toasts: [],
@@ -219,7 +240,10 @@ export const useStore = create<State>()((set, get) => ({
       await load();
       loaded = true;
       for (const update of early) set((state) => applyUpdate(state, update));
+      backend.subscribeConnection?.((connected) => set({ offline: !connected }));
       set({ backend, ready: true });
+      get().phoneDo('look');
+      get().lookForComputers();
       useDictation.getState().boot(backend);
     } catch (error) {
       set({ problem: error instanceof Error ? error.message : String(error) });
@@ -249,10 +273,10 @@ export const useStore = create<State>()((set, get) => ({
       });
   },
 
-  open: (view) => set({ view }),
+  open: (view) => set({ view, sideOpen: false }),
   openProject(project) {
     rememberProject(project);
-    set({ project, view: { kind: 'board' } });
+    set({ project, view: { kind: 'board' }, sideOpen: false });
   },
   addProject(folder) {
     const project = projectOf(folder);
@@ -282,6 +306,29 @@ export const useStore = create<State>()((set, get) => ({
   setSessionPromptOpen: (open) => set({ sessionPromptOpen: open }),
   setServersOpen: (open) => set({ serversOpen: open }),
   setLocalOpen: (open) => set({ localOpen: open }),
+  setPhoneOpen: (open) => set({ phoneOpen: open }),
+  setSideOpen(open) {
+    set({ sideOpen: open });
+    // The list is looked at when the drawer comes out, so it is asked for then.
+    if (open) get().lookForComputers();
+  },
+  lookForComputers() {
+    // A server that keeps no such list says so, and then there is nothing to show.
+    void get()
+      .backend?.computers?.()
+      .then((computers) => {
+        set({ computers });
+        // Two home screen icons, one per computer, should not both be called "Arbor".
+        document.title = `Arbor · ${computers.name}`;
+      })
+      .catch(() => {});
+  },
+  phoneDo(what) {
+    const phone = get().backend?.phone;
+    if (!phone) return;
+    const asked = what === 'look' ? phone.status() : what === 'renew' ? phone.renew() : phone.set(what === 'on');
+    void asked.then((status) => set({ phone: status })).catch((error) => get().toast('error', String(error)));
+  },
   account(provider) {
     set({ accountsOpen: true });
     const known = get().providers.find((p) => p.id === provider);

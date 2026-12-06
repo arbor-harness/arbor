@@ -6,6 +6,9 @@
 
 #[cfg(target_os = "linux")]
 mod desktop_entry;
+mod neighbours;
+mod network;
+mod phone;
 mod shell_env;
 
 use std::path::PathBuf;
@@ -87,6 +90,29 @@ fn voice(voice: tauri::State<'_, arbor_voice::Voice>, command: arbor_voice::Voic
     voice.command(command);
 }
 
+/// Whether a phone may reach Arbor, and the link it opens when it may.
+#[tauri::command]
+async fn phone_status(
+    phone: tauri::State<'_, Arc<phone::Phone>>,
+) -> Result<phone::PhoneStatus, ()> {
+    Ok(phone.status().await)
+}
+
+/// Let a phone on the same network reach Arbor, or stop letting it.
+#[tauri::command]
+async fn phone_set(
+    phone: tauri::State<'_, Arc<phone::Phone>>,
+    on: bool,
+) -> Result<phone::PhoneStatus, ()> {
+    Ok(phone.set(on).await)
+}
+
+/// Make the link a phone was given stop working, and give a new one.
+#[tauri::command]
+async fn phone_renew(phone: tauri::State<'_, Arc<phone::Phone>>) -> Result<phone::PhoneStatus, ()> {
+    Ok(phone.renew().await)
+}
+
 #[cfg(not(feature = "dictation"))]
 #[tauri::command]
 fn voice_status() -> serde_json::Value {
@@ -158,6 +184,8 @@ fn main() {
                 .unwrap_or_default();
 
             // The hub's tasks live on Tauri's async runtime.
+            // What a phone is given is kept beside the board.
+            let phone_file = store.with_file_name("phone.json");
             let hub = tauri::async_runtime::block_on(async {
                 Hub::start(HubConfig {
                     providers,
@@ -165,6 +193,12 @@ fn main() {
                     default_cwd,
                 })
             });
+            let phone = tauri::async_runtime::block_on(phone::Phone::start(
+                hub.clone(),
+                phone::ui(app.handle().clone()),
+                phone_file,
+            ));
+            app.manage(phone);
 
             // Pass every change on to the interface.
             let mut updates = hub.subscribe();
@@ -245,7 +279,10 @@ fn main() {
             keep_image,
             read_image,
             voice_status,
-            voice
+            voice,
+            phone_status,
+            phone_set,
+            phone_renew
         ])
         .build(tauri::generate_context!())
         .expect("Arbor could not start");

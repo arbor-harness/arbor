@@ -21,9 +21,14 @@ dictation = ["dep:arbor-voice"]
 
 [dependencies]
 arbor-core = { version = "0.2.3", path = "../../crates/arbor-core" }
+arbor-server = { version = "0.2.3", path = "../../crates/arbor-server", default-features = false }
 arbor-voice = { version = "0.2.3", path = "../../crates/arbor-voice", optional = true }
+if-addrs = "0.15.0"
+qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+socket2 = "0.6.5"
 tauri = { version = "2.11.6", features = [] }
 tauri-plugin-dialog = "2.7.3"
 tauri-plugin-opener = "2.5.5"
-tokio = { version = "1.54.1", features = ["signal", "sync"] }
+tokio = { version = "1.54.1", features = ["net", "signal", "sync", "time"] }
