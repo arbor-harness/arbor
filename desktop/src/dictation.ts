@@ -3,7 +3,7 @@
 // the Rust side (`arbor-voice`); this only asks and listens.
 
 import { create } from 'zustand';
-import type { Backend } from './api';
+import { type Backend, onThisMachine } from './api';
 import { useStore } from './store';
 import type { VoiceCommand, VoiceStatus, VoiceUpdate } from './types';
 
@@ -110,6 +110,12 @@ export function chosenModel(status: VoiceStatus | null) {
 }
 
 /** Why dictation cannot be used at all, or `null` if it can. */
+/**
+ * Whether dictation is this screen's to offer. It records at the computer Arbor runs on, so a
+ * phone that has Arbor open has no use for the button: its keyboard has a microphone of its own.
+ */
+export const DICTATION_HERE = '__TAURI_INTERNALS__' in window || onThisMachine();
+
 export function dictationProblem(status: VoiceStatus | null): string | null {
   if (!status) return 'Dictation is still starting.';
   if (status.unavailable) return status.unavailable;
@@ -153,6 +159,7 @@ export const useDictation = create<DictationState>()((set, get) => ({
   },
 
   toggle(field) {
+    if (!DICTATION_HERE) return;
     const { status, field: current } = get();
     const problem = dictationProblem(status);
     if (problem || !status) return useStore.getState().toast('warn', problem ?? 'Dictation is not ready.');

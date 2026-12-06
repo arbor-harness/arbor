@@ -3,7 +3,7 @@
 
 import { Check, Download, Mic, RefreshCw, Square } from 'lucide-react';
 import { type ReactNode, type Ref, type TextareaHTMLAttributes, useCallback, useEffect, useRef, useState } from 'react';
-import { chosenModel, dictationProblem, insertSpoken, megabytes, registerField, useDictation, whenSaid } from '../dictation';
+import { DICTATION_HERE, chosenModel, dictationProblem, insertSpoken, megabytes, registerField, useDictation, whenSaid } from '../dictation';
 import { carriesFiles, imagesIn } from '../images';
 import type { Image, VoiceModel } from '../types';
 import { AttachButton, Thumbnails, useAttaching } from './Images';
@@ -189,7 +189,7 @@ export function SpeechArea({ value, onValue, onSaidAway, ref, children, classNam
       />
       <div className="speech-tools">
         {onImages && <AttachButton onFiles={(files) => void attaching.add(files)} />}
-        <MicButton field={id} />
+        {DICTATION_HERE && <MicButton field={id} />}
         {children}
       </div>
     </div>

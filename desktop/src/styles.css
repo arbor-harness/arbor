@@ -3814,8 +3814,32 @@ select:focus {
   .nav-item {
     min-height: 40px;
   }
+  /* One scroll for the whole drawer. Three lists that each scroll by themselves, one above
+     the other, leave a finger no way to tell the drawer which of them it means. Heights set
+     by dragging on the computer are a pointer's business and do not apply here. */
+  .sidebar {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+  .sidebar > *,
+  .nav > * {
+    flex: none !important;
+  }
+  .nav-projects,
+  .sessions,
+  .side-foot {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  .side-splitter {
+    display: none;
+  }
   .side-foot {
     gap: 14px;
+    margin-top: 12px;
   }
 
   .page-head {

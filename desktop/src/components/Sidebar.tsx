@@ -1,6 +1,6 @@
 import { Fragment, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { Bot, CalendarClock, Cpu, Folder, Mic, Plug, Plus, ScrollText, SquareKanban, Workflow } from 'lucide-react';
-import { chosenModel, dictationProblem, useDictation } from '../dictation';
+import { DICTATION_HERE, chosenModel, dictationProblem, useDictation } from '../dictation';
 import { isShown, limitsOf } from '../limits';
 import { projectsOf } from '../projects';
 import { useStore } from '../store';
@@ -195,7 +195,7 @@ export function Sidebar() {
         <SystemPromptRow />
         <ServersRow />
         <LocalRow />
-        <DictationRow />
+        {DICTATION_HERE && <DictationRow />}
         <PhoneRow />
         {inOrder(providers).map((provider) => (
           <div key={provider.id} className="provider-block">
