@@ -1,9 +1,9 @@
 // The chats: conversations with a model that build nothing. One is for talking something over,
 // and anything the model says in it can be made into a feature on the board.
 
-import { Folder, FolderOpen, MessagesSquare, Plus, SendHorizontal, Square, SquarePlus, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { folderName, when } from '../format';
+import { Folder, FolderOpen, MessagesSquare, Plus, Search, SendHorizontal, Square, SquarePlus, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { folderName } from '../format';
 import { defaultLine, usualModel } from '../models';
 import { useStore } from '../store';
 import { LOCAL, firstProvider, inOrder, rememberedFolder, usableLocal } from '../team';
@@ -21,11 +21,8 @@ const EMPTY: never[] = [];
 /** `card` is the chat being had; without one, a new chat is about to be started. */
 export function Chat({ card }: { card?: number }) {
   const chats = useStore((s) => s.chats);
-  const runs = useStore((s) => s.runs);
   const open = useStore((s) => s.open);
   const chat = chats.find((c) => c.id === card);
-  // The one started last comes first.
-  const listed = [...chats].sort((a, b) => b.id - a.id);
 
   return (
     <div className="chat">
@@ -33,25 +30,80 @@ export function Chat({ card }: { card?: number }) {
         <Button variant={chat ? 'default' : 'primary'} icon={<Plus size={14} />} onClick={() => open({ kind: 'chat' })}>
           New chat
         </Button>
-        <div className="chat-rows">
-          {listed.map((c) => (
-            <button type="button" key={c.id} className={`chat-row ${c.id === chat?.id ? 'is-active' : ''}`} title={c.title} onClick={() => open({ kind: 'chat', card: c.id })}>
-              <span className="chat-row-title">
-                {runs[c.id]?.live && <ToneDot tone={runTone(runs[c.id])} />}
-                <span>{c.title}</span>
-              </span>
-              <span className="chat-row-when">{startedAt(c) !== null && when(startedAt(c)!)}</span>
-            </button>
-          ))}
-        </div>
+        <History chats={chats} current={chat?.id} />
       </aside>
       {chat ? <Conversation key={chat.id} chat={chat} /> : <NewChat />}
     </div>
   );
 }
 
-function startedAt(chat: Card): number | null {
-  return chat.moves[0]?.at_ms ?? null;
+/** When something was last said in a chat: it changes column as it is spoken to and answers. */
+function lastSaid(chat: Card): number {
+  return chat.moves.at(-1)?.at_ms ?? 0;
+}
+
+const DAY = 24 * 60 * 60_000;
+
+/** Which stretch of time a chat last said something in, counted in days back from today. */
+function stretch(at: number, now: number): string {
+  const today = new Date(now).setHours(0, 0, 0, 0);
+  if (at >= today) return 'Today';
+  if (at >= today - DAY) return 'Yesterday';
+  if (at >= today - 7 * DAY) return 'The last 7 days';
+  if (at >= today - 30 * DAY) return 'The last 30 days';
+  return 'Older';
+}
+
+/**
+ * The chats there have been, the one spoken in last first, under when that was. They can be
+ * looked through by what they are called and how they began.
+ */
+function History({ chats, current }: { chats: Card[]; current: number | undefined }) {
+  const runs = useStore((s) => s.runs);
+  const unread = useStore((s) => s.unreadChats);
+  const open = useStore((s) => s.open);
+  const [query, setQuery] = useState('');
+
+  const groups = useMemo(() => {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const found = words.length === 0 ? chats : chats.filter((chat) => words.every((word) => `${chat.title}\n${chat.description}`.toLowerCase().includes(word)));
+    const now = Date.now();
+    const byStretch = new Map<string, Card[]>();
+    for (const chat of [...found].sort((a, b) => lastSaid(b) - lastSaid(a) || b.id - a.id)) {
+      const name = stretch(lastSaid(chat), now);
+      byStretch.set(name, [...(byStretch.get(name) ?? []), chat]);
+    }
+    return [...byStretch.entries()];
+  }, [chats, query]);
+
+  return (
+    <>
+      {chats.length > 3 && (
+        <label className="chat-search">
+          <Search size={13} />
+          <input type="search" value={query} placeholder="Look for a chat" onChange={(event) => setQuery(event.target.value)} />
+        </label>
+      )}
+      <div className="chat-rows">
+        {chats.length > 0 && groups.length === 0 && <p className="chat-none">No chat mentions that.</p>}
+        {groups.map(([name, among]) => (
+          <section key={name} className="chat-group">
+            <h2>{name}</h2>
+            {among.map((c) => {
+              const run = runs[c.id];
+              const busy = run?.live && (run.status === 'working' || run.approvals.length > 0);
+              return (
+                <button type="button" key={c.id} className={`chat-row ${c.id === current ? 'is-active' : ''}`} title={`${c.title}\n${new Date(lastSaid(c)).toLocaleString()}`} onClick={() => open({ kind: 'chat', card: c.id })}>
+                  {busy ? <ToneDot tone={runTone(run)} /> : unread.includes(c.id) ? <span className="nav-unread" title="Answered since you last looked" /> : null}
+                  <span className="chat-row-title">{c.title}</span>
+                </button>
+              );
+            })}
+          </section>
+        ))}
+      </div>
+    </>
+  );
 }
 
 /** One chat: what was said, and where to say more. */

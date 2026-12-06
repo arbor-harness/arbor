@@ -106,6 +106,40 @@ async fn saying_something_in_a_chat_that_has_stopped_picks_it_up_again() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_chat_left_alone_stops_its_model_and_a_feature_does_not() {
+    let mut f = fixture();
+    let chat = f.chat("Where should search go?").await;
+    let feature = f.finished("Build the page").await;
+    // Something said meanwhile counts: it is idle from the answer to that, not from before.
+    tokio::time::sleep(crate::hub::chat::IDLE - Duration::from_secs(60)).await;
+    f.hub.command(Command::SendMessage {
+        id: chat.id,
+        text: "And filters?".into(),
+        images: Vec::new(),
+    });
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    f.live(chat.id, true).await;
+
+    tokio::time::sleep(crate::hub::chat::IDLE + Duration::from_secs(60)).await;
+    f.live(chat.id, false).await;
+    f.live(feature.id, true).await;
+    // It was not cut off in the middle of anything, and goes on when spoken to.
+    let snapshot = f.hub.snapshot().await.unwrap();
+    let run = snapshot
+        .runs
+        .iter()
+        .find(|run| run.card == chat.id)
+        .unwrap();
+    assert!(!run.run.interrupted);
+    f.hub.command(Command::SendMessage {
+        id: chat.id,
+        text: "Still there?".into(),
+        images: Vec::new(),
+    });
+    f.live(chat.id, true).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_chat_is_no_feature_to_the_agents_of_one() {
     let mut f = fixture();
     f.chat("Just thinking aloud").await;

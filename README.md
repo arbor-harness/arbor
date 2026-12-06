@@ -336,13 +336,18 @@ Not everything is a feature yet. *Chat* in the sidebar is for talking something 
 model before anything is built: ask about the project, try an idea out, see what the model makes
 of it. Pick who to talk with (any provider you are signed in to, or a local model), the model
 and how hard it thinks, and say the first thing. The chats you have had are listed beside the
-conversation, the latest first, and each is kept until you delete it.
+conversation, the one spoken in last first, under when that was: today, yesterday, the last
+week, the last month, older. Once there are a few, a box above the list finds a chat by words
+in what it is called or how it began. Each is kept until you delete it.
 
 A chat builds nothing. Its model can look around the folder it was started in, and is told to
 change nothing there; it gets no copy of the project, no team and none of Arbor's tools, and it
-is not on the board. While its model is running it is listed among the sessions in the sidebar,
-like anything else at work. It stops when you stop it or close Arbor, and saying
-something more in it picks the conversation up again.
+is not on the board. It is listed among the sessions in the sidebar only while it is being
+answered, or is waiting for you to allow something; after that it is found under *Chat* again.
+A chat answered while you were looking at something else has a dot beside it, and so does
+*Chat* in the sidebar, until you open it. A model left with nothing said for ten minutes is
+stopped, as it is when you stop it or close Arbor, and saying something more in the chat picks
+the conversation up again.
 
 When the model says something worth building, make a feature of it: *Make a feature of this*
 under a reply takes the whole reply, and selecting any part of what was said offers the same

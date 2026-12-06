@@ -13,6 +13,10 @@ pub(super) const BRIEF: &str = "This is a chat with the person, not work on a fe
     that it could stand alone as a feature's brief: what to build, why, and how to tell that \
     it is done.";
 
+/// How long a chat's model is kept running with nothing said. After that it is stopped, which
+/// costs the person nothing: the next thing said starts it again with the conversation.
+pub(super) const IDLE: Duration = Duration::from_secs(10 * 60);
+
 /// How long a chat's title may be: it is the start of what the person said first.
 const TITLE_CHARS: usize = 60;
 
@@ -75,13 +79,38 @@ impl State {
         }
     }
 
+    /// Now and then: the model of a chat in which nothing has been said for long enough is
+    /// stopped, so that chats left open do not each keep a process running. The chat itself
+    /// stays, and is picked up by saying something in it.
+    pub(super) fn rest_idle_chats(&mut self) {
+        let board = &self.board;
+        for (id, tracked) in &mut self.runs {
+            if !board.card(*id).is_some_and(|card| card.chat) {
+                continue;
+            }
+            if !tracked.quiet() || tracked.switch != Switch::No {
+                tracked.chat_idle_since = None;
+                continue;
+            }
+            let since = *tracked.chat_idle_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= IDLE {
+                tracked.chat_idle_since = None;
+                tracked.dirty = true;
+                // With nothing under way, nothing is cut off.
+                tracked.run.stop();
+            }
+        }
+    }
+
     /// Before something is said in a chat whose model has stopped: start it again, with the
     /// conversation it had. Nothing to do for a feature, or for a chat that is running.
     pub(super) fn wake_chat(&mut self, id: u64) -> Result<(), String> {
         let Some(card) = self.board.card(id).filter(|card| card.chat) else {
             return Ok(());
         };
-        if self.runs.get(&id).is_some_and(|t| t.run.is_live()) {
+        if let Some(tracked) = self.runs.get_mut(&id).filter(|t| t.run.is_live()) {
+            // Something is being said in it: it is not idle from before that.
+            tracked.chat_idle_since = None;
             return Ok(());
         }
         let resume = card.has_conversation();

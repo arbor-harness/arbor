@@ -31,6 +31,7 @@ export function Sidebar() {
   const workflows = useStore((s) => s.workflows.length);
   const archivedCount = useStore((s) => s.archived.length);
   const chatCount = useStore((s) => s.chats.length);
+  const unreadChats = useStore((s) => s.unreadChats.length);
   // A session that turned out to be billed per token, by provider. Worth knowing at a glance.
   const billed = new Set(cards.filter((card) => runs[card.id]?.info?.auth.kind === 'api_key').map((card) => card.team.provider));
 
@@ -39,9 +40,11 @@ export function Sidebar() {
   // A scheduled run is listed only while it is at work; finished ones are reached from the
   // schedule's reports.
   const runCards = useStore((s) => s.runCards);
-  // A chat is listed the same way: for as long as its model is running.
+  // A chat is listed only while its model is answering or waiting to be allowed something:
+  // the chats themselves are kept under Chat, and would fill this list otherwise.
   const chats = useStore((s) => s.chats);
-  const sessions = [...cards, ...[...runCards, ...chats].filter((card) => runs[card.id]?.live)]
+  const busy = (id: number) => runs[id]?.live && (runs[id].status === 'working' || runs[id].approvals.length > 0);
+  const sessions = [...cards, ...runCards.filter((card) => runs[card.id]?.live), ...chats.filter((card) => busy(card.id))]
     .filter((card) => runs[card.id])
     .sort((a, b) => SESSION_ORDER[a.column] - SESSION_ORDER[b.column] || a.id - b.id);
   // A schedule's agent at work belongs to no feature, and is a session all the same for as long
@@ -117,6 +120,7 @@ export function Sidebar() {
         <button type="button" className={`nav-item ${view.kind === 'chat' ? 'is-active' : ''}`} title="Talk something over with a model. Nothing is built until you make a feature of it." onClick={() => open({ kind: 'chat' })}>
           <MessagesSquare size={16} />
           <span>Chat</span>
+          {unreadChats > 0 && <span className="nav-unread" title={unreadChats === 1 ? 'A chat was answered since you last looked' : `${unreadChats} chats were answered since you last looked`} />}
           {chatCount > 0 && <span className="nav-count">{chatCount}</span>}
         </button>
         <button type="button" className={`nav-item ${view.kind === 'schedules' ? 'is-active' : ''}`} onClick={() => open({ kind: 'schedules' })}>
@@ -156,7 +160,7 @@ export function Sidebar() {
       {/* Once something beside them has been dragged, the sessions keep only their own least
           height rather than a share of the window, so that the drag has room to go. */}
       <div className="sessions" ref={sessionsRef} style={projectsHeight.style || footHeight.style ? { minHeight: SESSIONS_MIN } : undefined}>
-        {sessions.length === 0 && jobs.length === 0 && <p className="side-empty">Features you start show up here with their agents, and chats while their model is running.</p>}
+        {sessions.length === 0 && jobs.length === 0 && <p className="side-empty">Features you start show up here with their agents, and chats while they are being answered.</p>}
         {jobs.map((schedule) => (
           <button
             type="button"
@@ -192,7 +196,7 @@ export function Sidebar() {
               type="button"
               key={card.id}
               className={`session ${active ? 'is-active' : ''}`}
-              title={card.chat ? 'A chat with its model running. Open the chat.' : undefined}
+              title={card.chat ? 'A chat being answered. Open the chat.' : undefined}
               onClick={() => open({ kind: card.chat ? 'chat' : 'feature', card: card.id })}
             >
               <span className="session-mark">

@@ -148,6 +148,8 @@ interface State {
   openNewCard: boolean;
   /** A chat was just started: open it as soon as it exists. */
   openNewChat: boolean;
+  /** The chats that were answered while something else was on screen, and not looked at since. */
+  unreadChats: number[];
   confirm: Confirm | null;
   toasts: Toast[];
   /** The Markdown files being read, the one on screen last; those before it are behind "Back". */
@@ -192,6 +194,33 @@ interface State {
   dismissToast(id: number): void;
   /** Move a card on screen at once; the Rust side's answer follows and agrees. */
   moveCard(id: number, column: Column, position: number | null): void;
+}
+
+const UNREAD = 'arbor-unread-chats';
+
+function rememberedUnread(): number[] {
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(UNREAD) ?? '[]');
+    return Array.isArray(kept) ? kept.filter((id): id is number => typeof id === 'number') : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberUnread(chats: number[]): void {
+  try {
+    localStorage.setItem(UNREAD, JSON.stringify(chats));
+  } catch {
+    // Nowhere to keep it: the marks last until the page is loaded again.
+  }
+}
+
+/** `unread` without `chat`, which has now been looked at. */
+function read(unread: number[], chat: number): number[] {
+  if (!unread.includes(chat)) return unread;
+  const left = unread.filter((id) => id !== chat);
+  rememberUnread(left);
+  return left;
 }
 
 let nextToast = 1;
@@ -244,6 +273,7 @@ export const useStore = create<State>()((set, get) => ({
   sideOpen: false,
   openNewCard: false,
   openNewChat: false,
+  unreadChats: rememberedUnread(),
   confirm: null,
   toasts: [],
   documents: [],
@@ -302,7 +332,11 @@ export const useStore = create<State>()((set, get) => ({
       });
   },
 
-  open: (view) => set({ view, sideOpen: false }),
+  open(view) {
+    set({ view, sideOpen: false });
+    // A chat that is opened has been looked at.
+    if (view.kind === 'chat' && view.card !== undefined) set({ unreadChats: read(get().unreadChats, view.card) });
+  },
   openProject(project) {
     rememberProject(project);
     set({ project, view: { kind: 'board' }, sideOpen: false });
@@ -455,10 +489,22 @@ function applyUpdate(state: State, update: Update): Partial<State> {
               : ended
                 ? { kind: 'chat' }
                 : undefined;
-      return { seq, ...split, ...(view ? { view } : {}), ...(created ? { openNewCard: false } : {}), ...(started ? { openNewChat: false } : {}) };
+      // A chat that is gone has nothing left to look at.
+      const unreadChats = state.unreadChats.filter((id) => split.chats.some((chat) => chat.id === id));
+      if (unreadChats.length !== state.unreadChats.length) rememberUnread(unreadChats);
+      return { seq, ...split, unreadChats, ...(view ? { view } : {}), ...(created ? { openNewCard: false } : {}), ...(started ? { openNewChat: false } : {}) };
     }
-    case 'run':
-      return { seq, runs: { ...state.runs, [update.card]: update.run } };
+    case 'run': {
+      const runs = { ...state.runs, [update.card]: update.run };
+      // A chat answered while something else was on screen is marked, to be found again.
+      const was = state.runs[update.card];
+      const answered = was?.status === 'working' && update.run.status !== 'working' && state.chats.some((chat) => chat.id === update.card);
+      const watching = state.view.kind === 'chat' && state.view.card === update.card;
+      if (!answered || watching || state.unreadChats.includes(update.card)) return { seq, runs };
+      const unreadChats = [...state.unreadChats, update.card];
+      rememberUnread(unreadChats);
+      return { seq, runs, unreadChats };
+    }
     case 'archiving':
       return { seq, archiveAfterDays: update.after_days };
     case 'run_removed': {

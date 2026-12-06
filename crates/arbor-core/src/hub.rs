@@ -1547,6 +1547,8 @@ struct Tracked {
     switch: Switch,
     /// Since when they have had nothing under way with that still to do.
     quiet_since: Option<Instant>,
+    /// For a chat: since when nothing has been said in it, as far as has been noticed.
+    chat_idle_since: Option<Instant>,
     /// What the person said while they were being started again, for when they are back.
     held: Vec<(String, Vec<Image>)>,
     /// The workers at work outside the architect's CLI, each with the way to reach its agent.
@@ -1567,6 +1569,7 @@ impl Tracked {
             sent_revisions: Vec::new(),
             switch: Switch::No,
             quiet_since: None,
+            chat_idle_since: None,
             held: Vec::new(),
             outside: HashMap::new(),
             outside_started: 0,
@@ -1824,6 +1827,7 @@ impl State {
                 _ = disk_checks.tick() => {
                     self.check_disk();
                     self.archive_due();
+                    self.rest_idle_chats();
                 }
                 _ = limit_checks.tick() => self.check_all_limits(),
             }
