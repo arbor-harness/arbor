@@ -36,6 +36,100 @@ export function carriesFiles(data: DataTransfer | null): boolean {
   return !!data && [...data.types].includes('Files');
 }
 
+/** The kinds of image file, by how their names end. */
+const ENDINGS: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif' };
+
+function kindOf(path: string): string | undefined {
+  return ENDINGS[path.slice(path.lastIndexOf('.') + 1).toLowerCase()];
+}
+
+/**
+ * The image files `text` is the paths of, a line each, which is what a file manager gives as
+ * the text of files copied in it. None unless that is all the text is.
+ */
+export function imagePaths(text: string): string[] {
+  const paths = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return paths.every((path) => path.startsWith('/') && kindOf(path)) ? paths : [];
+}
+
+/** Whether images outside the window can be fetched for it, as the desktop's can. */
+export function fetchesImages(): boolean {
+  return !!useStore.getState().backend?.outside;
+}
+
+/** Whether what is being dragged over may be image files that have to be fetched by their paths. */
+export function carriesPaths(data: DataTransfer | null): boolean {
+  return !!data && fetchesImages() && [...data.types].includes('text/uri-list');
+}
+
+/** The image files at `paths`, fetched. */
+export async function imagesAt(paths: string[]): Promise<File[]> {
+  const outside = useStore.getState().backend?.outside;
+  if (!outside) return [];
+  const files: File[] = [];
+  for (const path of paths) {
+    try {
+      files.push(new File([await outside.imageFile(path)], path.slice(path.lastIndexOf('/') + 1), { type: kindOf(path) }));
+    } catch (error) {
+      // What went wrong is said in a sentence for the person.
+      throw new Error(typeof error === 'string' ? error : `${path} could not be read.`);
+    }
+  }
+  return files;
+}
+
+/**
+ * The images on the clipboard, fetched: the files copied in a file manager if there are any,
+ * and otherwise the picture that was copied or the screenshot that was taken.
+ */
+export async function imagesPasted(): Promise<File[]> {
+  const outside = useStore.getState().backend?.outside;
+  if (!outside) return [];
+  const paths = (await outside.clipboardFiles()).filter(kindOf);
+  if (paths.length > 0) return imagesAt(paths);
+  const picture = await outside.clipboardImage();
+  return picture.byteLength > 0 ? [new File([picture], 'Pasted image.png', { type: 'image/png' })] : [];
+}
+
+/** What a box that takes images is told when image files are dropped on it, with their paths. */
+export const DROPPED = 'arbor-images-dropped';
+
+/**
+ * Look after files dropped on the window. Dropped anywhere but on a box that takes images,
+ * one must not take the window over: left alone, the window goes to the file and Arbor is
+ * gone from it. And where the window is told of a drop rather than the page, the box it
+ * was dropped on is told in turn.
+ */
+export function watchDrops(): void {
+  for (const kind of ['dragover', 'drop'] as const) {
+    window.addEventListener(kind, (event) => {
+      const data = event.dataTransfer;
+      if (event.defaultPrevented || !data) return;
+      if (!carriesFiles(data) && ![...data.types].includes('text/uri-list')) return;
+      event.preventDefault();
+      if (kind === 'dragover') data.dropEffect = 'none';
+    });
+  }
+  const told = (): boolean => {
+    const outside = useStore.getState().backend?.outside;
+    outside?.onDrop((paths, x, y) => {
+      const images = paths.filter(kindOf);
+      const box = document.elementFromPoint(x, y)?.closest('.prompt-box');
+      if (box && images.length > 0) box.dispatchEvent(new CustomEvent(DROPPED, { detail: images }));
+    });
+    return !!outside;
+  };
+  // Once Arbor is connected to.
+  if (!told()) {
+    const stop = useStore.subscribe(() => {
+      if (told()) stop();
+    });
+  }
+}
+
 function asDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

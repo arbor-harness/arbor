@@ -1,0 +1,16 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Arbor",
+        "width": 1360,
+        "height": 860,
+        "minWidth": 980,
+        "minHeight": 620,
+        "backgroundColor": "#0d0f13",
+        "dragDropEnabled": true
+      }
+    ]
+  }
+}

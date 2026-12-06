@@ -4,7 +4,7 @@
 import { Check, Download, Mic, RefreshCw, Square } from 'lucide-react';
 import { type ReactNode, type Ref, type TextareaHTMLAttributes, useCallback, useEffect, useRef, useState } from 'react';
 import { DICTATION_HERE, chosenModel, dictationProblem, insertSpoken, megabytes, registerField, useDictation, whenSaid } from '../dictation';
-import { carriesFiles, imagesIn } from '../images';
+import { DROPPED, carriesFiles, carriesPaths, fetchesImages, imagePaths, imagesAt, imagesIn, imagesPasted } from '../images';
 import type { Image, VoiceModel } from '../types';
 import { AttachButton, Thumbnails, useAttaching } from './Images';
 import { Modal } from './Dialogs';
@@ -135,25 +135,46 @@ export function SpeechArea({ value, onValue, onSaidAway, ref, children, classNam
     if (active && talk.current) say(partial);
   }, [active, partial, say]);
 
+  // Held over and dropped on the whole of the box, the images already in it included.
+  const drops = {
+    onDragOver: (event) => {
+      if (!onImages || !(carriesFiles(event.dataTransfer) || carriesPaths(event.dataTransfer))) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      setDropping(true);
+    },
+    onDragLeave: (event) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false);
+    },
+    onDrop: (event) => {
+      setDropping(false);
+      if (!onImages || !carriesFiles(event.dataTransfer)) return;
+      // Never let a dropped file take the window over, image or not.
+      event.preventDefault();
+      void attaching.add(imagesIn(event.dataTransfer));
+    },
+  } satisfies React.HTMLAttributes<HTMLDivElement>;
+
+  // On Linux the page is not handed dropped files: the window is told where they are, and
+  // tells the box they were dropped on.
+  const whole = useRef<HTMLDivElement | null>(null);
+  const add = useRef(attaching.add);
+  add.current = attaching.add;
+  useEffect(() => {
+    const element = whole.current;
+    if (!element) return;
+    const dropped = (event: Event) => {
+      setDropping(false);
+      void add.current(imagesAt((event as CustomEvent<string[]>).detail));
+    };
+    element.addEventListener(DROPPED, dropped);
+    return () => element.removeEventListener(DROPPED, dropped);
+  }, []);
+
   const area = (
     <div
       className={`speech ${className} ${onImages ? 'has-attach' : ''} ${dropping ? 'is-dropping' : ''}`}
-      onDragOver={(event) => {
-        if (!onImages || !carriesFiles(event.dataTransfer)) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = 'copy';
-        setDropping(true);
-      }}
-      onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false);
-      }}
-      onDrop={(event) => {
-        if (!onImages || !carriesFiles(event.dataTransfer)) return;
-        // Never let a dropped file take the window over, image or not.
-        event.preventDefault();
-        setDropping(false);
-        void attaching.add(imagesIn(event.dataTransfer));
-      }}
+      {...(onImages ? {} : drops)}
     >
       <textarea
         {...rest}
@@ -176,6 +197,20 @@ export function SpeechArea({ value, onValue, onSaidAway, ref, children, classNam
             void attaching.add(files);
             return;
           }
+          // The window on Linux is not handed a pasted image: a screenshot comes as nothing
+          // at all, and files copied in a file manager as their paths. Either is looked for
+          // on the clipboard itself, and paths that were only ever text are put in as text.
+          const text = event.clipboardData.getData('text/plain');
+          if (onImages && fetchesImages() && (!text || imagePaths(text).length > 0)) {
+            event.preventDefault();
+            const into = event.currentTarget;
+            void attaching.add(imagesPasted()).then((any) => {
+              if (any || !text || document.activeElement !== into) return;
+              // As a paste would have: over what is selected, and undone the same way.
+              document.execCommand('insertText', false, text);
+            });
+            return;
+          }
           onPaste?.(event);
         }}
         onKeyDown={(event) => {
@@ -196,7 +231,7 @@ export function SpeechArea({ value, onValue, onSaidAway, ref, children, classNam
   );
   if (!onImages) return area;
   return (
-    <div className="prompt-box">
+    <div className="prompt-box" ref={whole} {...drops}>
       <Thumbnails images={attached} busy={attaching.busy} onRemove={(image) => onImages(attached.filter((other) => other.id !== image.id))} />
       {area}
       {attaching.problem && (

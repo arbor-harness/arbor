@@ -32,3 +32,7 @@ tauri = { version = "2.11.6", features = [] }
 tauri-plugin-dialog = "2.7.3"
 tauri-plugin-opener = "2.5.5"
 tokio = { version = "1.54.1", features = ["net", "signal", "sync", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The clipboard, which the window on Linux does not hand pasted images over from.
+gtk = "0.18.2"

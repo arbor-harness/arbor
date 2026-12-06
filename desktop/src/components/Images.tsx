@@ -104,19 +104,32 @@ export function useAttaching(images: Image[], onImages: ((images: Image[]) => vo
       here.current = false;
     };
   }, []);
-  const add = async (files: File[]) => {
-    if (!latest.current.onImages || files.length === 0) return;
-    const room = MOST - latest.current.images.length;
-    const over = `No more than ${MOST} images go with one prompt.`;
-    if (room <= 0) return setProblem(over);
-    setProblem(null);
+  /** Add `from`: files, or files still being fetched. Says whether there were any. */
+  const add = async (from: File[] | Promise<File[]>): Promise<boolean> => {
+    if (!latest.current.onImages) return false;
     setUnder((count) => count + 1);
-    const { kept, problems } = await keepImages(files.slice(0, room));
-    if (!here.current) return;
-    setUnder((count) => count - 1);
-    if (kept.length > 0) latest.current.onImages?.(withImages(latest.current.images, kept));
-    if (files.length > room) problems.push(`${over} The rest were left out.`);
-    setProblem(problems.join(' ') || null);
+    try {
+      const files = await from;
+      if (files.length === 0) return false;
+      const room = MOST - latest.current.images.length;
+      const over = `No more than ${MOST} images go with one prompt.`;
+      if (room <= 0) {
+        if (here.current) setProblem(over);
+        return true;
+      }
+      if (here.current) setProblem(null);
+      const { kept, problems } = await keepImages(files.slice(0, room));
+      if (!here.current) return true;
+      if (kept.length > 0) latest.current.onImages?.(withImages(latest.current.images, kept));
+      if (files.length > room) problems.push(`${over} The rest were left out.`);
+      setProblem(problems.join(' ') || null);
+      return true;
+    } catch (error) {
+      if (here.current) setProblem(error instanceof Error ? error.message : String(error));
+      return true;
+    } finally {
+      if (here.current) setUnder((count) => count - 1);
+    }
   };
   return { add, busy: under > 0, problem, forget: () => setProblem(null) };
 }

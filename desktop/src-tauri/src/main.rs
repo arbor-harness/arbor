@@ -4,6 +4,7 @@
 // No console window alongside the app on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod brought;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
 mod neighbours;
@@ -287,6 +288,9 @@ fn main() {
             read_changes,
             keep_image,
             read_image,
+            brought::read_image_file,
+            brought::clipboard_image,
+            brought::clipboard_files,
             read_story,
             voice_status,
             voice,

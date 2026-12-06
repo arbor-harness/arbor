@@ -42,6 +42,18 @@ export interface Backend {
   readImage(image: string): Promise<string>;
   /** A feature's conversation as a story: who said what, the reports, the notes. */
   readStory(card: number): Promise<StoryLine[]>;
+  /**
+   * Images from outside the window, which the desktop's window is not always handed itself:
+   * the image file at a path, the image on the clipboard (empty if there is none), the paths
+   * of the files copied to the clipboard, and being told of files dropped on the window, with
+   * where in it they were dropped.
+   */
+  outside?: {
+    imageFile(path: string): Promise<ArrayBuffer>;
+    clipboardImage(): Promise<ArrayBuffer>;
+    clipboardFiles(): Promise<string[]>;
+    onDrop(dropped: (paths: string[], x: number, y: number) => void): void;
+  };
   /** The system's folder picker, where there is one. */
   pickFolder?(): Promise<string | null>;
   /** Dictation: what it is doing, asking something of it, and hearing what it reports. */
@@ -63,6 +75,7 @@ export function connect(): Promise<Backend> {
 async function desktop(): Promise<Backend> {
   const { invoke } = await import('@tauri-apps/api/core');
   const { listen } = await import('@tauri-apps/api/event');
+  const { getCurrentWebview } = await import('@tauri-apps/api/webview');
   const { open } = await import('@tauri-apps/plugin-dialog');
   return {
     kind: 'desktop',
@@ -73,6 +86,17 @@ async function desktop(): Promise<Backend> {
     keepImage: (name, data) => invoke<Image>('keep_image', { name, data }),
     readImage: (image) => invoke<string>('read_image', { image }),
     readStory: (card) => invoke<StoryLine[]>('read_story', { card }),
+    outside: {
+      imageFile: (path) => invoke<ArrayBuffer>('read_image_file', { path }),
+      clipboardImage: () => invoke<ArrayBuffer>('clipboard_image'),
+      clipboardFiles: () => invoke<string[]>('clipboard_files'),
+      onDrop: (dropped) => {
+        // Only where the window takes drops itself, which is on Linux (tauri.linux.conf.json).
+        void getCurrentWebview().onDragDropEvent(({ payload }) => {
+          if (payload.type === 'drop') dropped(payload.paths, payload.position.x, payload.position.y);
+        });
+      },
+    },
     subscribe(onUpdate, onResync) {
       const stops = [
         listen<Update>('arbor://update', (event) => onUpdate(event.payload)),

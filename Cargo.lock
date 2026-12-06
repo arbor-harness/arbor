@@ -169,6 +169,7 @@ dependencies = [
  "arbor-core",
  "arbor-server",
  "arbor-voice",
+ "gtk",
  "if-addrs",
  "qrcode",
  "serde",
