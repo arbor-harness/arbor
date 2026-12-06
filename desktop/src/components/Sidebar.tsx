@@ -1,5 +1,5 @@
 import { Fragment, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
-import { Archive, ArrowLeft, Bot, CalendarClock, Cpu, Folder, Mic, Plug, Plus, ScrollText, Settings, SquareKanban, Workflow } from 'lucide-react';
+import { Archive, ArrowLeft, Bot, CalendarClock, Cpu, Folder, MessagesSquare, Mic, Plug, Plus, ScrollText, Settings, SquareKanban, Workflow } from 'lucide-react';
 import { DICTATION_HERE, chosenModel, dictationProblem, useDictation } from '../dictation';
 import { isShown, limitsOf } from '../limits';
 import { projectsOf } from '../projects';
@@ -30,6 +30,7 @@ export function Sidebar() {
   const library = useStore((s) => s.agents.length);
   const workflows = useStore((s) => s.workflows.length);
   const archivedCount = useStore((s) => s.archived.length);
+  const chatCount = useStore((s) => s.chats.length);
   // A session that turned out to be billed per token, by provider. Worth knowing at a glance.
   const billed = new Set(cards.filter((card) => runs[card.id]?.info?.auth.kind === 'api_key').map((card) => card.team.provider));
 
@@ -111,6 +112,11 @@ export function Sidebar() {
             <span>Add project</span>
           </button>
         )}
+        <button type="button" className={`nav-item ${view.kind === 'chat' ? 'is-active' : ''}`} title="Talk something over with a model. Nothing is built until you make a feature of it." onClick={() => open({ kind: 'chat' })}>
+          <MessagesSquare size={16} />
+          <span>Chat</span>
+          {chatCount > 0 && <span className="nav-count">{chatCount}</span>}
+        </button>
         <button type="button" className={`nav-item ${view.kind === 'schedules' ? 'is-active' : ''}`} onClick={() => open({ kind: 'schedules' })}>
           <CalendarClock size={16} />
           <span>Schedules</span>

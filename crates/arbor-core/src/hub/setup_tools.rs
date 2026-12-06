@@ -1523,11 +1523,7 @@ impl State {
             Some(_) => None,
             None => Some(
                 id_in(feature)
-                    .filter(|id| {
-                        self.board
-                            .card(*id)
-                            .is_some_and(|card| card.schedule.is_none())
-                    })
+                    .filter(|id| self.board.card(*id).is_some_and(|card| card.is_feature()))
                     .ok_or_else(|| {
                         "There is no feature with that id. Call list_features for the ones \
                          there are."

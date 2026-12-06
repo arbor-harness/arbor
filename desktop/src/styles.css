@@ -4279,3 +4279,228 @@ select:focus {
     -webkit-user-select: none;
   }
 }
+
+/* ---- chat */
+.chat {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+}
+.chat-list {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 10px;
+  border-right: 1px solid var(--border);
+}
+.chat-rows {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.chat-row {
+  background: transparent;
+  border: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  text-align: left;
+  color: var(--text-2);
+}
+.chat-row:hover {
+  background: var(--bg-hover);
+}
+.chat-row.is-active {
+  background: var(--accent-bg);
+  color: var(--text);
+}
+.chat-row-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.chat-row-title > span:last-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-row-when {
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+.chat-talk {
+  position: relative;
+}
+.chat-head .terminal-title {
+  flex-shrink: 1;
+  min-width: 60px;
+}
+.chat-head .terminal-meta {
+  align-items: center;
+  gap: 2px;
+}
+.chat-said {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* What the person said stands apart from what was answered. */
+.chat-said .t-user {
+  margin-top: 6px;
+}
+.t-said {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.t-use {
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 2px 0 8px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-family: var(--sans);
+}
+.t-use:hover {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.chat-pick {
+  position: fixed;
+  z-index: 30;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  background: var(--accent-strong);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+.chat-new {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  justify-content: center;
+  padding: 0 22px 40px;
+}
+.chat-new-inner {
+  width: 100%;
+  max-width: 680px;
+  margin-top: 12vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  color: var(--text-3);
+}
+.chat-new-inner h1 {
+  color: var(--text);
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+.chat-new-inner .page-sub {
+  max-width: 520px;
+}
+.chat-box {
+  width: 100%;
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-raised);
+  text-align: left;
+}
+.chat-box textarea {
+  width: 100%;
+  resize: none;
+  background: var(--bg-sunken);
+}
+.chat-with {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.chat-with select,
+.chat-with input {
+  width: auto;
+  max-width: 210px;
+}
+.chat-with .btn-primary {
+  margin-left: auto;
+}
+.chat-folder {
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+  font-size: 12px;
+  max-width: 200px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.chat-folder:not(:disabled):hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+@media (max-width: 760px) {
+  .chat {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  /* On a phone the chats are a strip along the top, scrolled sideways. */
+  .chat-list {
+    flex-direction: row;
+    align-items: center;
+    padding: 8px 10px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .chat-list > .btn {
+    flex-shrink: 0;
+  }
+  .chat-rows {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .chat-row {
+    flex-shrink: 0;
+    max-width: 180px;
+  }
+  .chat-row-when {
+    display: none;
+  }
+  .chat-new-inner {
+    margin-top: 4vh;
+  }
+}

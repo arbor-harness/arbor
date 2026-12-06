@@ -1,6 +1,6 @@
 // What one agent has said and done, in the order it happened: the "terminal" of that agent.
 
-import { ArrowDown, Bot, CalendarClock, Check, ChevronDown, ChevronRight, CircleDashed, MessageCircleQuestion, X } from 'lucide-react';
+import { ArrowDown, Bot, CalendarClock, SquarePlus, Check, ChevronDown, ChevronRight, CircleDashed, MessageCircleQuestion, X } from 'lucide-react';
 import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { count, duration } from '../format';
 import { mentionedDocument } from '../markdown';
@@ -13,8 +13,11 @@ import { Spinner } from './ui';
 /** Lines of a tool's output shown before the rest is folded away. */
 const PREVIEW_LINES = 6;
 
-/** `folder` is where the agent works: the file names it mentions are relative to it. */
-export function Terminal({ entries, empty, folder }: { entries: Entry[]; empty: string; folder: string }) {
+/**
+ * `folder` is where the agent works: the file names it mentions are relative to it. Given
+ * `onUse`, each thing the agent said can be taken up: in a chat, to make a feature of it.
+ */
+export function Terminal({ entries, empty, folder, onUse }: { entries: Entry[]; empty: string; folder: string; onUse?: (text: string) => void }) {
   const scroller = useRef<HTMLDivElement>(null);
   // Follow new output, until the reader scrolls up to look at something.
   const [following, setFollowing] = useState(true);
@@ -35,7 +38,7 @@ export function Terminal({ entries, empty, folder }: { entries: Entry[]; empty: 
         {entries.length === 0 && <p className="terminal-empty">{empty}</p>}
         {entries.map((entry, index) => (
           // Entries are only ever appended or replaced in place, so the index is a stable key.
-          <EntryView key={index} entry={entry} folder={folder} />
+          <EntryView key={index} entry={entry} folder={folder} onUse={onUse} />
         ))}
       </div>
       {!following && (
@@ -48,7 +51,7 @@ export function Terminal({ entries, empty, folder }: { entries: Entry[]; empty: 
   );
 }
 
-const EntryView = memo(function EntryView({ entry, folder }: { entry: Entry; folder: string }) {
+const EntryView = memo(function EntryView({ entry, folder, onUse }: { entry: Entry; folder: string; onUse?: (text: string) => void }) {
   switch (entry.type) {
     case 'user':
       return (
@@ -96,6 +99,17 @@ const EntryView = memo(function EntryView({ entry, folder }: { entry: Entry; fol
     case 'text':
       if (!entry.text.trim()) return null;
       if (entry.kind === 'reasoning') return <Prose className="t-reasoning" text={entry.text} folder={folder} />;
+      if (onUse && !entry.streaming) {
+        return (
+          <div className="t-said">
+            <Prose text={entry.text} folder={folder} />
+            <button type="button" className="t-use" title="Describe a new feature starting from this reply. You can change it before it goes on the board." onClick={() => onUse(entry.text)}>
+              <SquarePlus size={12} />
+              Make a feature of this
+            </button>
+          </div>
+        );
+      }
       return <Prose className={entry.streaming ? 'is-streaming' : ''} text={entry.text} folder={folder} />;
     case 'tool':
       return <ToolView name={entry.name} summary={entry.summary} state={entry.state} folder={folder} />;

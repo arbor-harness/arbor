@@ -330,6 +330,24 @@ the app whenever its source changes, so a team editing that folder restarts the 
 running in, over and over. Work survives that now, but it is no way to work. Run the team from a
 built copy of the app, or from a second copy of the repository.
 
+### Chat
+
+Not everything is a feature yet. *Chat* in the sidebar is for talking something over with a
+model before anything is built: ask about the project, try an idea out, see what the model makes
+of it. Pick who to talk with (any provider you are signed in to, or a local model), the model
+and how hard it thinks, and say the first thing. The chats you have had are listed beside the
+conversation, the latest first, and each is kept until you delete it.
+
+A chat builds nothing. Its model can look around the folder it was started in, and is told to
+change nothing there; it gets no copy of the project, no team and none of Arbor's tools, and it
+is not on the board or among the sessions. It stops when you stop it or close Arbor, and saying
+something more in it picks the conversation up again.
+
+When the model says something worth building, make a feature of it: *Make a feature of this*
+under a reply takes the whole reply, and selecting any part of what was said offers the same
+for the selection. Either opens the new feature form with those words as the description and
+the chat's folder as its folder, for you to change before it goes on the board.
+
 ### The agent library
 
 A worker designed in one feature's team belongs to that feature. An agent you want in feature
@@ -1114,6 +1132,7 @@ crates/arbor-core      Everything the app does, with no interface.
   src/hub/local.rs       The hub's part in local models: setting them up, handing them tasks.
   src/hub/jobs.rs        The hub's part in schedules that run an agent: starting it, keeping its report.
   src/hub/archive.rs     The hub's part in the archive: the tools agents look it up with.
+  src/hub/chat.rs        Chats: conversations with a model that build nothing.
   src/hub/workflows.rs   The hub's part in workflows: keeping them, and the choosing before a start.
   src/hub/setup_tools.rs The library, the workflows and the schedules as tools, for agents to set up themselves.
   examples/drive.rs      Runs one agent from the command line and prints its events.

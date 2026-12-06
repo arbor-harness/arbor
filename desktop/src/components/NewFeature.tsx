@@ -25,10 +25,12 @@ function NewFeatureForm() {
   const close = () => useStore.getState().setNewFeatureOpen(false);
 
   // Both kept, so that words arriving after the form has gone still reach what it creates.
-  const [title, setTitle, titleNow] = useKept('');
+  // Made out of something said in a chat, it starts from those words and in the chat's folder.
+  const seed = useStore((s) => s.featureSeed);
+  const [title, setTitle, titleNow] = useKept(seed ? titleFrom(seed.description) : '');
   // The title follows the description until it is typed into by hand.
   const [titleFollows, setTitleFollows] = useState(true);
-  const [description, setDescription, descriptionNow] = useKept('');
+  const [description, setDescription, descriptionNow] = useKept(seed?.description ?? '');
   // The images that go with it, and whether one is still on its way in.
   const [images, setImages] = useState<Image[]>([]);
   const [attaching, setAttaching] = useState(false);
@@ -39,7 +41,7 @@ function NewFeatureForm() {
   // The folder the last feature was given, or the app's default the first time.
   // On a project's board, that project's folder.
   const project = useStore((s) => s.project);
-  const [cwd, setCwd] = useState(() => project ?? (rememberedFolder() || defaultCwd));
+  const [cwd, setCwd] = useState(() => seed?.cwd || project || rememberedFolder() || defaultCwd);
   const [team, setTeam] = useState<'starter' | 'suggested' | 'none' | 'workflow'>('none');
   // The workflows kept to follow in any feature, and which this one follows: one picked here,
   // or whichever its architect chooses when it starts.

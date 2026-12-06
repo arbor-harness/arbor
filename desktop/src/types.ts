@@ -168,6 +168,8 @@ export interface Card extends CardDraft {
   started_from?: string | null;
   /** The schedule this card is a run of; null for an ordinary feature. */
   schedule: number | null;
+  /** A chat: a conversation with a model that builds nothing. Kept off the board. */
+  chat?: boolean;
   /** Set once the feature was put away: off the board, its conversation kept as its story. */
   archived?: Archived | null;
 }
@@ -714,6 +716,8 @@ export type Command =
   | { type: 'run_schedule'; id: number }
   | { type: 'stop_schedule'; id: number }
   | { type: 'test_workflow'; id: number; cwd: string; permission_mode: PermissionMode }
+  /** Start a chat with a model, opened with `text`. It builds nothing. */
+  | { type: 'create_chat'; text: string; images?: Image[]; cwd: string; provider: string; model: string | null; effort: string | null }
   | { type: 'check_providers' }
   | { type: 'sign_in'; provider: string }
   | { type: 'sign_in_code'; provider: string; code: string }

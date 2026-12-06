@@ -15,8 +15,16 @@ export type View =
   /** One workflow being changed, or with no id a new one being made: from `from` if a team is given, such as a feature's. */
   | { kind: 'workflow'; id: number | null; from?: TeamDesign }
   | { kind: 'feature'; card: number }
+  /** The chats: one of them, or with no card the start of a new one. */
+  | { kind: 'chat'; card?: number }
   /** What was put away: all of it, or one feature of it. */
   | { kind: 'archive'; card?: number };
+
+/** What a feature made out of a chat starts from: the words, and the chat's folder. */
+export interface FeatureSeed {
+  description: string;
+  cwd: string;
+}
 
 export interface Toast {
   id: number;
@@ -62,6 +70,8 @@ interface State {
   cards: Card[];
   /** The cards that are runs of a schedule's agent: kept off the board. */
   runCards: Card[];
+  /** The chats: conversations with a model that build nothing. Kept off the board. */
+  chats: Card[];
   /** The features that were put away: done, and off the board. */
   archived: Card[];
   /** How many days a done feature stays on the board before it is put away; null for never. */
@@ -114,6 +124,8 @@ interface State {
   /** Per card, the agent whose terminal is showing. */
   selectedNode: Record<number, number>;
   newFeatureOpen: boolean;
+  /** What the new feature being described starts from, when it was made out of something said in a chat. */
+  featureSeed: FeatureSeed | null;
   /** The dialog for who is signed in to each provider. */
   accountsOpen: boolean;
   /** The dialog for what every session is told from its start. */
@@ -134,6 +146,8 @@ interface State {
   sideOpen: boolean;
   /** A feature was just created to be started: open it as soon as it exists. */
   openNewCard: boolean;
+  /** A chat was just started: open it as soon as it exists. */
+  openNewChat: boolean;
   confirm: Confirm | null;
   toasts: Toast[];
   /** The Markdown files being read, the one on screen last; those before it are behind "Back". */
@@ -150,6 +164,8 @@ interface State {
   removeProject(folder: string): void;
   selectNode(card: number, node: number): void;
   setNewFeatureOpen(open: boolean): void;
+  /** Describe a new feature, starting from `seed`: something said in a chat. */
+  makeFeature(seed: FeatureSeed): void;
   setAccountsOpen(open: boolean): void;
   setSessionPromptOpen(open: boolean): void;
   setServersOpen(open: boolean): void;
@@ -187,6 +203,7 @@ export const useStore = create<State>()((set, get) => ({
   seq: 0,
   cards: [],
   runCards: [],
+  chats: [],
   archived: [],
   archiveAfterDays: 7,
   runs: {},
@@ -215,6 +232,7 @@ export const useStore = create<State>()((set, get) => ({
   addedProjects: rememberedProjects(),
   selectedNode: {},
   newFeatureOpen: false,
+  featureSeed: null,
   accountsOpen: false,
   sessionPromptOpen: false,
   serversOpen: false,
@@ -225,6 +243,7 @@ export const useStore = create<State>()((set, get) => ({
   offline: false,
   sideOpen: false,
   openNewCard: false,
+  openNewChat: false,
   confirm: null,
   toasts: [],
   documents: [],
@@ -271,12 +290,14 @@ export const useStore = create<State>()((set, get) => ({
   send(command) {
     // Starting something new means wanting to watch it, and to answer what it asks.
     if (command.type === 'create_card' && command.start) set({ openNewCard: true });
+    if (command.type === 'create_chat') set({ openNewChat: true });
     get()
       .backend?.command(command)
       .catch((error: unknown) => {
         // Nothing was created, so there is nothing to open: without this, the next card to
         // appear for any reason would be opened over whatever was being read.
         if (command.type === 'create_card') set({ openNewCard: false });
+        if (command.type === 'create_chat') set({ openNewChat: false });
         get().toast('error', error instanceof Error ? error.message : String(error));
       });
   },
@@ -304,7 +325,8 @@ export const useStore = create<State>()((set, get) => ({
   },
   selectNode: (card, node) => set((state) => ({ selectedNode: { ...state.selectedNode, [card]: node } })),
   // What was suggested for one feature is of no use to the next.
-  setNewFeatureOpen: (open) => set({ newFeatureOpen: open, suggested: {} }),
+  setNewFeatureOpen: (open) => set({ newFeatureOpen: open, featureSeed: null, suggested: {} }),
+  makeFeature: (seed) => set({ newFeatureOpen: true, featureSeed: seed, suggested: {} }),
   setAccountsOpen: (open) => set({ accountsOpen: open }),
   showLimit(provider, name, shown) {
     const limitsShown = { ...get().limitsShown, [limitKey(provider, name)]: shown };
@@ -361,12 +383,14 @@ export const useStore = create<State>()((set, get) => ({
 }));
 
 /** Features on the board, and the cards that are runs of a schedule. */
-function splitCards(all: Card[]): { cards: Card[]; runCards: Card[]; archived: Card[] } {
-  const kept = all.filter((card) => !card.archived);
+function splitCards(all: Card[]): { cards: Card[]; runCards: Card[]; chats: Card[]; archived: Card[] } {
+  const chats = all.filter((card) => card.chat);
+  const kept = all.filter((card) => !card.archived && !card.chat);
   return {
     cards: kept.filter((card) => card.schedule == null),
     runCards: kept.filter((card) => card.schedule != null),
-    archived: all.filter((card) => card.archived && card.schedule == null),
+    chats,
+    archived: all.filter((card) => card.archived && card.schedule == null && !card.chat),
   };
 }
 
@@ -416,8 +440,22 @@ function applyUpdate(state: State, update: Update): Partial<State> {
       const back = reading !== undefined && !split.archived.some((card) => card.id === reading);
       const wasRun = open !== null && state.runCards.some((card) => card.id === open);
       const created = state.openNewCard ? split.cards.find((card) => !state.cards.some((old) => old.id === card.id)) : undefined;
-      const view: View | undefined = created ? { kind: 'feature', card: created.id } : gone ? { kind: wasRun ? 'schedules' : 'board' } : back ? { kind: 'feature', card: reading } : undefined;
-      return { seq, ...split, ...(view ? { view } : {}), ...(created ? { openNewCard: false } : {}) };
+      // A chat just started is the one to show, and one that was deleted cannot stay open.
+      const started = state.openNewChat ? split.chats.find((chat) => !state.chats.some((old) => old.id === chat.id)) : undefined;
+      const talking = state.view.kind === 'chat' ? state.view.card : undefined;
+      const ended = talking !== undefined && !split.chats.some((chat) => chat.id === talking);
+      const view: View | undefined = started
+        ? { kind: 'chat', card: started.id }
+        : created
+          ? { kind: 'feature', card: created.id }
+          : gone
+            ? { kind: wasRun ? 'schedules' : 'board' }
+            : back
+              ? { kind: 'feature', card: reading }
+              : ended
+                ? { kind: 'chat' }
+                : undefined;
+      return { seq, ...split, ...(view ? { view } : {}), ...(created ? { openNewCard: false } : {}), ...(started ? { openNewChat: false } : {}) };
     }
     case 'run':
       return { seq, runs: { ...state.runs, [update.card]: update.run } };

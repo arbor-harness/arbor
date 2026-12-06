@@ -588,7 +588,7 @@ function Elapsed({ since }: { since: number }) {
   return <span>{duration(Math.max(now - since, 0))}</span>;
 }
 
-function Approval({ card, approval, asker, waiting }: { card: number; approval: ApprovalView; asker: NodeView | undefined; waiting: number }) {
+export function Approval({ card, approval, asker, waiting }: { card: number; approval: ApprovalView; asker: NodeView | undefined; waiting: number }) {
   const send = useStore((s) => s.send);
   const answer = (allow: boolean) => send({ type: 'answer_approval', id: card, request: approval.id, allow });
   return (
@@ -628,13 +628,17 @@ type Unsent = { text: string; images: Image[] };
 /** How to put a message in the message box of each feature that has one on screen. */
 const boxes = new Map<number, (message: Unsent) => void>();
 
-function Composer({ card, run, viewingWorker }: { card: number; run: RunView; viewingWorker: boolean }) {
+/**
+ * Where the person writes to a feature's architect. In a chat (`chat`) it is always there: a
+ * chat whose model has stopped is picked up again by saying something in it.
+ */
+export function Composer({ card, run, viewingWorker, chat = false }: { card: number; run: RunView | undefined; viewingWorker: boolean; chat?: boolean }) {
   const send = useStore((s) => s.send);
   // Codex and Gemini take a message into the turn under way; Claude Code holds it until the turn ends.
-  const kind = useStore((s) => kindOf(s.providers, [...s.cards, ...s.runCards].find((c) => c.id === card)?.team.provider ?? ''));
+  const kind = useStore((s) => kindOf(s.providers, [...s.cards, ...s.runCards, ...s.chats].find((c) => c.id === card)?.team.provider ?? ''));
   const joinsTurn = ['codex', 'gemini'].includes(kind);
   // What the agents may do without asking, which can be changed while they work.
-  const mode = useStore((s) => [...s.cards, ...s.runCards].find((c) => c.id === card)?.permission_mode);
+  const mode = useStore((s) => [...s.cards, ...s.runCards, ...s.chats].find((c) => c.id === card)?.permission_mode);
   const leave = permissionChoices(kind);
   const [{ text, images }, setTyped] = useState(() => unsent.get(card) ?? { text: '', images: [] });
   // Into whichever box this feature has on screen, which is not this one once it has left and
@@ -679,7 +683,7 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
   const [submit, sending] = useAfterSpeech(() => {
     const held = unsent.get(card);
     // Agents that stopped meanwhile cannot be told it: it stays unsent.
-    if (!useStore.getState().runs[card]?.live) return;
+    if (!chat && !useStore.getState().runs[card]?.live) return;
     if (!held || (!held.text.trim() && held.images.length === 0) || attaching) return;
     send({ type: 'send_message', id: card, text: held.text, images: held.images });
     write({ text: '', images: [] });
@@ -694,10 +698,10 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
     write({ ...held, text: held.text === before ? value : insertSpoken(held.text, spoken, held.text.length, held.text.length).value });
   };
 
-  if (!run.live) {
+  if (!chat && !run?.live) {
     return <div className="composer composer-off">These agents have stopped. Continue to pick the conversation back up.</div>;
   }
-  const working = run.status === 'working';
+  const working = run?.live === true && run.status === 'working';
   return (
     <div className="composer">
       <SpeechArea
@@ -718,7 +722,9 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
                 : narrow
                   ? 'Queue a message…'
                   : 'Queue a message for when this turn ends…'
-              : 'Message the architect…'
+              : chat
+                ? 'Say something…'
+                : 'Message the architect…'
         }
         onValue={setText}
         images={images}
@@ -732,7 +738,7 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
           }
         }}
       />
-      {mode && (
+      {mode && !chat && (
         <select
           className="composer-mode"
           value={mode}

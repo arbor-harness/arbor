@@ -207,6 +207,11 @@ pub struct Card {
     /// and goes with the schedule's memory of that run. `None` for every feature.
     #[serde(default)]
     pub schedule: Option<u64>,
+    /// Whether this is a chat: a conversation with a model about whatever the person likes,
+    /// with no feature to build. Such a card is not on the board, has no team and no copy of
+    /// the project, and its description is the first thing the person said.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat: bool,
     /// Set once the feature has been put away: done long enough ago that it is off the board
     /// and its conversation is kept as its story only. Everything else about it stays as it
     /// was, and is what it is remembered by.
@@ -297,7 +302,7 @@ impl Card {
 
     /// Whether it is a feature that is done and still on the board: what can be put away.
     pub fn can_be_archived(&self) -> bool {
-        self.column == Column::Done && self.schedule.is_none() && self.archived.is_none()
+        self.column == Column::Done && self.is_feature() && self.archived.is_none()
     }
 
     /// Every note its architect made of where the work stood, oldest first.
@@ -414,9 +419,15 @@ impl Card {
         }
     }
 
-    /// The first message to the architect. For a schedule's run that is the task alone.
+    /// Whether this is a feature of the person's board, rather than a schedule's run or a chat.
+    pub fn is_feature(&self) -> bool {
+        self.schedule.is_none() && !self.chat
+    }
+
+    /// The first message to the architect. For a schedule's run that is the task alone, and
+    /// for a chat what the person said first.
     pub fn brief(&self) -> String {
-        if self.schedule.is_some() {
+        if !self.is_feature() {
             return self.description.trim().to_owned();
         }
         format!("{}\n\n{}", self.title.trim(), self.description.trim())
@@ -610,8 +621,20 @@ impl Board {
             own_copy: true,
             copy: None,
             schedule: None,
+            chat: false,
             archived: None,
         });
+        id
+    }
+
+    /// Add a chat that opens with `draft`'s description, and return its id. It is a card like
+    /// any other to the agents' machinery, and kept off the board.
+    pub fn add_chat(&mut self, draft: CardDraft) -> u64 {
+        let id = self.add(draft);
+        if let Some(card) = self.card_mut(id) {
+            card.chat = true;
+            card.own_copy = false;
+        }
         id
     }
 

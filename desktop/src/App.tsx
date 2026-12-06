@@ -4,6 +4,7 @@ import { Archive } from './components/Archive';
 import { Agents } from './components/Agents';
 import { WorkflowEditor, Workflows } from './components/Workflows';
 import { Board } from './components/Board';
+import { Chat } from './components/Chat';
 import { ConfirmDialog, Toasts } from './components/Dialogs';
 import { DocumentViewer } from './components/Document';
 import { DictationKeys, DictationSettings, DictationSetup } from './components/Dictation';
@@ -76,7 +77,7 @@ export function App() {
             </span>
           </div>
         )}
-        {view.kind === 'feature' && card ? <Feature key={card.id} card={card} /> : view.kind === 'schedules' ? <Schedules /> : view.kind === 'archive' ? <Archive card={view.card} /> : view.kind === 'agents' ? <Agents /> : view.kind === 'workflows' ? <Workflows /> : view.kind === 'workflow' ? <WorkflowEditor key={view.id ?? 'new'} id={view.id} from={view.from} /> : <Board />}
+        {view.kind === 'feature' && card ? <Feature key={card.id} card={card} /> : view.kind === 'chat' ? <Chat card={view.card} /> : view.kind === 'schedules' ? <Schedules /> : view.kind === 'archive' ? <Archive card={view.card} /> : view.kind === 'agents' ? <Agents /> : view.kind === 'workflows' ? <Workflows /> : view.kind === 'workflow' ? <WorkflowEditor key={view.id ?? 'new'} id={view.id} from={view.from} /> : <Board />}
       </main>
       <NewFeatureDialog />
       <AccountsDialog />

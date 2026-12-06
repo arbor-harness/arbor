@@ -54,6 +54,7 @@ use crate::workflow::{self, Workflow, WorkflowDraft};
 
 mod agents;
 mod archive;
+mod chat;
 mod jobs;
 mod local;
 mod setup_tools;
@@ -228,6 +229,20 @@ pub enum Command {
     /// Sign out of an account that was added and forget it, with what it kept on this machine.
     RemoveAccount {
         provider: String,
+    },
+    /// Start a chat: a conversation with a model that builds nothing, opened with `text`.
+    CreateChat {
+        text: String,
+        #[serde(default)]
+        images: Vec<Image>,
+        /// The folder the model can look around in. Empty for the usual one.
+        #[serde(default)]
+        cwd: String,
+        provider: String,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
     },
     /// Have the architect propose its own team for a feature that is still being described.
     /// It looks at the folder, changes nothing, and answers with a [`Change::TeamSuggested`].
@@ -1916,6 +1931,10 @@ impl State {
                 if text.is_empty() && images.is_empty() {
                     return;
                 }
+                // A chat is picked up where it was left by saying something in it.
+                if let Err(why) = self.wake_chat(id) {
+                    return self.notify(NoticeLevel::Error, &why);
+                }
                 let folder = images::folder(&self.config.store);
                 let sent = self.runs.get_mut(&id).is_some_and(|tracked| {
                     tracked.dirty = true;
@@ -1990,6 +2009,14 @@ impl State {
                 cwd,
                 permission_mode,
             } => self.test_workflow(id, cwd, permission_mode),
+            Command::CreateChat {
+                text,
+                images,
+                cwd,
+                provider,
+                model,
+                effort,
+            } => self.create_chat(text, images, cwd, provider, model, effort),
             Command::SuggestTeam {
                 request,
                 description,
@@ -2591,7 +2618,11 @@ impl State {
         }
         // From here on, with the agents its team uses from the library among its workers, as
         // the library has them today.
-        let card = self.staffed(&card);
+        // A chat has no team to staff.
+        let card = match card.chat {
+            true => card,
+            false => self.staffed(&card),
+        };
         // A team a local model leads: which one, and whether it can.
         let lead_model = match card.team.provider == crate::local::PROVIDER {
             true => Some(self.lead_model(&card.title, card.team.architect_model.as_deref())?),
@@ -2613,7 +2644,8 @@ impl State {
         // Its own copy of the project, made now if it has none or the one it had is gone.
         // Every feature works in one, its whole team with it. The exception is a feature from
         // before that was so, with a conversation already had in the folder itself: it stays.
-        // And a schedule's run, which works in its schedule's folder as the person chose.
+        // And a schedule's run, which works in its schedule's folder as the person chose, and
+        // a chat, which changes nothing.
         let mut card = card;
         let mut said = self.launch_notes.remove(&id).unwrap_or_default();
         let gone = card
@@ -2621,7 +2653,7 @@ impl State {
             .as_ref()
             .is_some_and(|copy| !Path::new(&copy.place).is_dir());
         let wanted = card.copy.is_none() && (card.own_copy || card.session.is_none());
-        if card.schedule.is_none() && (gone || wanted) {
+        if card.is_feature() && (gone || wanted) {
             let folder = Path::new(&card.cwd);
             card.copy = None;
             // A folder that is not in a git repository has nothing to make a copy with: its
@@ -2743,7 +2775,12 @@ impl State {
             };
             elsewhere.push((role.clone(), theirs.label().to_owned()));
         }
-        let mut own = self.tool_server_for(caller).map(|(server, _)| server);
+        // A chat is given none of Arbor's tools: it has no feature to keep notes on or to
+        // bring help in for.
+        let mut own = match card.chat {
+            true => None,
+            false => self.tool_server_for(caller).map(|(server, _)| server),
+        };
         // With no team set up for it, the architect brings in what help it sees fit, and that
         // may be a worker on another provider that is ready for work.
         let alone = spec.team.is_empty() && elsewhere.is_empty();
@@ -2789,6 +2826,8 @@ impl State {
         // the person's words for it if they wrote any, and otherwise to keep the feature's
         // note of where the work stands, if the architect can reach it.
         let standing = match &self.board.session_prompt {
+            // A chat is told what a chat is instead: what sessions are told is about building.
+            _ if card.chat => chat::BRIEF,
             Some(own) => own.as_str(),
             None if reaches_arbor => PROGRESS_BRIEF,
             None => "",
@@ -4512,7 +4551,7 @@ impl State {
             .iter()
             // A schedule's runs are no features of the board, but for the one calling. Nor is
             // one that was put away: search_archive finds those.
-            .filter(|card| card.schedule.is_none() || card.id == caller)
+            .filter(|card| card.is_feature() || (card.id == caller && !card.chat))
             .filter(|card| card.archived.is_none())
             .map(|card| {
                 let (status, doing) = self.standing(card);
@@ -5377,7 +5416,7 @@ impl State {
             .board
             .cards
             .iter()
-            .filter(|card| card.id != caller && card.session.is_some())
+            .filter(|card| card.id != caller && card.session.is_some() && !card.chat)
             // A schedule's run is asked only while it is at work: the schedule keeps its report.
             .filter(|card| {
                 card.schedule.is_none() || self.runs.get(&card.id).is_some_and(|t| t.run.is_live())
@@ -5795,7 +5834,7 @@ impl State {
             None => {
                 // A schedule's run is no feature to put questions to.
                 let feature = draft.card.and_then(|card| self.board.card(card));
-                if feature.is_none_or(|card| card.schedule.is_some()) {
+                if feature.is_none_or(|card| !card.is_feature()) {
                     return Err("That feature no longer exists.".to_owned());
                 }
                 if draft.question.is_empty() {
@@ -6392,6 +6431,7 @@ mod tests {
 
     mod agent_library;
     mod archive;
+    mod chat;
     mod images;
     mod local_lead;
     mod local_models;
