@@ -1,7 +1,7 @@
 // Small pieces used all over.
 
 import { Check, CircleDashed, Square, X } from 'lucide-react';
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import { useSyncExternalStore, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import type { NodeState, RunView } from '../types';
 
 export function Spinner({ size = 14 }: { size?: number }) {
@@ -21,6 +21,18 @@ export function Button({ variant = 'default', icon, small, children, className =
       {children && <span>{children}</span>}
     </button>
   );
+}
+
+/** The width under which the interface is laid out for a phone. The same as in the styles. */
+const NARROW = typeof matchMedia === 'function' ? matchMedia('(max-width: 760px)') : null;
+const watchNarrow = (changed: () => void) => {
+  NARROW?.addEventListener('change', changed);
+  return () => NARROW?.removeEventListener('change', changed);
+};
+
+/** Whether this is a phone, or a window as narrow as one, where there is room for less. */
+export function useNarrow(): boolean {
+  return useSyncExternalStore(watchNarrow, () => NARROW?.matches ?? false);
 }
 
 export function Chip({ children, tone, title }: { children: ReactNode; tone?: string; title?: string }) {

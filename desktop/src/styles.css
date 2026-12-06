@@ -2859,6 +2859,18 @@ select:focus {
 .chip-menu-item > svg {
   color: var(--accent);
 }
+/* The same list, of things to do rather than choices: each with its icon before it. */
+.more-menu .chip-menu-item {
+  justify-content: flex-start;
+  gap: 9px;
+}
+.more-menu .chip-menu-item > svg {
+  color: var(--text-2);
+}
+.more-menu .chip-menu-item.is-danger,
+.more-menu .chip-menu-item.is-danger > svg {
+  color: var(--red);
+}
 .chip-menu-note {
   margin: 4px 0 0;
   padding: 8px 8px 6px;
@@ -4074,21 +4086,46 @@ select:focus {
     scroll-snap-align: start;
   }
 
+  /* A feature on a phone is its tree and its terminal. Everything above them is kept to a line
+     each: the title with what starts the agents and a button for the rest, then what is known
+     of the feature, swiped along rather than wrapped. */
   .feature-head {
     flex-wrap: wrap;
-    padding: 10px 12px 8px 8px;
+    align-items: center;
+    gap: 4px 6px;
+    padding: 6px 8px 6px 6px;
+  }
+  .feature-title {
+    display: contents;
   }
   .feature-title h1 {
-    font-size: 16px;
-    line-height: 24px;
-    white-space: normal;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
+    flex: 1;
+    min-width: 0;
+    font-size: 15px;
+    line-height: 30px;
   }
-  .feature-actions {
-    flex-wrap: wrap;
+  .feature-chips {
+    order: 1;
     width: 100%;
+    flex-wrap: nowrap;
+    margin-top: 0;
+    padding: 0 4px 2px 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .feature-chips > * {
+    flex: none;
+  }
+  .feature-chips .chip {
+    max-width: 70vw;
+  }
+  .more-menu {
+    left: auto;
+    right: 0;
+    width: 220px;
+  }
+  .more-menu .chip-menu-item {
+    height: 40px;
   }
   .tabs {
     padding: 0 8px;
@@ -4110,12 +4147,61 @@ select:focus {
   .terminal {
     padding: 10px 12px 14px;
   }
+  /* One line: the agent, what it runs on, and how long it has been at it. The chips give way
+     before the line wraps, and their menu opens under the line, the width of the screen. */
   .terminal-head {
-    padding: 8px 12px;
-    flex-wrap: wrap;
+    position: relative;
+    padding: 6px 12px;
+  }
+  .terminal-title {
+    flex: none;
+    max-width: 40%;
+  }
+  .terminal-head > .chip {
+    flex: none;
+  }
+  .terminal-head .chip-menu-anchor {
+    position: static;
+    flex: 0 1 auto;
+    min-width: 44px;
+  }
+  .terminal-head .chip-menu-anchor > .chip {
+    max-width: 100%;
+  }
+  .terminal-head .chip-menu {
+    left: 8px;
+    right: 8px;
+    top: calc(100% + 2px);
+    width: auto;
+  }
+  .terminal-meta {
+    gap: 8px;
+  }
+  /* How long the turn has taken says enough beside it; the counts are on the agent in the tree. */
+  .terminal-meta > :not(:last-child) {
+    display: none;
   }
   .composer {
-    padding: 8px 10px calc(10px + env(safe-area-inset-bottom));
+    gap: 6px;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+  }
+  .composer textarea {
+    min-height: 36px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  /* A placeholder that wraps makes the box as tall as its lines. */
+  .composer textarea::placeholder {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .composer .btn {
+    height: 36px;
+  }
+  .composer-stop {
+    width: 36px;
+    padding: 0;
   }
 
   .scrim {

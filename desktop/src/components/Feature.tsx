@@ -1,7 +1,7 @@
 // One feature: its agents as a tree with the selected agent's terminal under it, what it has
 // changed in its folder, or its brief and team design.
 
-import { ArrowDown, ArrowLeft, ArrowUp, Bot, CalendarClock, CircleCheck, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus, Workflow, Archive as ArchiveIcon } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Bot, CalendarClock, CircleCheck, Ellipsis, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, RotateCcw, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus, Workflow, Archive as ArchiveIcon } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ago, count, duration, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
@@ -20,7 +20,7 @@ import { ModelSwitch, modelOf } from './ModelSwitch';
 import { NotesTab } from './Notes';
 import { SessionToldDialog } from './SystemPrompt';
 import { Terminal } from './Terminal';
-import { Button, Chip, Field, NodeMark, Spinner, ToneDot, busyAgents, runTone, toneLabel } from './ui';
+import { Button, Chip, Field, NodeMark, Spinner, ToneDot, busyAgents, runTone, toneLabel, useNarrow } from './ui';
 
 type Tab = 'activity' | 'changes' | 'notes' | 'design';
 
@@ -108,6 +108,12 @@ export function Feature({ card }: { card: Card }) {
     });
   };
 
+  const narrow = useNarrow();
+  const stopAgents = () => send({ type: 'stop_card', id: card.id });
+  const archive = () => send({ type: 'archive_card', id: card.id });
+  const canMarkDone = !isRun && card.column !== 'done';
+  const canArchive = !isRun && card.column === 'done' && !run?.live;
+
   const tone = runTone(run);
   const column = COLUMNS.find((c) => c.id === card.column)!;
 
@@ -168,18 +174,22 @@ export function Feature({ card }: { card: Card }) {
           </div>
         </div>
         <div className="feature-actions">
+          {/* On a phone the tree and the terminal get the room: only what starts the agents stays
+              out, and the rest, stopping them among it, is behind one button. */}
           {run?.live ? (
-            <Button icon={<Square size={12} fill="currentColor" />} onClick={() => send({ type: 'stop_card', id: card.id })}>
-              Stop agents
-            </Button>
+            !narrow && (
+              <Button icon={<Square size={12} fill="currentColor" />} onClick={stopAgents}>
+                Stop agents
+              </Button>
+            )
           ) : choosing ? (
-            <Button icon={<Square size={12} fill="currentColor" />} onClick={() => send({ type: 'stop_card', id: card.id })} title="Stop the architect choosing. Nothing is started.">
+            <Button icon={<Square size={12} fill="currentColor" />} onClick={stopAgents} title="Stop the architect choosing. Nothing is started.">
               Cancel
             </Button>
           ) : card.session || card.moved_from ? (
             <>
               {/* It has a conversation: pick that up, or throw it away and begin from the brief. */}
-              {!isRun && <Button onClick={restart}>Start again</Button>}
+              {!isRun && !narrow && <Button onClick={restart}>Start again</Button>}
               <Button variant="primary" icon={<Play size={13} fill="currentColor" />} onClick={() => send({ type: 'continue_card', id: card.id })}>
                 Continue
               </Button>
@@ -195,34 +205,49 @@ export function Feature({ card }: { card: Card }) {
               Start
             </Button>
           )}
-          {!isRun && card.column !== 'done' && (
-            <Button icon={<CircleCheck size={13} />} onClick={markDone} title="Move this feature to Done">
-              Mark done
-            </Button>
+          {narrow ? (
+            <MoreMenu
+              items={[
+                run?.live && { label: 'Stop agents', icon: <Square size={13} fill="currentColor" />, run: stopAgents },
+                !run?.live && !choosing && !isRun && (card.session || card.moved_from) && { label: 'Start again', icon: <RotateCcw size={14} />, run: restart },
+                canMarkDone && { label: 'Mark done', icon: <CircleCheck size={14} />, run: markDone },
+                canArchive && { label: 'Archive', icon: <ArchiveIcon size={14} />, run: archive },
+                run && { label: 'System prompt', icon: <ScrollText size={14} />, run: () => setToldOpen(true) },
+                { label: isRun ? 'Delete this run' : 'Delete this feature', icon: <Trash2 size={14} />, run: remove, danger: true },
+              ]}
+            />
+          ) : (
+            <>
+              {canMarkDone && (
+                <Button icon={<CircleCheck size={13} />} onClick={markDone} title="Move this feature to Done">
+                  Mark done
+                </Button>
+              )}
+              {canArchive && (
+                <Button
+                  icon={<ArchiveIcon size={13} />}
+                  onClick={archive}
+                  title="Take it off the board and keep it in the archive: its brief, notes, what shipped, and the conversation without its working"
+                >
+                  Archive
+                </Button>
+              )}
+              {run && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setToldOpen(true)}
+                  aria-label="See this session's system prompt"
+                  title="See the system prompt this session started with"
+                >
+                  <ScrollText size={16} />
+                </button>
+              )}
+              <button type="button" className="icon-btn" onClick={remove} aria-label={isRun ? 'Delete this run' : 'Delete this feature'} title={isRun ? 'Delete this run' : 'Delete this feature'}>
+                <Trash2 size={16} />
+              </button>
+            </>
           )}
-          {!isRun && card.column === 'done' && !run?.live && (
-            <Button
-              icon={<ArchiveIcon size={13} />}
-              onClick={() => send({ type: 'archive_card', id: card.id })}
-              title="Take it off the board and keep it in the archive: its brief, notes, what shipped, and the conversation without its working"
-            >
-              Archive
-            </Button>
-          )}
-          {run && (
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => setToldOpen(true)}
-              aria-label="See this session's system prompt"
-              title="See the system prompt this session started with"
-            >
-              <ScrollText size={16} />
-            </button>
-          )}
-          <button type="button" className="icon-btn" onClick={remove} aria-label={isRun ? 'Delete this run' : 'Delete this feature'} title={isRun ? 'Delete this run' : 'Delete this feature'}>
-            <Trash2 size={16} />
-          </button>
         </div>
       </header>
 
@@ -310,6 +335,58 @@ export function Feature({ card }: { card: Card }) {
 }
 
 /** Links to what the feature's agents shipped: the pull requests and pushed commits, newest first. */
+type MoreItem = { label: string; icon: ReactNode; run(): void; danger?: boolean };
+
+/** What can be done with a feature besides starting it, behind one button: a phone's header has no room to lay it out. */
+function MoreMenu({ items }: { items: (MoreItem | false | null | undefined | 0 | '')[] }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => {
+      if (!anchor.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const keys = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', keys);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', keys);
+    };
+  }, [open]);
+  return (
+    <span className="chip-menu-anchor" ref={anchor}>
+      <button type="button" className="icon-btn" onClick={() => setOpen(!open)} aria-label="More" aria-haspopup="menu" aria-expanded={open}>
+        <Ellipsis size={18} />
+      </button>
+      {open && (
+        <div className="chip-menu more-menu" role="menu">
+          {items.map(
+            (item) =>
+              item && (
+                <button
+                  key={item.label}
+                  type="button"
+                  role="menuitem"
+                  className={`chip-menu-item ${item.danger ? 'is-danger' : ''}`}
+                  onClick={() => {
+                    setOpen(false);
+                    item.run();
+                  }}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              ),
+          )}
+        </div>
+      )}
+    </span>
+  );
+}
+
 export function ShippedLinks({ shipped }: { shipped: Card['shipped'] }) {
   return (
     <section className="shipped" aria-label="Shipped">
@@ -564,6 +641,7 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
   const setImages = (next: Image[]) => write({ ...now.current, images: next });
   // An image still on its way in cannot be sent yet.
   const [attaching, setAttaching] = useState(false);
+  const narrow = useNarrow();
   const empty = !text.trim() && images.length === 0;
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -616,12 +694,19 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
         rows={1}
         value={text}
         placeholder={
+          // A phone's box is too narrow for more than a few words on its one line.
           viewingWorker
-            ? 'Message the architect (workers only hear from the architect)…'
+            ? narrow
+              ? 'Message the architect…'
+              : 'Message the architect (workers only hear from the architect)…'
             : working
               ? joinsTurn
-                ? 'Add a message to the turn under way…'
-                : 'Queue a message for when this turn ends…'
+                ? narrow
+                  ? 'Add to this turn…'
+                  : 'Add a message to the turn under way…'
+                : narrow
+                  ? 'Queue a message…'
+                  : 'Queue a message for when this turn ends…'
               : 'Message the architect…'
         }
         onValue={setText}
@@ -637,8 +722,8 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
         }}
       />
       {working && (
-        <Button icon={<Square size={11} fill="currentColor" />} onClick={() => send({ type: 'interrupt', id: card })} title="Stop the current turn">
-          Stop turn
+        <Button className="composer-stop" icon={<Square size={11} fill="currentColor" />} onClick={() => send({ type: 'interrupt', id: card })} title="Stop the current turn" aria-label="Stop turn">
+          {!narrow && 'Stop turn'}
         </Button>
       )}
       <Button
