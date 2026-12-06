@@ -263,6 +263,121 @@ pub fn folded(records: Vec<Record>) -> Vec<Record> {
     kept
 }
 
+/// How much room must be free inside the file before the file is rewritten without it.
+const RECLAIM_FROM: u64 = 2 * 1024 * 1024;
+
+/// Who a line of a feature's story is from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Teller {
+    /// The person, or something that spoke for them: a schedule, another session.
+    Person,
+    Architect,
+    /// A worker, reporting back.
+    Worker,
+    /// A note of where the work stood.
+    Note,
+    /// A change to a file.
+    Changed,
+    /// Something Arbor itself noted.
+    Arbor,
+}
+
+/// One line of a feature's story: see [`story`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StoryLine {
+    pub teller: Teller,
+    /// Which worker, for a worker's report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub text: String,
+}
+
+/// A feature's records as a story to read through: who said what, each worker's report, the
+/// notes, the files that were changed. It is what is left of a conversation once it is folded
+/// (see [`folded`]), and reads the same from one that is not.
+pub fn story(records: &[Record]) -> Vec<StoryLine> {
+    use std::collections::HashMap;
+
+    // What each worker was called when it was started.
+    let mut workers: HashMap<&str, &str> = HashMap::new();
+    let mut lines: Vec<StoryLine> = Vec::new();
+    let mut tell = |teller, name: Option<&str>, text: &str| {
+        let text = text.trim();
+        if !text.is_empty() {
+            lines.push(StoryLine {
+                teller,
+                name: name.map(str::to_owned),
+                text: text.to_owned(),
+            });
+        }
+    };
+    for record in records {
+        match record {
+            Record::Said { text, .. } => tell(Teller::Person, None, text),
+            Record::Asked { by, question } => tell(Teller::Person, Some(by), question),
+            Record::Note { done, left } => {
+                tell(
+                    Teller::Note,
+                    None,
+                    &format!("Done: {}\nLeft: {}", done.trim(), left.trim()),
+                );
+            }
+            Record::Notice { text, .. } => tell(Teller::Arbor, None, text),
+            Record::Folded { tools, texts } => tell(
+                Teller::Arbor,
+                None,
+                &format!(
+                    "Left out to keep this small: {tools} tool calls with what they printed, and {texts} passing remarks."
+                ),
+            ),
+            Record::Event(AgentEvent::SubagentStarted {
+                id, title, role, ..
+            }) => {
+                workers.insert(id, role.as_deref().unwrap_or(title));
+            }
+            Record::Event(AgentEvent::Text {
+                kind: TextKind::Assistant,
+                text,
+                parent,
+                ..
+            }) => match parent {
+                None => tell(Teller::Architect, None, text),
+                Some(worker) => tell(
+                    Teller::Worker,
+                    Some(workers.get(worker.as_str()).copied().unwrap_or("worker")),
+                    text,
+                ),
+            },
+            Record::Event(AgentEvent::ToolCall { name, summary, .. })
+                if crate::plan::changes_files(name) =>
+            {
+                tell(Teller::Changed, None, summary);
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
+/// What is noted of a feature as it is put away: the last thing its architect said, and the
+/// changes made to files, a line each without repeats.
+pub fn summed_up(records: &[Record]) -> (Option<String>, Vec<String>) {
+    let lines = story(records);
+    let report = lines
+        .iter()
+        .rev()
+        .find(|line| line.teller == Teller::Architect)
+        .map(|line| line.text.clone());
+    let mut changed: Vec<String> = Vec::new();
+    for line in lines.iter().filter(|line| line.teller == Teller::Changed) {
+        if !changed.contains(&line.text) {
+            changed.push(line.text.clone());
+        }
+    }
+    (report, changed)
+}
+
 /// Where the records are kept.
 #[derive(Debug)]
 pub struct History {
@@ -462,6 +577,39 @@ impl History {
         let Ok(before) = find() else {
             return 0;
         };
+        self.fold_before(card, before)
+    }
+
+    /// Reduce everything kept for `card` to its story (see [`folded`]), the work in hand
+    /// included: for a feature that is done and put away, whose working nobody will look
+    /// through again. Returns how many bytes that saved.
+    pub fn fold_all(&mut self, card: u64) -> u64 {
+        let end = self.db.query_row(
+            "SELECT COALESCE(MAX(seq), -1) + 1 FROM records WHERE card = ?1",
+            params![card as i64],
+            |row| row.get::<_, i64>(0),
+        );
+        end.map_or(0, |end| self.fold_before(card, end))
+    }
+
+    /// Hand back to the disk the room that folding freed inside the file, once there is
+    /// enough of it to be worth rewriting the file for. Returns how many bytes that was.
+    pub fn reclaim(&mut self) -> u64 {
+        let number = |pragma: &str| -> u64 {
+            self.db
+                .pragma_query_value(None, pragma, |row| row.get::<_, i64>(0))
+                .map_or(0, |n| n as u64)
+        };
+        let free = number("freelist_count") * number("page_size");
+        if free < RECLAIM_FROM || self.db.execute_batch("VACUUM").is_err() {
+            return 0;
+        }
+        free
+    }
+
+    /// Fold what comes before `before`, unless that much is folded already. Returns how many
+    /// bytes that saved.
+    fn fold_before(&mut self, card: u64, before: i64) -> u64 {
         let done: i64 = self
             .db
             .query_row(
@@ -931,5 +1079,68 @@ mod tests {
         assert!(output.starts_with("start") && output.ends_with("end"));
         assert!(output.contains("characters left out"));
         assert_eq!(shortened("short"), "short");
+    }
+
+    #[test]
+    fn a_feature_put_away_keeps_its_story_and_lets_its_working_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut history = History::open(&dir.path().join("arbor.db")).unwrap();
+        let call = |id: &str, name: &str, summary: &str| {
+            Record::Event(AgentEvent::ToolCall {
+                id: id.into(),
+                name: name.into(),
+                summary: summary.into(),
+                input: serde_json::json!({ "much": "x".repeat(4000) }),
+                parent: None,
+            })
+        };
+        let result = |id: &str| {
+            Record::Event(AgentEvent::ToolResult {
+                id: id.into(),
+                output: "y".repeat(8000),
+                is_error: false,
+            })
+        };
+        let text = |text: &str| {
+            Record::Event(AgentEvent::Text {
+                item: "i".into(),
+                kind: TextKind::Assistant,
+                text: text.into(),
+                parent: None,
+            })
+        };
+        let records = vec![
+            said("Fix the total"),
+            call("1", "Read", "cart.py"),
+            result("1"),
+            call("2", "Edit", "cart.py: add tax"),
+            result("2"),
+            call("3", "Edit", "cart.py: add tax"),
+            result("3"),
+            text("The total now includes tax."),
+        ];
+        history.append(1, &records, 0).unwrap();
+        let (report, changed) = summed_up(&history.of(1));
+        assert_eq!(report.as_deref(), Some("The total now includes tax."));
+        assert_eq!(changed, vec!["cart.py: add tax".to_owned()]);
+
+        // Not a chapter of it was closed by a note, and all of it is folded all the same.
+        let was = history.size(1);
+        let saved = history.fold_all(1);
+        assert!(saved > was / 2, "{saved} of {was}");
+        assert_eq!(history.fold_all(1), 0, "there is nothing left to fold");
+
+        let told: Vec<(Teller, String)> = story(&history.of(1))
+            .into_iter()
+            .map(|line| (line.teller, line.text))
+            .collect();
+        assert_eq!(told[0], (Teller::Person, "Fix the total".to_owned()));
+        assert_eq!(told[1], (Teller::Changed, "cart.py: add tax".to_owned()));
+        assert_eq!(
+            told[3],
+            (Teller::Architect, "The total now includes tax.".to_owned())
+        );
+        assert_eq!(told[4].0, Teller::Arbor);
+        assert!(told[4].1.contains("1 tool calls"), "{}", told[4].1);
     }
 }

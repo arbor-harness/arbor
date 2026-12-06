@@ -23,14 +23,15 @@ use crate::agent::{
     ServerReport, SignIn, ToolServer, WorkerModels,
 };
 use crate::board::{
-    Account, Board, Card, CardDraft, Column, Moved, OwnServer, ProgressNote, TeamDesign,
+    Account, Archived, Board, Card, CardDraft, Column, Move, Moved, OwnServer, ProgressNote,
+    TeamDesign,
 };
 use crate::changes;
 use crate::event::{
     AgentEvent, NoticeLevel, RateLimit, SessionInfo, SubagentOutcome, TextKind, TurnOutcome,
     TurnSummary,
 };
-use crate::history::{History, Record};
+use crate::history::{self, History, Record, StoryLine};
 use crate::images::{self, Image};
 use crate::library::{AgentDraft, LibraryAgent};
 use crate::local::LocalDraft;
@@ -52,6 +53,7 @@ use crate::tree::{NodeId, NodeState, ROOT};
 use crate::workflow::{self, Workflow, WorkflowDraft};
 
 mod agents;
+mod archive;
 mod jobs;
 mod local;
 mod setup_tools;
@@ -108,6 +110,22 @@ pub enum Command {
     },
     DeleteCard {
         id: u64,
+    },
+    /// Put a feature that is done away: off the board, its conversation kept as its story.
+    ArchiveCard {
+        id: u64,
+    },
+    /// Put away every feature that is done.
+    ArchiveDone,
+    /// Bring a feature that was put away back to the board's done column.
+    RestoreCard {
+        id: u64,
+    },
+    /// How many days a done feature stays on the board before it is put away by itself.
+    /// `None` leaves them all until the person puts them away.
+    SetArchiveAfter {
+        #[serde(default)]
+        days: Option<u32>,
     },
     /// Bring what a feature committed in its own copy of the project into the project, by
     /// merging the copy's branch into the branch checked out there.
@@ -401,6 +419,10 @@ pub enum Change {
     RunRemoved {
         card: u64,
     },
+    /// How long a done feature now stays on the board: see [`Snapshot::archive_after_days`].
+    Archiving {
+        after_days: Option<u32>,
+    },
     /// New or changed entries in one agent's transcript.
     Transcript {
         card: u64,
@@ -691,6 +713,9 @@ pub struct Snapshot {
     pub warnings: Vec<String>,
     /// How much room is left on the disk Arbor keeps its work on.
     pub disk: DiskView,
+    /// How many days a done feature stays on the board before it is put away by itself.
+    /// `None` when they are left until the person puts them away.
+    pub archive_after_days: Option<u32>,
 }
 
 /// The room left on the disk the board and the agents' history are kept on.
@@ -867,6 +892,11 @@ impl Hub {
                     history.forget(card);
                     continue;
                 };
+                // One that was put away is not read back at all: its story is fetched when the
+                // person looks it up.
+                if saved.archived.is_some() {
+                    continue;
+                }
                 // Before it is read back: nothing older than it needs to be is kept in full.
                 history.compact(card);
                 let records = history.of(card);
@@ -1003,6 +1033,16 @@ impl Hub {
         answer.await.ok()
     }
 
+    /// A feature's conversation as a story to read through: who said what, what each worker
+    /// reported, the notes, the files changed. For one that was put away, it is all there is.
+    pub async fn read_story(&self, card: u64) -> Vec<StoryLine> {
+        let (reply, answer) = oneshot::channel();
+        if self.messages.send(Message::Story(card, reply)).is_err() {
+            return Vec::new();
+        }
+        answer.await.unwrap_or_default()
+    }
+
     /// Changes from now on. A receiver that falls too far behind gets `Lagged`; it should then
     /// take a fresh [`Hub::snapshot`].
     pub fn subscribe(&self) -> broadcast::Receiver<Update> {
@@ -1050,6 +1090,35 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
             input: json!({
                 "type": "object",
                 "properties": { "feature": feature },
+                "required": ["feature"],
+                "additionalProperties": false,
+            }),
+        },
+        ToolSpec {
+            name: "search_archive",
+            description: "Find features that were finished and put away, which list_features \
+                          no longer shows: what was done last week or last month, or whether \
+                          something was built before. Gives each one's id, title, when it was \
+                          done, what it came to and links to what it shipped, newest first. \
+                          With no arguments it lists them all.",
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Words that must all appear in its title, description, notes, final report, changed files or shipped links." },
+                    "days": { "type": "integer", "minimum": 1, "description": "Only those done within this many days." },
+                },
+                "additionalProperties": false,
+            }),
+        },
+        ToolSpec {
+            name: "read_archived",
+            description: "Read everything kept of one archived feature: what was asked for, \
+                          every note of where its work stood, its architect's final report, \
+                          the files it changed, what it shipped, and its conversation without \
+                          the working.",
+            input: json!({
+                "type": "object",
+                "properties": { "feature": { "type": "string", "description": "The feature's id, from search_archive." } },
                 "required": ["feature"],
                 "additionalProperties": false,
             }),
@@ -1418,6 +1487,8 @@ enum Message {
     /// Something was found out about the local models, or a task one was given is over.
     Local(local::News),
     Snapshot(oneshot::Sender<Snapshot>),
+    /// The story of a feature's conversation is asked for.
+    Story(u64, oneshot::Sender<Vec<StoryLine>>),
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -1710,6 +1781,12 @@ impl State {
                         self.flush();
                         let _ = reply.send(self.snapshot());
                     }
+                    Some(Message::Story(card, reply)) => {
+                        // With what was said since it was last written down.
+                        self.keep_card(card);
+                        let records = self.history.as_ref().map(|kept| kept.of(card));
+                        let _ = reply.send(history::story(&records.unwrap_or_default()));
+                    }
                     Some(Message::Shutdown(reply)) => {
                         self.stop_everything(&mut inbox).await;
                         let _ = reply.send(());
@@ -1723,7 +1800,10 @@ impl State {
                     self.flush();
                 }
                 _ = schedule_checks.tick() => self.run_due_schedules(),
-                _ = disk_checks.tick() => self.check_disk(),
+                _ = disk_checks.tick() => {
+                    self.check_disk();
+                    self.archive_due();
+                }
                 _ = limit_checks.tick() => self.check_all_limits(),
             }
         }
@@ -1777,6 +1857,35 @@ impl State {
             Command::MergeCopy { id } => self.merge_copy(id),
             Command::DiscardCopy { id } => self.discard_copy(id),
             Command::DeleteCard { id } => self.delete_card(id),
+            Command::ArchiveCard { id } => {
+                if let Err(why) = self.archive_card(id) {
+                    self.notify(NoticeLevel::Warn, &why);
+                }
+            }
+            Command::ArchiveDone => {
+                let done: Vec<u64> = self
+                    .board
+                    .cards
+                    .iter()
+                    .filter(|card| card.can_be_archived())
+                    .map(|card| card.id)
+                    .collect();
+                let put_away = done
+                    .into_iter()
+                    .filter(|&id| self.archive_card(id).is_ok())
+                    .count();
+                self.archived_together(put_away, None);
+            }
+            Command::RestoreCard { id } => self.restore_card(id),
+            Command::SetArchiveAfter { days } => {
+                // Never is kept as nought; what was never said is the usual number of days.
+                self.board.archive_after = Some(days.unwrap_or(0));
+                self.board_dirty = true;
+                self.outbox.push(Change::Archiving {
+                    after_days: self.board.archive_after_days(),
+                });
+                self.archive_due();
+            }
             Command::StartCard { id } => self.start_card(id),
             Command::ContinueCard { id } => {
                 if let Err(why) = self.launch(id, true) {
@@ -2452,6 +2561,8 @@ impl State {
     /// Start a card's agents: on its brief in a new conversation, or, with `resume`, picking up
     /// the conversation it had before. Says why not if it cannot.
     fn launch(&mut self, id: u64, resume: bool) -> Result<(), String> {
+        // One that was put away is on the board again before anyone works on it.
+        self.restore_card(id);
         let Some(card) = self.board.card(id).cloned() else {
             return Err("That feature no longer exists.".to_owned());
         };
@@ -3027,6 +3138,132 @@ impl State {
         self.remove_card(id);
         // Its schedules went with it.
         self.forget_schedules_gone();
+    }
+
+    /// Put the feature `id` away: it leaves the board and the list of sessions, what is kept of
+    /// its conversation is reduced to its story, and the card notes what it came to. Only for
+    /// a feature that is done, with nobody at work on it. The reason it cannot be is a
+    /// sentence for the person.
+    fn archive_card(&mut self, id: u64) -> Result<(), String> {
+        let Some(card) = self.board.card(id) else {
+            return Err("That feature is gone.".to_owned());
+        };
+        let title = card.title.clone();
+        if card.archived.is_some() {
+            return Ok(());
+        }
+        if !card.can_be_archived() {
+            return Err(format!(
+                "\"{title}\" is not done yet. Only a feature in the done column is archived."
+            ));
+        }
+        if self.runs.get(&id).is_some_and(|t| t.run.is_live()) {
+            return Err(format!("\"{title}\" still has agents at work."));
+        }
+        // Its last words are written down before they are read back, and folded.
+        self.keep_card(id);
+        // Its own copy of the project goes too, if nothing would be lost by that. Said once
+        // for everything put away together, not once for each.
+        let said = self.outbox.len();
+        self.tidy_copy(id);
+        self.outbox.truncate(said);
+        let (mut report, mut changed) = (None, Vec::new());
+        if let Some(history) = &mut self.history {
+            (report, changed) = history::summed_up(&history.of(id));
+            history.fold_all(id);
+        }
+        if let Some(tracked) = self.runs.remove(&id) {
+            self.forget_callers(id, tracked.generation);
+            self.outbox.push(Change::RunRemoved { card: id });
+        }
+        if let Some(card) = self.board.card_mut(id) {
+            card.archived = Some(Archived {
+                at_ms: now_ms(),
+                report,
+                changed,
+            });
+        }
+        self.board_dirty = true;
+        Ok(())
+    }
+
+    /// Put away every feature that has been done for longer than they stay on the board.
+    fn archive_due(&mut self) {
+        let due = self.board.due_for_archive(now_ms());
+        if due.is_empty() {
+            return;
+        }
+        let mut put_away = 0;
+        for id in due {
+            // One a schedule still asks questions of is not finished with.
+            let asked = self
+                .board
+                .schedules
+                .iter()
+                .any(|schedule| schedule.card == Some(id) && schedule.enabled);
+            if !asked && self.archive_card(id).is_ok() {
+                put_away += 1;
+            }
+        }
+        self.archived_together(put_away, self.board.archive_after_days());
+    }
+
+    /// Say that `count` features were put away at once: by the person, or with `after` because
+    /// they had been done for that many days.
+    fn archived_together(&mut self, count: usize, after: Option<u32>) {
+        if count == 0 {
+            return;
+        }
+        self.reclaim();
+        let what = match count {
+            1 => "1 feature was".to_owned(),
+            count => format!("{count} features were"),
+        };
+        let why = match after {
+            Some(1) => " after a day in the done column".to_owned(),
+            Some(days) => format!(" after {days} days in the done column"),
+            None => String::new(),
+        };
+        self.notify(
+            NoticeLevel::Info,
+            &format!(
+                "{what} archived{why}. Everything they came to is under Archive; a copy of the \
+                 project one of them had was removed where all its work was already in the \
+                 project."
+            ),
+        );
+    }
+
+    /// Give the disk back what putting features away freed in the history's file.
+    fn reclaim(&mut self) {
+        if let Some(history) = &mut self.history {
+            history.reclaim();
+        }
+    }
+
+    /// Bring the feature `id` back from where it was put away: to the done column, with what
+    /// is kept of its conversation on screen again. From there it is started again like any
+    /// other.
+    fn restore_card(&mut self, id: u64) {
+        let Some(card) = self.board.card_mut(id) else {
+            return;
+        };
+        if card.archived.take().is_none() {
+            return;
+        }
+        // Done as of now, or it would be put away again at once.
+        card.moves.push(Move {
+            column: card.column,
+            at_ms: now_ms(),
+        });
+        let provider = card.team.provider.clone();
+        self.board_dirty = true;
+        let records = self.history.as_ref().map(|kept| kept.of(id));
+        if let Some(run) = Run::restored(ROOT_TITLE, records.unwrap_or_default()) {
+            self.generation += 1;
+            self.runs
+                .insert(id, Tracked::new(run, provider, self.generation));
+        }
     }
 
     /// [`State::delete_card`], but for the schedules that went with it.
@@ -4063,6 +4300,8 @@ impl State {
             "list_sessions" => ToolReply::ok(self.list_sessions(caller.card)),
             "list_features" => ToolReply::ok(self.list_features(caller.card)),
             "get_feature" => self.get_feature(caller.card, arguments),
+            "search_archive" => self.search_archive(arguments),
+            "read_archived" => self.read_archived(arguments),
             "note_progress" | "note_shipped" if caller.card == OUTSIDE => ToolReply::error(
                 "Only the agents of a feature can note where its work stands.".to_owned(),
             ),
@@ -4147,8 +4386,10 @@ impl State {
             .board
             .cards
             .iter()
-            // A schedule's runs are no features of the board, but for the one calling.
+            // A schedule's runs are no features of the board, but for the one calling. Nor is
+            // one that was put away: search_archive finds those.
             .filter(|card| card.schedule.is_none() || card.id == caller)
+            .filter(|card| card.archived.is_none())
             .map(|card| {
                 let (status, doing) = self.standing(card);
                 let brief: String = card.description.chars().take(200).collect();
@@ -4388,6 +4629,16 @@ impl State {
                 "That is your own feature. Arbor moves it as you work, and the person moves it \
                  when they have looked at what you did.",
             );
+        }
+        if self
+            .board
+            .card(id)
+            .is_some_and(|card| card.archived.is_some())
+        {
+            return ToolReply::error(format!(
+                "\"{title}\" was finished and archived. The person brings it back from the \
+                 archive if there is more to do on it; or add a new feature for the new work."
+            ));
         }
         if from == column {
             return ToolReply::ok(format!("\"{title}\" is already there."));
@@ -5753,6 +6004,7 @@ impl State {
             local: self.local_view(),
             warnings: self.warnings.clone(),
             disk: self.disk,
+            archive_after_days: self.board.archive_after_days(),
         }
     }
 
@@ -6015,6 +6267,7 @@ mod tests {
     use tempfile::TempDir;
 
     mod agent_library;
+    mod archive;
     mod images;
     mod local_lead;
     mod local_models;

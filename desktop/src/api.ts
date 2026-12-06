@@ -1,7 +1,7 @@
 // How the interface reaches the Rust side. In the desktop app that is Tauri's own channel; in a
 // browser tab (the `arbor-server` binary) it is a WebSocket. Both carry the same messages.
 
-import type { ChangeScope, Changes, Command, DocumentFile, Image, Snapshot, Update, VoiceCommand, VoiceStatus, VoiceUpdate } from './types';
+import type { ChangeScope, Changes, Command, DocumentFile, Image, Snapshot, StoryLine, Update, VoiceCommand, VoiceStatus, VoiceUpdate } from './types';
 
 /** Whether a phone may reach Arbor over the home network, and how it does. */
 export interface PhoneStatus {
@@ -40,6 +40,8 @@ export interface Backend {
   keepImage(name: string, data: string): Promise<Image>;
   /** A kept image, as a `data:` address that can be shown. */
   readImage(image: string): Promise<string>;
+  /** A feature's conversation as a story: who said what, the reports, the notes. */
+  readStory(card: number): Promise<StoryLine[]>;
   /** The system's folder picker, where there is one. */
   pickFolder?(): Promise<string | null>;
   /** Dictation: what it is doing, asking something of it, and hearing what it reports. */
@@ -70,6 +72,7 @@ async function desktop(): Promise<Backend> {
     readChanges: (folder, scope) => invoke<Changes>('read_changes', { folder, scope }),
     keepImage: (name, data) => invoke<Image>('keep_image', { name, data }),
     readImage: (image) => invoke<string>('read_image', { image }),
+    readStory: (card) => invoke<StoryLine[]>('read_story', { card }),
     subscribe(onUpdate, onResync) {
       const stops = [
         listen<Update>('arbor://update', (event) => onUpdate(event.payload)),
@@ -195,6 +198,7 @@ function browser(): Promise<Backend> {
     readChanges: (folder, scope) => call<Changes>('read_changes', { folder, scope }),
     keepImage: (name, data) => call<Image>('keep_image', { name, data }),
     readImage: (image) => call<string>('read_image', { image }),
+    readStory: (card) => call<StoryLine[]>('read_story', { card }),
     subscribe(onUpdate, onResync) {
       const listener = { onUpdate, onResync };
       listeners.add(listener);

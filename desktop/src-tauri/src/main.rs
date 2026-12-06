@@ -62,6 +62,15 @@ async fn read_image(hub: tauri::State<'_, Hub>, image: String) -> Result<String,
     hub.read_image(&image).await
 }
 
+/// A feature's conversation as a story to read through, for one that was put away.
+#[tauri::command]
+async fn read_story(
+    hub: tauri::State<'_, Hub>,
+    card: u64,
+) -> Result<Vec<arbor_core::history::StoryLine>, String> {
+    Ok(hub.read_story(card).await)
+}
+
 /// What changed in the repository `folder` is in, to be reviewed.
 #[tauri::command]
 async fn read_changes(
@@ -278,6 +287,7 @@ fn main() {
             read_changes,
             keep_image,
             read_image,
+            read_story,
             voice_status,
             voice,
             phone_status,

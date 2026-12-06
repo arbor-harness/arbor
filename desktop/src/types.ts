@@ -168,12 +168,31 @@ export interface Card extends CardDraft {
   started_from?: string | null;
   /** The schedule this card is a run of; null for an ordinary feature. */
   schedule: number | null;
+  /** Set once the feature was put away: off the board, its conversation kept as its story. */
+  archived?: Archived | null;
 }
 
 /** A card arriving in a column: made (in the backlog), or moved there. */
 export interface Move {
   column: Column;
   at_ms: number;
+}
+
+/** What was noted of a feature when it was put away. */
+export interface Archived {
+  at_ms: number;
+  /** The last thing its architect said. */
+  report?: string | null;
+  /** The changes its agents made to files, a line each. */
+  changed?: string[];
+}
+
+/** One line of a feature's conversation, read back as a story. */
+export interface StoryLine {
+  teller: 'person' | 'architect' | 'worker' | 'note' | 'changed' | 'arbor';
+  /** Which worker, or which other session. */
+  name?: string;
+  text: string;
 }
 
 /** One thing a feature's agents shipped: a pull request, or a pushed commit. */
@@ -623,6 +642,8 @@ export interface Snapshot {
   local: LocalView;
   warnings: string[];
   disk: Disk;
+  /** How many days a done feature stays on the board before it is put away; null for never. */
+  archive_after_days?: number | null;
 }
 
 /** Arbor's own tools as a program other than its agents reaches them, if any is let in. */
@@ -640,6 +661,7 @@ export type Update = { seq: number } & (
   | { type: 'board'; cards: Card[] }
   | { type: 'run'; card: number; run: RunView }
   | { type: 'run_removed'; card: number }
+  | { type: 'archiving'; after_days: number | null }
   | { type: 'transcript'; card: number; node: number; items: { index: number; entry: Entry }[] }
   | { type: 'schedules'; schedules: Schedule[] }
   | { type: 'usage'; provider: string; rate_limit: RateLimit }
@@ -672,6 +694,10 @@ export type Command =
   | { type: 'edit_card'; id: number; draft: CardDraft }
   | { type: 'move_card'; id: number; column: Column; position: number | null }
   | { type: 'delete_card'; id: number }
+  | { type: 'archive_card'; id: number }
+  | { type: 'archive_done' }
+  | { type: 'restore_card'; id: number }
+  | { type: 'set_archive_after'; days: number | null }
   | { type: 'merge_copy'; id: number }
   | { type: 'discard_copy'; id: number }
   | { type: 'start_card'; id: number }

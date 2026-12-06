@@ -207,7 +207,28 @@ pub struct Card {
     /// and goes with the schedule's memory of that run. `None` for every feature.
     #[serde(default)]
     pub schedule: Option<u64>,
+    /// Set once the feature has been put away: done long enough ago that it is off the board
+    /// and its conversation is kept as its story only. Everything else about it stays as it
+    /// was, and is what it is remembered by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<Archived>,
 }
+
+/// What is noted of a feature when it is put away, on top of what the card already says.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Archived {
+    /// When, in milliseconds since the Unix epoch.
+    pub at_ms: u64,
+    /// The last thing its architect said: as a rule, its account of what was done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
+    /// The changes its agents made to files, a line each, in the order they were made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
+}
+
+/// How long a feature stays on the board once it is done, unless the person says otherwise.
+pub const ARCHIVE_AFTER_DAYS: u32 = 7;
 
 /// Where a card's conversation was had, for a card since pointed at another provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,6 +277,34 @@ impl ProgressNote {
 const EARLIER_NOTES_KEPT: usize = 200;
 
 impl Card {
+    /// When it last arrived in the column it is in, where that was noted.
+    pub fn here_since(&self) -> Option<u64> {
+        self.moves
+            .last()
+            .filter(|last| last.column == self.column)
+            .map(|last| last.at_ms)
+    }
+
+    /// When it was done, as nearly as can be told: when it arrived in the done column, or for
+    /// a card from before arrivals were noted, when its agents last noted or shipped anything.
+    pub fn done_at(&self) -> Option<u64> {
+        self.here_since().or_else(|| {
+            let noted = self.notes().map(|note| note.at_ms);
+            let shipped = self.shipped.iter().map(|shipped| shipped.at_ms);
+            noted.chain(shipped).max()
+        })
+    }
+
+    /// Whether it is a feature that is done and still on the board: what can be put away.
+    pub fn can_be_archived(&self) -> bool {
+        self.column == Column::Done && self.schedule.is_none() && self.archived.is_none()
+    }
+
+    /// Every note its architect made of where the work stood, oldest first.
+    pub fn notes(&self) -> impl Iterator<Item = &ProgressNote> {
+        self.earlier_notes.iter().chain(&self.progress)
+    }
+
     /// Note where the work stands now. The note before it joins the earlier ones.
     pub fn note(&mut self, done: &str, left: &str) {
         let new = ProgressNote {
@@ -460,6 +509,10 @@ pub struct Board {
     /// [`crate::workflow`].
     #[serde(default)]
     pub workflows: Vec<Workflow>,
+    /// How many days a feature stays on the board once it is done, before it is put away by
+    /// itself, where the person has said: 0 for never. See [`Board::archive_after_days`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_after: Option<u32>,
     #[serde(default)]
     next_id: u64,
     #[serde(default)]
@@ -473,6 +526,32 @@ pub struct Board {
 }
 
 impl Board {
+    /// How many days a feature stays on the board once it is done, before it is put away by
+    /// itself. `None` leaves every one where it is until the person puts it away.
+    pub fn archive_after_days(&self) -> Option<u32> {
+        match self.archive_after {
+            None => Some(ARCHIVE_AFTER_DAYS),
+            Some(0) => None,
+            days => days,
+        }
+    }
+
+    /// The features that have been done for longer than they stay on the board, as of `now_ms`.
+    pub fn due_for_archive(&self, now_ms: u64) -> Vec<u64> {
+        let Some(days) = self.archive_after_days() else {
+            return Vec::new();
+        };
+        let kept_for = u64::from(days) * 24 * 60 * 60 * 1000;
+        self.cards
+            .iter()
+            .filter(|card| card.can_be_archived())
+            // One with nothing to tell its age by is from before any of that was kept: long
+            // enough ago.
+            .filter(|card| now_ms.saturating_sub(card.done_at().unwrap_or(0)) >= kept_for)
+            .map(|card| card.id)
+            .collect()
+    }
+
     /// Read a board from `path`. A missing file is an empty board.
     pub fn load(path: &Path) -> io::Result<Self> {
         match std::fs::read(path) {
@@ -531,6 +610,7 @@ impl Board {
             own_copy: true,
             copy: None,
             schedule: None,
+            archived: None,
         });
         id
     }
@@ -563,7 +643,12 @@ impl Board {
     /// Move a card to `column`, as its `position`-th card (or last when `None` or too large).
     /// Returns whether the card exists.
     pub fn move_card(&mut self, id: u64, column: Column, position: Option<usize>) -> bool {
-        let Some(from) = self.cards.iter().position(|card| card.id == id) else {
+        // One that was put away is not on the board to be moved: it is brought back first.
+        let Some(from) = self
+            .cards
+            .iter()
+            .position(|card| card.id == id && card.archived.is_none())
+        else {
             return false;
         };
         let mut card = self.cards.remove(from);
@@ -1134,5 +1219,38 @@ mod tests {
         draft.title = "Renamed".into();
         board.edit(1, draft);
         assert_eq!(board.card(1).unwrap().session.as_deref(), Some("xyz"));
+    }
+
+    #[test]
+    fn a_feature_is_due_for_the_archive_a_week_after_it_was_done() {
+        let day = 24 * 60 * 60 * 1000;
+        let mut board = Board::default();
+        let (old, new, open) = (
+            board.add(draft("old")),
+            board.add(draft("new")),
+            board.add(draft("open")),
+        );
+        board.move_card(old, Column::Done, None);
+        board.move_card(new, Column::Done, None);
+        let done = board.card(old).unwrap().here_since().unwrap();
+        board.card_mut(new).unwrap().moves.last_mut().unwrap().at_ms = done + 3 * day;
+        // The one never finished is left alone however old it gets.
+        assert_eq!(board.card(open).unwrap().column, Column::Backlog);
+
+        assert_eq!(board.archive_after_days(), Some(ARCHIVE_AFTER_DAYS));
+        assert!(board.due_for_archive(done + 6 * day).is_empty());
+        assert_eq!(board.due_for_archive(done + 7 * day), vec![old]);
+        assert_eq!(board.due_for_archive(done + 10 * day), vec![old, new]);
+
+        // What is put away is not due again, and is not moved about on the board.
+        board.card_mut(old).unwrap().archived = Some(Archived::default());
+        assert_eq!(board.due_for_archive(done + 10 * day), vec![new]);
+        assert!(!board.move_card(old, Column::Backlog, None));
+
+        board.archive_after = Some(0);
+        assert_eq!(board.archive_after_days(), None);
+        assert!(board.due_for_archive(done + 100 * day).is_empty());
+        board.archive_after = Some(1);
+        assert_eq!(board.due_for_archive(done + 4 * day), vec![new]);
     }
 }

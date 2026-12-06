@@ -14,7 +14,9 @@ export type View =
   | { kind: 'workflows' }
   /** One workflow being changed, or with no id a new one being made: from `from` if a team is given, such as a feature's. */
   | { kind: 'workflow'; id: number | null; from?: TeamDesign }
-  | { kind: 'feature'; card: number };
+  | { kind: 'feature'; card: number }
+  /** What was put away: all of it, or one feature of it. */
+  | { kind: 'archive'; card?: number };
 
 export interface Toast {
   id: number;
@@ -60,6 +62,10 @@ interface State {
   cards: Card[];
   /** The cards that are runs of a schedule's agent: kept off the board. */
   runCards: Card[];
+  /** The features that were put away: done, and off the board. */
+  archived: Card[];
+  /** How many days a done feature stays on the board before it is put away; null for never. */
+  archiveAfterDays: number | null;
   runs: Record<number, RunView>;
   /** Per card, each agent's terminal, indexed by node id. */
   transcripts: Record<number, Entry[][]>;
@@ -181,6 +187,8 @@ export const useStore = create<State>()((set, get) => ({
   seq: 0,
   cards: [],
   runCards: [],
+  archived: [],
+  archiveAfterDays: 7,
   runs: {},
   transcripts: {},
   schedules: [],
@@ -353,8 +361,13 @@ export const useStore = create<State>()((set, get) => ({
 }));
 
 /** Features on the board, and the cards that are runs of a schedule. */
-function splitCards(all: Card[]): { cards: Card[]; runCards: Card[] } {
-  return { cards: all.filter((card) => card.schedule == null), runCards: all.filter((card) => card.schedule != null) };
+function splitCards(all: Card[]): { cards: Card[]; runCards: Card[]; archived: Card[] } {
+  const kept = all.filter((card) => !card.archived);
+  return {
+    cards: kept.filter((card) => card.schedule == null),
+    runCards: kept.filter((card) => card.schedule != null),
+    archived: all.filter((card) => card.archived && card.schedule == null),
+  };
 }
 
 function fromSnapshot(snapshot: Snapshot): Partial<State> {
@@ -374,6 +387,8 @@ function fromSnapshot(snapshot: Snapshot): Partial<State> {
     defaultCwd: snapshot.default_cwd,
     providers: snapshot.providers,
     disk: snapshot.disk,
+    // A copy of Arbor from before there was an archive says nothing of it.
+    archiveAfterDays: snapshot.archive_after_days === undefined ? 7 : snapshot.archive_after_days,
     sessionPrompt: snapshot.session_prompt,
     servers: snapshot.servers,
     ownServer: snapshot.own_server,
@@ -394,14 +409,20 @@ function applyUpdate(state: State, update: Update): Partial<State> {
       // A card that no longer exists cannot stay open.
       const open = state.view.kind === 'feature' ? state.view.card : null;
       const split = splitCards(update.cards);
-      const gone = open !== null && !update.cards.some((card) => card.id === open);
+      // Nor can one that was just put away: it is in the archive now.
+      const gone = open !== null && !update.cards.some((card) => card.id === open && !card.archived);
+      // One brought back from the archive while it was being read is no longer there to read.
+      const reading = state.view.kind === 'archive' ? state.view.card : undefined;
+      const back = reading !== undefined && !split.archived.some((card) => card.id === reading);
       const wasRun = open !== null && state.runCards.some((card) => card.id === open);
       const created = state.openNewCard ? split.cards.find((card) => !state.cards.some((old) => old.id === card.id)) : undefined;
-      const view: View | undefined = created ? { kind: 'feature', card: created.id } : gone ? { kind: wasRun ? 'schedules' : 'board' } : undefined;
+      const view: View | undefined = created ? { kind: 'feature', card: created.id } : gone ? { kind: wasRun ? 'schedules' : 'board' } : back ? { kind: 'feature', card: reading } : undefined;
       return { seq, ...split, ...(view ? { view } : {}), ...(created ? { openNewCard: false } : {}) };
     }
     case 'run':
       return { seq, runs: { ...state.runs, [update.card]: update.run } };
+    case 'archiving':
+      return { seq, archiveAfterDays: update.after_days };
     case 'run_removed': {
       const { [update.card]: _run, ...runs } = state.runs;
       const { [update.card]: _said, ...transcripts } = state.transcripts;

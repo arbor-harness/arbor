@@ -1,7 +1,7 @@
 // One feature: its agents as a tree with the selected agent's terminal under it, what it has
 // changed in its folder, or its brief and team design.
 
-import { ArrowDown, ArrowLeft, ArrowUp, Bot, CalendarClock, CircleCheck, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus, Workflow } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Bot, CalendarClock, CircleCheck, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus, Workflow, Archive as ArchiveIcon } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ago, count, duration, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
@@ -200,6 +200,15 @@ export function Feature({ card }: { card: Card }) {
               Mark done
             </Button>
           )}
+          {!isRun && card.column === 'done' && !run?.live && (
+            <Button
+              icon={<ArchiveIcon size={13} />}
+              onClick={() => send({ type: 'archive_card', id: card.id })}
+              title="Take it off the board and keep it in the archive: its brief, notes, what shipped, and the conversation without its working"
+            >
+              Archive
+            </Button>
+          )}
           {run && (
             <button
               type="button"
@@ -301,7 +310,7 @@ export function Feature({ card }: { card: Card }) {
 }
 
 /** Links to what the feature's agents shipped: the pull requests and pushed commits, newest first. */
-function ShippedLinks({ shipped }: { shipped: Card['shipped'] }) {
+export function ShippedLinks({ shipped }: { shipped: Card['shipped'] }) {
   return (
     <section className="shipped" aria-label="Shipped">
       <span className="shipped-title">Shipped</span>

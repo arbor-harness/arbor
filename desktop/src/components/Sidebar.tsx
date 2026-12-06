@@ -1,5 +1,5 @@
 import { Fragment, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
-import { ArrowLeft, Bot, CalendarClock, Cpu, Folder, Mic, Plug, Plus, ScrollText, Settings, SquareKanban, Workflow } from 'lucide-react';
+import { Archive, ArrowLeft, Bot, CalendarClock, Cpu, Folder, Mic, Plug, Plus, ScrollText, Settings, SquareKanban, Workflow } from 'lucide-react';
 import { DICTATION_HERE, chosenModel, dictationProblem, useDictation } from '../dictation';
 import { isShown, limitsOf } from '../limits';
 import { projectsOf } from '../projects';
@@ -29,6 +29,7 @@ export function Sidebar() {
   const scheduled = useStore((s) => s.schedules.filter((schedule) => schedule.enabled && !schedule.trial).length);
   const library = useStore((s) => s.agents.length);
   const workflows = useStore((s) => s.workflows.length);
+  const archivedCount = useStore((s) => s.archived.length);
   // A session that turned out to be billed per token, by provider. Worth knowing at a glance.
   const billed = new Set(cards.filter((card) => runs[card.id]?.info?.auth.kind === 'api_key').map((card) => card.team.provider));
 
@@ -134,6 +135,11 @@ export function Sidebar() {
           <Workflow size={16} />
           <span>Workflows</span>
           {workflows > 0 && <span className="nav-count">{workflows}</span>}
+        </button>
+        <button type="button" className={`nav-item ${view.kind === 'archive' ? 'is-active' : ''}`} title="Features that are done and off the board, to look back through" onClick={() => open({ kind: 'archive' })}>
+          <Archive size={16} />
+          <span>Archive</span>
+          {archivedCount > 0 && <span className="nav-count">{archivedCount}</span>}
         </button>
       </nav>
 
