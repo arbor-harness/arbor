@@ -1,5 +1,5 @@
 import { Fragment, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
-import { Bot, CalendarClock, Cpu, Folder, Mic, Plug, Plus, ScrollText, SquareKanban, Workflow } from 'lucide-react';
+import { ArrowLeft, Bot, CalendarClock, Cpu, Folder, Mic, Plug, Plus, ScrollText, Settings, SquareKanban, Workflow } from 'lucide-react';
 import { DICTATION_HERE, chosenModel, dictationProblem, useDictation } from '../dictation';
 import { isShown, limitsOf } from '../limits';
 import { projectsOf } from '../projects';
@@ -54,15 +54,19 @@ export function Sidebar() {
   const sessionsRef = useRef<HTMLDivElement>(null);
   const footRef = useRef<HTMLDivElement>(null);
   const projectsHeight = useDragHeight('arbor-side-projects', PROJECTS_MIN, projectsRef, sessionsRef, 1);
+  // On a phone: whether the drawer shows the settings in place of the sessions.
+  const [settings, setSettings] = useState(false);
   const footHeight = useDragHeight('arbor-side-foot', FOOT_MIN, footRef, sessionsRef, -1);
 
   return (
-    <aside className="sidebar">
+    <aside className={`sidebar ${settings ? 'is-settings' : ''}`}>
       <div className="brand">
         <Logo />
         <span>Arbor</span>
       </div>
 
+      {/* On a phone this part is the one list that scrolls; in the window it is not a box at all. */}
+      <div className="side-main">
       <Computers />
       <nav className="nav">
         <button
@@ -189,8 +193,15 @@ export function Sidebar() {
           );
         })}
       </div>
+      </div>
 
       <Splitter drag={footHeight} label="Drag to make this part taller or shorter. Double-click to fit it again." />
+      {/* A phone's drawer has no room to show the settings under a long list of sessions: there
+          they are behind this button, which stays at the foot of the drawer. */}
+      <button type="button" className="side-more" aria-expanded={settings} onClick={() => setSettings(!settings)}>
+        {settings ? <ArrowLeft size={15} /> : <Settings size={15} />}
+        <span>{settings ? 'Back to sessions' : 'Settings and limits'}</span>
+      </button>
       <div className="side-foot" ref={footRef} style={footHeight.style}>
         <SystemPromptRow />
         <ServersRow />

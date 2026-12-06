@@ -3756,10 +3756,15 @@ select:focus {
   font-weight: 500;
 }
 
-/* The bar and the scrim are a narrow screen's only. */
+/* The bar, the scrim and the way to the settings are a narrow screen's only. In the window the
+   part of the sidebar that scrolls as one on a phone is no box of its own. */
 .topbar,
-.side-scrim {
+.side-scrim,
+.side-more {
   display: none;
+}
+.side-main {
+  display: contents;
 }
 
 /* A phone, or a window as narrow as one. The same interface, one column wide: the sidebar
@@ -3814,21 +3819,25 @@ select:focus {
   .nav-item {
     min-height: 40px;
   }
-  /* One scroll for the whole drawer. Three lists that each scroll by themselves, one above
-     the other, leave a finger no way to tell the drawer which of them it means. Heights set
-     by dragging on the computer are a pointer's business and do not apply here. */
-  .sidebar {
+  /* The drawer shows one thing that scrolls: the sessions with what leads to them, or, behind
+     the button at its foot, the settings. Lists that each scroll by themselves, one above the
+     other, leave a finger no way to say which it means, and one list of everything puts the
+     settings under however many sessions there are. Heights set by dragging on the computer
+     are a pointer's business and do not apply here. */
+  .side-main {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding-bottom: calc(16px + env(safe-area-inset-bottom));
   }
-  .sidebar > *,
+  .side-main > *,
   .nav > * {
     flex: none !important;
   }
   .nav-projects,
-  .sessions,
-  .side-foot {
+  .sessions {
     height: auto !important;
     min-height: 0 !important;
     max-height: none !important;
@@ -3837,9 +3846,41 @@ select:focus {
   .side-splitter {
     display: none;
   }
+  .side-more {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 9px;
+    min-height: 44px;
+    margin-top: 8px;
+    padding: 0 9px calc(env(safe-area-inset-bottom));
+    border: 0;
+    border-top: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-2);
+    font-weight: 550;
+  }
   .side-foot {
-    gap: 14px;
-    margin-top: 12px;
+    display: none;
+  }
+  .sidebar.is-settings .side-main {
+    display: none;
+  }
+  .sidebar.is-settings .side-foot {
+    display: flex;
+    order: -1;
+    flex: 1 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    gap: 16px;
+    border-top: 0;
+    padding-top: 4px;
+  }
+  .sidebar.is-settings .brand {
+    order: -2;
   }
 
   .page-head {
