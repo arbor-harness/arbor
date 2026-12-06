@@ -20,9 +20,9 @@ default = ["dictation"]
 dictation = ["dep:arbor-voice"]
 
 [dependencies]
-arbor-core = { version = "0.2.4", path = "../../crates/arbor-core" }
-arbor-server = { version = "0.2.4", path = "../../crates/arbor-server", default-features = false }
-arbor-voice = { version = "0.2.4", path = "../../crates/arbor-voice", optional = true }
+arbor-core = { version = "0.2.5", path = "../../crates/arbor-core" }
+arbor-server = { version = "0.2.5", path = "../../crates/arbor-server", default-features = false }
+arbor-voice = { version = "0.2.5", path = "../../crates/arbor-voice", optional = true }
 if-addrs = "0.15.0"
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 serde = { version = "1.0.229", features = ["derive"] }

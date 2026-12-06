@@ -14,8 +14,8 @@ dictation = ["dep:arbor-voice"]
 
 [dependencies]
 anyhow = "1.0.105"
-arbor-core = { version = "0.2.4", path = "../arbor-core" }
-arbor-voice = { version = "0.2.4", path = "../arbor-voice", optional = true }
+arbor-core = { version = "0.2.5", path = "../arbor-core" }
+arbor-voice = { version = "0.2.5", path = "../arbor-voice", optional = true }
 axum = { version = "0.8.9", features = ["ws"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 getrandom = "0.4.3"
