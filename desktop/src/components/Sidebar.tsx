@@ -39,7 +39,9 @@ export function Sidebar() {
   // A scheduled run is listed only while it is at work; finished ones are reached from the
   // schedule's reports.
   const runCards = useStore((s) => s.runCards);
-  const sessions = [...cards, ...runCards.filter((card) => runs[card.id]?.live)]
+  // A chat is listed the same way: for as long as its model is running.
+  const chats = useStore((s) => s.chats);
+  const sessions = [...cards, ...[...runCards, ...chats].filter((card) => runs[card.id]?.live)]
     .filter((card) => runs[card.id])
     .sort((a, b) => SESSION_ORDER[a.column] - SESSION_ORDER[b.column] || a.id - b.id);
   // A schedule's agent at work belongs to no feature, and is a session all the same for as long
@@ -154,7 +156,7 @@ export function Sidebar() {
       {/* Once something beside them has been dragged, the sessions keep only their own least
           height rather than a share of the window, so that the drag has room to go. */}
       <div className="sessions" ref={sessionsRef} style={projectsHeight.style || footHeight.style ? { minHeight: SESSIONS_MIN } : undefined}>
-        {sessions.length === 0 && jobs.length === 0 && <p className="side-empty">Features you start show up here with their agents.</p>}
+        {sessions.length === 0 && jobs.length === 0 && <p className="side-empty">Features you start show up here with their agents, and chats while their model is running.</p>}
         {jobs.map((schedule) => (
           <button
             type="button"
@@ -184,13 +186,14 @@ export function Sidebar() {
                 : tone === 'interrupted'
                   ? 'Cut off when Arbor closed. Continue?'
                   : (run.headline ?? (tone === 'ended' ? 'Stopped' : 'Waiting for you'));
-          const active = view.kind === 'feature' && view.card === card.id;
+          const active = (view.kind === 'chat' || view.kind === 'feature') && view.kind === (card.chat ? 'chat' : 'feature') && view.card === card.id;
           return (
             <button
               type="button"
               key={card.id}
               className={`session ${active ? 'is-active' : ''}`}
-              onClick={() => open({ kind: 'feature', card: card.id })}
+              title={card.chat ? 'A chat with its model running. Open the chat.' : undefined}
+              onClick={() => open({ kind: card.chat ? 'chat' : 'feature', card: card.id })}
             >
               <span className="session-mark">
                 <ToneDot tone={tone} />
@@ -200,6 +203,7 @@ export function Sidebar() {
                 <span className={`session-detail ${tone === 'approval' ? 'tone-purple' : ''}`}>{detail}</span>
               </span>
               {card.schedule != null && <CalendarClock size={12} className="session-kind" />}
+              {card.chat && <MessagesSquare size={12} className="session-kind" />}
               {run.nodes.length > 1 && <span className="session-agents">{run.nodes.length}</span>}
             </button>
           );

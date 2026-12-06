@@ -340,7 +340,8 @@ conversation, the latest first, and each is kept until you delete it.
 
 A chat builds nothing. Its model can look around the folder it was started in, and is told to
 change nothing there; it gets no copy of the project, no team and none of Arbor's tools, and it
-is not on the board or among the sessions. It stops when you stop it or close Arbor, and saying
+is not on the board. While its model is running it is listed among the sessions in the sidebar,
+like anything else at work. It stops when you stop it or close Arbor, and saying
 something more in it picks the conversation up again.
 
 When the model says something worth building, make a feature of it: *Make a feature of this*
