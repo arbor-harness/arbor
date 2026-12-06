@@ -203,6 +203,11 @@ and `--provider gemini` on Gemini.
   run any command without asking. Nothing stands between agents and your computer in that mode,
   so keep it to folders you can afford to have changed. A new feature starts on whichever
   setting the last one was given.
+  The setting can be changed while the agents work, beside the message box or in the brief.
+  Claude Code and local models take it up at once. Codex takes it up with the next message
+  you send, and a Gemini feature going to or from *Never ask* has its agents started again in
+  the same conversation once they have nothing under way. Changing to *Never ask* also allows
+  whatever is being asked at that moment.
 - **Continue.** A feature whose agents have stopped can be continued: the architect comes back
   with the conversation it had. *Start again* throws that conversation away and begins from the
   brief.

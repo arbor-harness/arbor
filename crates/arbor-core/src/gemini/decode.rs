@@ -225,6 +225,8 @@ pub(crate) struct Decoder {
     next_id: u64,
     pending: HashMap<u64, Sent>,
     session: Option<String>,
+    /// The modes the session said it can be put in, by their ids.
+    modes: Vec<String>,
     version: Option<String>,
     /// Whether the CLI takes standing instructions when a session is opened.
     takes_instructions: bool,
@@ -275,6 +277,7 @@ impl Decoder {
             next_id: 0,
             pending: HashMap::new(),
             session: None,
+            modes: Vec::new(),
             version: None,
             takes_instructions: false,
             preface: None,
@@ -394,6 +397,13 @@ impl Decoder {
             // Not something this CLI can do to an agent that is running: the agent is
             // started again instead.
             AgentCommand::SetModel { .. } => {}
+            AgentCommand::SetPermissionMode(mode) => {
+                self.opening.permission_mode = mode;
+                // One that is not open yet is put in its mode when it is.
+                if let Some(session) = self.session.clone() {
+                    self.set_mode(&session, out);
+                }
+            }
             AgentCommand::Shutdown => {}
         }
     }
@@ -675,6 +685,30 @@ impl Decoder {
         self.request(Sent::Open, method, params, out);
     }
 
+    /// Put the session in the mode this agent is to work in, if that is one a session can be
+    /// put in: never asking is a setting of the process rather than of the session.
+    fn set_mode(&mut self, session: &str, out: &mut Output) {
+        let wanted = match self.opening.permission_mode {
+            PermissionMode::Default => "default",
+            PermissionMode::AcceptEdits => "acceptedits",
+            PermissionMode::Plan => "plan",
+            PermissionMode::Bypass => return,
+        };
+        match self.modes.iter().find(|id| plain(id) == wanted).cloned() {
+            Some(id) => self.request(
+                Sent::Setting("permission setting"),
+                "session/set_mode",
+                json!({ "sessionId": session, "modeId": id }),
+                out,
+            ),
+            None => out.events.push(notice(
+                NoticeLevel::Warn,
+                "This Antigravity CLI could not be put in the mode chosen for this agent, so \
+                 it asks before each change instead.",
+            )),
+        }
+    }
+
     fn opened(&mut self, result: &Value, out: &mut Output) {
         self.replaying = false;
         let Some(session) = owned(&result["sessionId"]).or_else(|| self.opening.resume.clone())
@@ -794,33 +828,15 @@ impl Decoder {
             }
         }
 
-        let mode = match self.opening.permission_mode {
-            // Asking about each change is how the CLI behaves unless told otherwise, and never
-            // asking is a setting of the process rather than of the session.
-            PermissionMode::Default | PermissionMode::Bypass => None,
-            PermissionMode::AcceptEdits => Some("acceptedits"),
-            PermissionMode::Plan => Some("plan"),
-        };
-        if let Some(wanted) = mode {
-            let found = result["modes"]["availableModes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|mode| mode["id"].as_str())
-                .find(|id| plain(id) == wanted);
-            match found {
-                Some(id) => self.request(
-                    Sent::Setting("permission setting"),
-                    "session/set_mode",
-                    json!({ "sessionId": session, "modeId": id }),
-                    out,
-                ),
-                None => out.events.push(notice(
-                    NoticeLevel::Warn,
-                    "This Antigravity CLI could not be put in the mode chosen for this agent, so \
-                     it asks before each change instead.",
-                )),
-            }
+        self.modes = result["modes"]["availableModes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|mode| owned(&mode["id"]))
+            .collect();
+        // Asking about each change is how the CLI behaves unless told otherwise.
+        if self.opening.permission_mode != PermissionMode::Default {
+            self.set_mode(&session, out);
         }
 
         // A conversation taken up again does not say what it runs on.

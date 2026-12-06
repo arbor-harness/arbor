@@ -1096,3 +1096,24 @@ fn a_message_that_goes_on_after_a_tool_call_is_a_block_below_it() {
     );
     assert_eq!(names, ["m1/block-1", "m1/block-2", "m1/block-2"]);
 }
+
+#[test]
+fn permissions_changed_as_it_runs_put_the_session_in_another_mode() {
+    let (mut decoder, out) = open(&spec());
+    assert!(sent(&out, "session/set_mode").is_empty());
+    let mut switched = |mode| {
+        let mut out = Output::default();
+        decoder.command(AgentCommand::SetPermissionMode(mode), &mut out);
+        sent(&out, "session/set_mode")
+            .first()
+            .map(|sent| sent["params"]["modeId"].clone())
+    };
+    assert_eq!(
+        switched(PermissionMode::AcceptEdits),
+        Some(json!("accept-edits"))
+    );
+    assert_eq!(switched(PermissionMode::Plan), Some(json!("plan")));
+    assert_eq!(switched(PermissionMode::Default), Some(json!("default")));
+    // Never asking is the process's to say, so the agent is started again for it instead.
+    assert_eq!(switched(PermissionMode::Bypass), None);
+}

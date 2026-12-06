@@ -20,15 +20,15 @@ use std::time::Instant;
 
 use reqwest::Client;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use super::chat::Endpoint;
 use super::served::{self, Connection, Servers};
 use super::worker::{self, Answers, Hands, Limits};
 use super::{PROVIDER, Strength};
 use crate::agent::{
-    AgentCommand, AgentHandle, AgentSpec, ModelChoice, Prompt, Provider, ProviderInfo,
-    ProviderStatus, ServerReport, SpawnError, ToolServer, Transport,
+    AgentCommand, AgentHandle, AgentSpec, ModelChoice, PermissionMode, PermissionSwitch, Prompt,
+    Provider, ProviderInfo, ProviderStatus, ServerReport, SpawnError, ToolServer, Transport,
 };
 use crate::event::{AgentEvent, Auth, NoticeLevel, SessionInfo, TurnOutcome, TurnSummary};
 
@@ -167,6 +167,10 @@ impl Provider for Lead {
 
     fn takes_servers(&self) -> bool {
         true
+    }
+
+    fn permission_switch(&self, _from: PermissionMode, _to: PermissionMode) -> PermissionSwitch {
+        PermissionSwitch::Live
     }
 
     fn check_servers(
@@ -784,6 +788,9 @@ async fn session(
         format!("{}-{}", id, new_id().rsplit('-').next().unwrap_or_default()),
     );
     hands.servers = servers;
+    // The person can change what it may do while it works, a turn under way included.
+    let (permit, permitted) = watch::channel(spec.permission_mode);
+    hands.repermitted = Some(permitted);
     let mut conversation = Conversation {
         hands,
         messages,
@@ -812,6 +819,10 @@ async fn session(
                     answer(&answers, &id, allow);
                     continue;
                 }
+                Some(AgentCommand::SetPermissionMode(mode)) => {
+                    permit.send_replace(mode);
+                    continue;
+                }
                 Some(AgentCommand::Interrupt | AgentCommand::SetModel { .. }) => continue,
             },
         };
@@ -835,6 +846,9 @@ async fn session(
                         Some(AgentCommand::Prompt(prompt)) => waiting.push_back(prompt),
                         Some(AgentCommand::Permission { id, allow }) => answer(&answers, &id, allow),
                         Some(AgentCommand::SetModel { .. }) => {}
+                        Some(AgentCommand::SetPermissionMode(mode)) => {
+                            permit.send_replace(mode);
+                        }
                         Some(AgentCommand::Interrupt) => break Ended::Interrupted,
                         Some(AgentCommand::Shutdown) | None => break Ended::Shutdown,
                     },

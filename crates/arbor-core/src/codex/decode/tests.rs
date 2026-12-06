@@ -2095,3 +2095,62 @@ fn images_go_to_codex_as_the_files_they_are() {
     decoder.command(prompt(), &mut out);
     assert_eq!(out.replies[0]["params"]["input"], input);
 }
+
+#[test]
+fn permissions_changed_as_it_runs_go_with_the_next_turn() {
+    let mut decoder = opened(&spec());
+    let mut out = Output::default();
+    decoder.command(AgentCommand::Prompt("Add search".into()), &mut out);
+    // Until they are changed, a turn runs under what the conversation was opened with.
+    assert_eq!(out.replies[0]["method"], "turn/start");
+    assert!(out.replies[0]["params"]["sandboxPolicy"].is_null());
+
+    decoder.command(
+        AgentCommand::SetPermissionMode(PermissionMode::Bypass),
+        &mut out,
+    );
+    // What the turn under way then asks is allowed without the person.
+    let out = after(
+        &mut decoder,
+        asks(
+            4,
+            "item/commandExecution/requestApproval",
+            json!({ "threadId": THREAD, "itemId": "c1", "command": "make deploy", "cwd": "/work/pager" }),
+        ),
+    );
+    assert!(out.events.is_empty());
+    assert_eq!(
+        out.replies,
+        [json!({ "id": 4, "result": { "decision": "accept" } })]
+    );
+
+    let turn = |decoder: &mut Decoder| {
+        let mut out = Output::default();
+        decoder.command(AgentCommand::Prompt("And filters".into()), &mut out);
+        out.replies[0]["params"].clone()
+    };
+    let params = turn(&mut decoder);
+    assert_eq!(params["approvalPolicy"], "never");
+    assert_eq!(
+        params["sandboxPolicy"],
+        json!({ "type": "dangerFullAccess" })
+    );
+
+    // Back to asking, it asks the person again.
+    decoder.command(
+        AgentCommand::SetPermissionMode(PermissionMode::AcceptEdits),
+        &mut Output::default(),
+    );
+    let params = turn(&mut decoder);
+    assert_eq!(params["approvalPolicy"], "on-request");
+    assert_eq!(params["sandboxPolicy"], json!({ "type": "workspaceWrite" }));
+    let out = after(
+        &mut decoder,
+        asks(
+            5,
+            "item/commandExecution/requestApproval",
+            json!({ "threadId": THREAD, "itemId": "c2", "command": "make deploy", "cwd": "/work/pager" }),
+        ),
+    );
+    assert_eq!(request_ids(&out), ["5"]);
+}

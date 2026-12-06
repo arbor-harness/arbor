@@ -20,9 +20,9 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::agent::{
-    AgentCommand, AgentHandle, AgentSpec, ModelChoice, PermissionMode, Provider, ProviderInfo,
-    ProviderStatus, Role, ServerReport, SignInCommand, SpawnError, Stage, ToolServer, Transport,
-    UsualEfforts,
+    AgentCommand, AgentHandle, AgentSpec, ModelChoice, PermissionMode, PermissionSwitch, Provider,
+    ProviderInfo, ProviderStatus, Role, ServerReport, SignInCommand, SpawnError, Stage, ToolServer,
+    Transport, UsualEfforts,
 };
 use crate::event::{AgentEvent, NoticeLevel, RateLimit};
 use crate::process::{Io, PrivateFile, pump, terminate, write_line};
@@ -91,6 +91,9 @@ impl ClaudeCode {
             // Permission prompts arrive as control requests on stdout instead of being denied.
             "--permission-prompt-tool",
             "stdio",
+            // Never asking is not how it starts unless that is the mode, but the person can
+            // change to it while the agent runs, which the CLI allows only when started so.
+            "--allow-dangerously-skip-permissions",
         ]);
         // "default" is how the CLI's own list names leaving the choice to it.
         if let Some(model) = spec.model.as_deref().filter(|model| *model != "default") {
@@ -791,6 +794,10 @@ impl Provider for ClaudeCode {
         true
     }
 
+    fn permission_switch(&self, _from: PermissionMode, _to: PermissionMode) -> PermissionSwitch {
+        PermissionSwitch::Live
+    }
+
     fn limits(&self) -> Option<Pin<Box<dyn Future<Output = Option<RateLimit>> + Send>>> {
         // The CLI is started as it is to be described, asked the one thing, and let go.
         let mut session = self.session();
@@ -1040,6 +1047,7 @@ mod tests {
                 "--forward-subagent-text",
                 "--permission-prompt-tool",
                 "stdio",
+                "--allow-dangerously-skip-permissions",
             ]
         );
     }

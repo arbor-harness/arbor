@@ -63,9 +63,9 @@ mod wire;
 pub mod workflow;
 
 pub use agent::{
-    AgentCommand, AgentController, AgentHandle, AgentSpec, ModelChoice, PermissionMode, Provider,
-    ProviderInfo, ProviderStatus, Role, ServerReport, SignIn, SignInCommand, SpawnError, Stage,
-    ToolServer, Transport,
+    AgentCommand, AgentController, AgentHandle, AgentSpec, ModelChoice, PermissionMode,
+    PermissionSwitch, Provider, ProviderInfo, ProviderStatus, Role, ServerReport, SignIn,
+    SignInCommand, SpawnError, Stage, ToolServer, Transport,
 };
 pub use event::AgentEvent;
 pub use transcript::Transcript;

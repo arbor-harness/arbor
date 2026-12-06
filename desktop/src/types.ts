@@ -692,6 +692,7 @@ export type Update = { seq: number } & (
 export type Command =
   | { type: 'create_card'; draft: CardDraft; start: boolean }
   | { type: 'edit_card'; id: number; draft: CardDraft }
+  | { type: 'set_permissions'; id: number; mode: PermissionMode }
   | { type: 'move_card'; id: number; column: Column; position: number | null }
   | { type: 'delete_card'; id: number }
   | { type: 'archive_card'; id: number }

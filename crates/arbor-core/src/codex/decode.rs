@@ -172,6 +172,15 @@ fn policy(mode: PermissionMode) -> (&'static str, &'static str) {
     }
 }
 
+/// The same sandbox as a conversation is opened with, in the words a turn takes it in.
+fn sandbox_policy(sandbox: &str) -> Value {
+    json!({ "type": match sandbox {
+        "workspace-write" => "workspaceWrite",
+        "danger-full-access" => "dangerFullAccess",
+        _ => "readOnly",
+    } })
+}
+
 /// A request of ours the server has yet to answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Sent {
@@ -231,6 +240,23 @@ enum AskedKind {
     Permissions(Value),
 }
 
+impl AskedKind {
+    /// What Codex is answered with.
+    fn answer(self, allow: bool) -> Value {
+        match self {
+            Self::Command | Self::FileChange => {
+                json!({ "decision": if allow { "accept" } else { "decline" } })
+            }
+            Self::Elicitation if allow => json!({ "action": "accept", "content": {} }),
+            Self::Elicitation => json!({ "action": "decline" }),
+            Self::Permissions(wanted) => json!({
+                "permissions": if allow { wanted } else { json!({}) },
+                "scope": "turn",
+            }),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Decoder {
     opening: Opening,
@@ -259,6 +285,9 @@ pub(crate) struct Decoder {
     auth: Auth,
     version: Option<String>,
     dead: bool,
+    /// What the agent may do was changed since the conversation was opened, so each turn says
+    /// it over.
+    repermitted: bool,
 }
 
 impl Decoder {
@@ -281,6 +310,7 @@ impl Decoder {
             auth: Auth::Unknown,
             version: None,
             dead: false,
+            repermitted: false,
         }
     }
 
@@ -363,19 +393,15 @@ impl Decoder {
                 let Some(asked) = self.requests.remove(&id) else {
                     return;
                 };
-                let result = match asked.kind {
-                    AskedKind::Command | AskedKind::FileChange => {
-                        json!({ "decision": if allow { "accept" } else { "decline" } })
-                    }
-                    AskedKind::Elicitation if allow => json!({ "action": "accept", "content": {} }),
-                    AskedKind::Elicitation => json!({ "action": "decline" }),
-                    AskedKind::Permissions(wanted) => json!({
-                        "permissions": if allow { wanted } else { json!({}) },
-                        "scope": "turn",
-                    }),
-                };
                 out.replies
-                    .push(json!({ "id": asked.id, "result": result }));
+                    .push(json!({ "id": asked.id, "result": asked.kind.answer(allow) }));
+            }
+            // Codex takes its sandbox and whether it asks with a turn, so the change goes with
+            // the next message. Until then a turn under way still asks as it did, and is
+            // answered here once the setting is to ask for nothing.
+            AgentCommand::SetPermissionMode(mode) => {
+                self.opening.permission_mode = mode;
+                self.repermitted = true;
             }
             // Not something this CLI can do to an agent that is running: the agent is
             // started again instead.
@@ -404,12 +430,13 @@ impl Decoder {
                 .iter()
                 .map(|image| json!({ "type": "localImage", "path": image.path })),
         );
-        self.request(
-            Sent::Turn,
-            "turn/start",
-            json!({ "threadId": thread, "input": input }),
-            out,
-        );
+        let mut params = json!({ "threadId": thread, "input": input });
+        if self.repermitted {
+            let (approval, sandbox) = policy(self.opening.permission_mode);
+            params["approvalPolicy"] = approval.into();
+            params["sandboxPolicy"] = sandbox_policy(sandbox);
+        }
+        self.request(Sent::Turn, "turn/start", params, out);
     }
 
     fn interrupt(&mut self, thread: &str, turn: &str, out: &mut Output) {
@@ -1416,6 +1443,15 @@ impl Decoder {
                 }));
             }
         };
+        // Asked under the setting the turn began with, which has since become to ask nothing.
+        if self.repermitted
+            && self.opening.permission_mode == PermissionMode::Bypass
+            && !matches!(kind, AskedKind::Elicitation)
+        {
+            return out
+                .replies
+                .push(json!({ "id": id, "result": kind.answer(true) }));
+        }
         if let Some(reason) = reason.filter(|_| !matches!(kind, AskedKind::Permissions(_))) {
             detail.push_str(&format!("\n\nCodex says: {reason}"));
         }

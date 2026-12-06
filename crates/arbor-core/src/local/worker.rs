@@ -23,7 +23,7 @@ use std::time::Duration;
 use reqwest::Client;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use super::Strength;
 use super::chat::{self, Ask, Endpoint, Piece, Reply};
@@ -396,6 +396,8 @@ pub(super) struct Hands {
     pub cwd: PathBuf,
     /// What it may do without asking.
     pub permission: PermissionMode,
+    /// Where that is told when the person changes it while this is at work.
+    pub repermitted: Option<watch::Receiver<PermissionMode>>,
     /// How hard it should think, in its server's words.
     pub effort: Option<String>,
     pub limits: Limits,
@@ -469,6 +471,7 @@ impl Hands {
             at,
             cwd,
             permission,
+            repermitted: None,
             effort,
             limits,
             events,
@@ -839,7 +842,7 @@ impl Hands {
             parent: self.parent.clone(),
         });
         self.doing(format!("Calling {}: {}", found.server, found.tool));
-        let goes = self.permission == PermissionMode::Bypass || !found.asks_first;
+        let goes = self.permission() == PermissionMode::Bypass || !found.asks_first;
         let detail = serde_json::to_string_pretty(&input).unwrap_or_default();
         let (output, failed) = if goes || self.allowed(&id, &found.name, &summary, &detail).await {
             let (output, failed) = self.servers.call(found.at, input).await;
@@ -861,10 +864,18 @@ impl Hands {
         (output, false)
     }
 
+    /// What it may do without asking, as that stands now.
+    fn permission(&self) -> PermissionMode {
+        match &self.repermitted {
+            Some(now) => *now.borrow(),
+            None => self.permission,
+        }
+    }
+
     /// Whether `action` may go ahead under the feature's permission setting.
     fn leave_for(&self, action: &Action) -> Leave {
         let within = |path: &str| place(&self.cwd, path).is_ok_and(|(_, within)| within);
-        match (self.permission, action) {
+        match (self.permission(), action) {
             (PermissionMode::Bypass, _) => Leave::Go,
             (_, Action::Run { command }) if only_looks(command) => Leave::Go,
             (_, Action::Read { path, .. }) if within(path) => Leave::Go,

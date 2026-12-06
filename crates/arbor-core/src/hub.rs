@@ -19,8 +19,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::agent::{
-    AgentController, AgentSpec, PermissionMode, Provider, ProviderInfo, ProviderStatus, Role,
-    ServerReport, SignIn, ToolServer, WorkerModels,
+    AgentController, AgentSpec, PermissionMode, PermissionSwitch, Provider, ProviderInfo,
+    ProviderStatus, Role, ServerReport, SignIn, ToolServer, WorkerModels,
 };
 use crate::board::{
     Account, Archived, Board, Card, CardDraft, Column, Move, Moved, OwnServer, ProgressNote,
@@ -101,6 +101,12 @@ pub enum Command {
     EditCard {
         id: u64,
         draft: CardDraft,
+    },
+    /// Change what the feature's agents may do without asking. Agents at work take it up as
+    /// they run where their provider can, and are started again for it where it cannot.
+    SetPermissions {
+        id: u64,
+        mode: PermissionMode,
     },
     MoveCard {
         id: u64,
@@ -1828,7 +1834,18 @@ impl State {
                 if draft.title.trim().is_empty() {
                     return self.notify(NoticeLevel::Error, "A feature needs a title.");
                 }
+                let was = self.board.card(id).map(|card| card.permission_mode);
                 self.board_dirty |= self.board.edit(id, draft);
+                if let Some(was) = was {
+                    self.permissions_changed(id, was);
+                }
+            }
+            Command::SetPermissions { id, mode } => {
+                let Some(card) = self.board.card_mut(id) else {
+                    return;
+                };
+                let was = std::mem::replace(&mut card.permission_mode, mode);
+                self.permissions_changed(id, was);
             }
             Command::MoveCard {
                 id,
@@ -3679,6 +3696,113 @@ impl State {
                 if tracked.switch == Switch::No {
                     tracked.switch = Switch::Pending;
                     tracked.quiet_since = None;
+                }
+            }
+        }
+        self.keep_card(id);
+    }
+
+    /// What the agents of the feature `id` may do without asking was `was` and is now what its
+    /// card says. Agents at work take the change up as they run where their provider can, and
+    /// are otherwise started again for it once none of them is in the middle of anything.
+    fn permissions_changed(&mut self, id: u64, was: PermissionMode) {
+        let Some(card) = self.board.card(id) else {
+            return;
+        };
+        let to = card.permission_mode;
+        if to == was {
+            return;
+        }
+        let saved_on = card.team.provider.clone();
+        let resumable = card.session.is_some();
+        self.board_dirty = true;
+
+        // With no agents at work, it is what they start with next time.
+        let Some(tracked) = self.runs.get(&id).filter(|tracked| tracked.run.is_live()) else {
+            return;
+        };
+        // A feature since pointed at another CLI is started again there, with this.
+        let provider = (tracked.provider == saved_on)
+            .then(|| self.provider(&saved_on))
+            .flatten();
+        let Some(tracked) = self.runs.get_mut(&id) else {
+            return;
+        };
+        tracked.dirty = true;
+        let Some(provider) = provider else {
+            return;
+        };
+        let now = match to {
+            PermissionMode::Default => "ask before they change anything",
+            PermissionMode::AcceptEdits => "edit files without asking, and ask before the rest",
+            PermissionMode::Plan => "only read and plan, and change nothing",
+            PermissionMode::Bypass => "do anything without asking",
+        };
+        let how = provider.permission_switch(was, to);
+        match how {
+            PermissionSwitch::Live => {
+                tracked.run.set_permission_mode(to);
+                tracked.run.notice(
+                    NoticeLevel::Info,
+                    &format!("Permissions changed: from here on, these agents {now}."),
+                );
+            }
+            PermissionSwitch::NextTurn => {
+                tracked.run.set_permission_mode(to);
+                tracked.run.notice(
+                    NoticeLevel::Info,
+                    &format!(
+                        "Permissions changed: from the next message you send them, these agents \
+                         {now}. What they are in the middle of goes on as it began."
+                    ),
+                );
+            }
+            PermissionSwitch::Restart if !resumable => tracked.run.notice(
+                NoticeLevel::Warn,
+                &format!(
+                    "Saved: these agents are to {now}. {} cannot change that while they run, \
+                     and this conversation cannot be picked up again yet, so they were left \
+                     running as they are; it holds the next time they are started.",
+                    provider.label()
+                ),
+            ),
+            PermissionSwitch::Restart => {
+                let quiet = tracked.quiet();
+                tracked.run.notice(
+                    NoticeLevel::Info,
+                    &format!(
+                        "Permissions changed: these agents are to {now}. {} cannot change that \
+                         while they run, so {} The conversation is kept.",
+                        provider.label(),
+                        if quiet {
+                            "they are being started again."
+                        } else {
+                            "they are started again as soon as none of them is in the middle \
+                             of anything; stop the turn to have that sooner."
+                        }
+                    ),
+                );
+                if tracked.switch == Switch::No {
+                    tracked.switch = Switch::Pending;
+                    tracked.quiet_since = None;
+                }
+            }
+        }
+        if how != PermissionSwitch::Restart {
+            // Workers outside the architect's CLI were started with the feature's setting too.
+            for worker in tracked.outside.values() {
+                worker.set_permission_mode(to);
+            }
+            // Asking for nothing covers what is being asked right now.
+            if to == PermissionMode::Bypass {
+                let waiting: Vec<String> = tracked
+                    .run
+                    .approvals
+                    .iter()
+                    .map(|request| request.id.clone())
+                    .collect();
+                for request in waiting {
+                    self.answer_approval(id, &request, true);
                 }
             }
         }
@@ -6343,6 +6467,14 @@ mod tests {
             self.kind() == "claude"
         }
 
+        fn permission_switch(&self, _: PermissionMode, to: PermissionMode) -> PermissionSwitch {
+            match (self.kind(), to) {
+                ("claude", _) => PermissionSwitch::Live,
+                (_, PermissionMode::Bypass) => PermissionSwitch::Restart,
+                _ => PermissionSwitch::NextTurn,
+            }
+        }
+
         fn worker_models(&self) -> WorkerModels {
             match self.kind() {
                 "claude" => WorkerModels::Fixed,
@@ -6636,6 +6768,10 @@ mod tests {
                         AgentCommand::Interrupt => {}
                         // It says what it now runs on, as it did when it started.
                         AgentCommand::SetModel { model, .. } => started(model),
+                        AgentCommand::SetPermissionMode(mode) => say(AgentEvent::Notice {
+                            level: NoticeLevel::Info,
+                            text: format!("The CLI was told: {mode:?}."),
+                        }),
                         AgentCommand::Shutdown => break,
                     }
                 }
@@ -6826,6 +6962,13 @@ mod tests {
         /// The tool server the `nth` agent the hub started was given.
         fn tools_of(&self, nth: usize) -> ToolServer {
             self.spawned.lock().unwrap()[nth].tool_servers[0].clone()
+        }
+
+        /// Wait until the architect of `card` has a notice with `part` in it.
+        async fn told(&self, card: u64, part: &str) {
+            while !noticed(&self.root_entries(card).await, part) {
+                tokio::time::sleep(THINKING).await;
+            }
         }
 
         async fn root_entries(&self, card: u64) -> Vec<Entry> {
@@ -7869,6 +8012,87 @@ mod tests {
         assert!(noticed(
             &f.root_entries(card.id).await,
             "The architect runs on big, high effort from here on."
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn permissions_changed_while_agents_run_reach_them_without_a_restart() {
+        let mut f = fixture();
+        let card = f.finished("Add search").await;
+        f.hub.command(Command::SetPermissions {
+            id: card.id,
+            mode: PermissionMode::AcceptEdits,
+        });
+        f.told(card.id, "The CLI was told: AcceptEdits.").await;
+        let said = f.root_entries(card.id).await;
+        assert!(noticed(
+            &said,
+            "Permissions changed: from here on, these agents edit files without asking"
+        ));
+        assert!(noticed(&said, "The CLI was told: AcceptEdits."));
+        // Nothing was started again for it, and the feature keeps the choice.
+        assert_eq!(f.spawned.lock().unwrap().len(), 1);
+        let saved = f.hub.snapshot().await.unwrap().cards[0].clone();
+        assert_eq!(saved.permission_mode, PermissionMode::AcceptEdits);
+
+        // Changed where the rest of the brief is, it reaches them the same way.
+        f.hub.command(Command::EditCard {
+            id: card.id,
+            draft: CardDraft {
+                permission_mode: PermissionMode::Plan,
+                ..draft("Add search")
+            },
+        });
+        f.told(card.id, "The CLI was told: Plan.").await;
+        assert_eq!(f.spawned.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changing_to_never_asking_allows_what_is_being_asked() {
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                description: "This needs approval.".into(),
+                ..draft("Deploy")
+            },
+            start: true,
+        });
+        f.run_where(|run| !run.approvals.is_empty()).await;
+        let card = f.hub.snapshot().await.unwrap().cards[0].id;
+        f.hub.command(Command::SetPermissions {
+            id: card,
+            mode: PermissionMode::Bypass,
+        });
+        let run = f.run_where(|run| run.status == RunStatus::Idle).await;
+        assert!(run.approvals.is_empty());
+        let said = f.root_entries(card).await;
+        assert!(said.iter().any(|entry| {
+            matches!(entry, Entry::Tool { state: ToolState::Done { output, .. }, .. } if output == "deployed")
+        }));
+        assert!(noticed(&said, "The CLI was told: Bypass."));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn agents_whose_cli_cannot_change_permissions_are_started_again_with_them() {
+        let mut f = fixture();
+        f.hub.command(Command::CreateCard {
+            draft: on("codex", "Add search"),
+            start: true,
+        });
+        let card = f.card_in(Column::Review).await;
+        f.hub.command(Command::SetPermissions {
+            id: card.id,
+            mode: PermissionMode::Bypass,
+        });
+        f.run_where(|run| run.switching).await;
+        f.run_where(|run| !run.switching && run.live).await;
+        let spawned = f.on_codex.lock().unwrap().clone();
+        assert_eq!(spawned.len(), 2);
+        assert_eq!(spawned[1].permission_mode, PermissionMode::Bypass);
+        assert!(spawned[1].resume.is_some());
+        assert!(noticed(
+            &f.root_entries(card.id).await,
+            "these agents are to do anything without asking"
         ));
     }
 

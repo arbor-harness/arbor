@@ -1657,6 +1657,19 @@ select:focus {
   height: 34px;
   padding: 0;
 }
+/* What the agents may do without asking, changed where they are talked to. */
+.composer-mode {
+  flex: none;
+  width: auto;
+  max-width: 190px;
+  height: 34px;
+  line-height: 32px;
+  background-position:
+    calc(100% - 16px) 14px,
+    calc(100% - 11px) 14px;
+  font-size: 12px;
+  color: var(--text-2);
+}
 .composer-off {
   justify-content: center;
   color: var(--text-3);
@@ -4202,6 +4215,17 @@ select:focus {
   .composer-stop {
     width: 36px;
     padding: 0;
+  }
+  /* Narrow enough to leave the message box most of the row. */
+  .composer-mode {
+    max-width: 98px;
+    height: 36px;
+    line-height: 34px;
+    padding-left: 8px;
+    padding-right: 24px;
+    background-position:
+      calc(100% - 13px) 15px,
+      calc(100% - 8px) 15px;
   }
 
   .scrim {

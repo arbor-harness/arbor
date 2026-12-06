@@ -21,8 +21,9 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::agent::{
-    AgentCommand, AgentHandle, AgentSpec, ModelChoice, Provider, ProviderInfo, ProviderStatus,
-    Role, ServerReport, SignInCommand, SpawnError, Stage, ToolServer, WorkerModels,
+    AgentCommand, AgentHandle, AgentSpec, ModelChoice, PermissionMode, PermissionSwitch, Provider,
+    ProviderInfo, ProviderStatus, Role, ServerReport, SignInCommand, SpawnError, Stage, ToolServer,
+    WorkerModels,
 };
 use crate::event::{AgentEvent, NoticeLevel, RateLimit};
 use crate::process::{Io, pump, remember, terminate, write_line};
@@ -251,6 +252,15 @@ impl Provider for Codex {
 
     fn worker_models(&self) -> WorkerModels {
         WorkerModels::Told
+    }
+
+    fn permission_switch(&self, _from: PermissionMode, to: PermissionMode) -> PermissionSwitch {
+        // A turn under way keeps the sandbox it began in, but what it then asks is allowed
+        // without the person once the setting is to ask for nothing.
+        match to {
+            PermissionMode::Bypass => PermissionSwitch::Live,
+            _ => PermissionSwitch::NextTurn,
+        }
     }
 
     fn limits(&self) -> Option<Pin<Box<dyn Future<Output = Option<RateLimit>> + Send>>> {

@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use crate::agent::{Addresses, AgentCommand, AgentSpec, ServerReport};
+use crate::agent::{Addresses, AgentCommand, AgentSpec, PermissionMode, ServerReport};
 use crate::event::{
     AgentEvent, Auth, NoticeLevel, PermissionRequest, RateLimit, RateWindow, SessionInfo,
     SubagentOutcome, TextKind, TurnOutcome, TurnSummary,
@@ -213,6 +213,22 @@ impl Decoder {
                     self.switching.insert(id, what);
                 }
             }
+            AgentCommand::SetPermissionMode(mode) => {
+                let mode = match mode {
+                    PermissionMode::Default => "default",
+                    PermissionMode::AcceptEdits => "acceptEdits",
+                    PermissionMode::Plan => "plan",
+                    PermissionMode::Bypass => "bypassPermissions",
+                };
+                self.next_id += 1;
+                let id = format!("arbor-{}", self.next_id);
+                out.replies.push(json!({
+                    "type": "control_request",
+                    "request_id": id,
+                    "request": { "subtype": "set_permission_mode", "mode": mode },
+                }));
+                self.switching.insert(id, "permission setting");
+            }
             AgentCommand::Shutdown => {}
         }
     }
@@ -227,6 +243,15 @@ impl Decoder {
         let Some(what) = self.switching.remove(str_of(&response["request_id"])) else {
             return;
         };
+        // An agent started by an Arbor from before the setting could be changed this way.
+        if response["subtype"] == "error" && response["error_code"] == "bypass_not_launched" {
+            out.events.push(notice(
+                NoticeLevel::Warn,
+                "This agent was started in a way that cannot be changed to never asking while \
+                 it runs. Stop this feature and continue it, and it asks for nothing.",
+            ));
+            return;
+        }
         if response["subtype"] == "error" {
             out.events.push(notice(
                 NoticeLevel::Error,
@@ -1907,6 +1932,44 @@ mod tests {
         assert!(matches!(
             &out.events[..],
             [AgentEvent::SessionStarted(info)] if info.model.as_deref() == Some("claude-big-1")
+        ));
+    }
+
+    #[test]
+    fn a_change_of_permissions_is_asked_of_the_running_cli() {
+        let mut decoder = Decoder::default();
+        let mut out = Output::default();
+        for (mode, named) in [
+            (PermissionMode::Default, "default"),
+            (PermissionMode::AcceptEdits, "acceptEdits"),
+            (PermissionMode::Plan, "plan"),
+            (PermissionMode::Bypass, "bypassPermissions"),
+        ] {
+            out.replies.clear();
+            decoder.command(AgentCommand::SetPermissionMode(mode), &mut out);
+            assert_eq!(
+                out.replies[0]["request"],
+                json!({ "subtype": "set_permission_mode", "mode": named })
+            );
+        }
+        assert!(out.events.is_empty());
+
+        // One the CLI refuses is said, with what to do about it.
+        let id = out.replies[0]["request_id"].clone();
+        decoder.line(
+            &json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "error", "request_id": id, "error_code": "bypass_not_launched",
+                    "error": "Cannot set permission mode to bypassPermissions",
+                },
+            })
+            .to_string(),
+            &mut out,
+        );
+        assert!(matches!(
+            &out.events[..],
+            [AgentEvent::Notice { level: NoticeLevel::Warn, text }] if text.contains("continue it")
         ));
     }
 

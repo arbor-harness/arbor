@@ -9,7 +9,7 @@ import { projectOf } from '../projects';
 import { insertSpoken } from '../dictation';
 import { useStore } from '../store';
 import { CLOSING_STAGE, LOCAL, USUAL_ROUNDS, addStage, agentRunsOn, editStage, inOrder, kindOf, moveLead, moveStage, newWorker, permissionChoices, placeWorker, placesOf, removeStage, renameInStages, providerLabel, runByArbor, shortProvider, stageAfter, stageOf, teamProblem, times, usableLocal, usedAgents, withAgent, withPlaces, wrapsUp } from '../team';
-import { COLUMNS, type ApprovalView, type Card, type CardDraft, type Image, type NodeView, type Role, type RunView, type TeamDesign } from '../types';
+import { COLUMNS, type ApprovalView, type Card, type CardDraft, type Image, type NodeView, type PermissionMode, type Role, type RunView, type TeamDesign } from '../types';
 import { openExternal } from '../api';
 import { ProviderProblem } from './Accounts';
 import { Changes } from './Changes';
@@ -456,6 +456,13 @@ function useDraft(card: Card) {
     latest.current = { ...latest.current, title, description, ticket };
     setDraft(latest.current);
   }, [title, description, ticket]);
+  // The permissions can be changed beside the message box too. That is taken in whatever is
+  // on its way from here, or the next thing saved here would put them back.
+  const { permission_mode } = card;
+  useEffect(() => {
+    latest.current = { ...latest.current, permission_mode };
+    setDraft(latest.current);
+  }, [permission_mode]);
   return { draft, change, flush, adopt };
 }
 
@@ -624,7 +631,11 @@ const boxes = new Map<number, (message: Unsent) => void>();
 function Composer({ card, run, viewingWorker }: { card: number; run: RunView; viewingWorker: boolean }) {
   const send = useStore((s) => s.send);
   // Codex and Gemini take a message into the turn under way; Claude Code holds it until the turn ends.
-  const joinsTurn = useStore((s) => ['codex', 'gemini'].includes(kindOf(s.providers, [...s.cards, ...s.runCards].find((c) => c.id === card)?.team.provider ?? '')));
+  const kind = useStore((s) => kindOf(s.providers, [...s.cards, ...s.runCards].find((c) => c.id === card)?.team.provider ?? ''));
+  const joinsTurn = ['codex', 'gemini'].includes(kind);
+  // What the agents may do without asking, which can be changed while they work.
+  const mode = useStore((s) => [...s.cards, ...s.runCards].find((c) => c.id === card)?.permission_mode);
+  const leave = permissionChoices(kind);
   const [{ text, images }, setTyped] = useState(() => unsent.get(card) ?? { text: '', images: [] });
   // Into whichever box this feature has on screen, which is not this one once it has left and
   // the feature has been opened again.
@@ -721,6 +732,21 @@ function Composer({ card, run, viewingWorker }: { card: number; run: RunView; vi
           }
         }}
       />
+      {mode && (
+        <select
+          className="composer-mode"
+          value={mode}
+          aria-label="Permissions"
+          title={`Permissions: ${leave.find((choice) => choice.mode === mode)?.body ?? ''} Change them here at any time, while the agents work too.`}
+          onChange={(e) => send({ type: 'set_permissions', id: card, mode: e.target.value as PermissionMode })}
+        >
+          {leave.map((choice) => (
+            <option key={choice.mode} value={choice.mode} title={choice.body}>
+              {choice.title}
+            </option>
+          ))}
+        </select>
+      )}
       {working && (
         <Button className="composer-stop" icon={<Square size={11} fill="currentColor" />} onClick={() => send({ type: 'interrupt', id: card })} title="Stop the current turn" aria-label="Stop turn">
           {!narrow && 'Stop turn'}
@@ -784,7 +810,7 @@ function Brief({ card, draft, change }: { card: Card; draft: CardDraft; change(p
           <Field label="Ticket" hint="The ticket this is for in a tracker such as Linear, by its web address. Agents with that tracker’s tools use it to keep the two in step.">
             <input className="mono" spellCheck={false} placeholder="https://linear.app/…" value={draft.ticket ?? ''} onChange={(e) => change({ ticket: e.target.value.trim() || null })} />
           </Field>
-          <Field label="Permissions" hint={run?.live ? 'A change here applies the next time this feature is stopped and continued.' : undefined}>
+          <Field label="Permissions" hint={run?.live ? 'A change here reaches the agents at work as they run. It can be made beside the message box too.' : undefined}>
             <select value={draft.permission_mode} onChange={(e) => change({ permission_mode: e.target.value as CardDraft['permission_mode'] })}>
               {permissionChoices(kindOf(providers, team.provider)).map((choice) => (
                 <option key={choice.mode} value={choice.mode}>

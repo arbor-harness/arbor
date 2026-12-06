@@ -24,8 +24,8 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::agent::{
-    AgentCommand, AgentHandle, AgentSpec, ModelChoice, PermissionMode, Provider, ProviderInfo,
-    ProviderStatus, Role, SignInCommand, SpawnError, Stage, WorkerModels,
+    AgentCommand, AgentHandle, AgentSpec, ModelChoice, PermissionMode, PermissionSwitch, Provider,
+    ProviderInfo, ProviderStatus, Role, SignInCommand, SpawnError, Stage, WorkerModels,
 };
 use crate::event::{AgentEvent, NoticeLevel, RateLimit, RateWindow};
 use crate::process::{Io, pump, remember, terminate, write_line};
@@ -204,6 +204,15 @@ impl Provider for Gemini {
 
     fn worker_models(&self) -> WorkerModels {
         WorkerModels::Architects
+    }
+
+    fn permission_switch(&self, from: PermissionMode, to: PermissionMode) -> PermissionSwitch {
+        // Never asking is a setting of the process, which only starting it again changes.
+        if from == PermissionMode::Bypass || to == PermissionMode::Bypass {
+            PermissionSwitch::Restart
+        } else {
+            PermissionSwitch::Live
+        }
     }
 
     // There is no `check_servers`: Antigravity starts the servers a session is opened with

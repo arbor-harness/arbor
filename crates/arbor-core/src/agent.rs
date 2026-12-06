@@ -357,6 +357,17 @@ impl PermissionMode {
     }
 }
 
+/// What it takes to change what a running agent may do without asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionSwitch {
+    /// It holds from the agent's next action.
+    Live,
+    /// It holds from the next message the agent is sent.
+    NextTurn,
+    /// The agent has to be started again.
+    Restart,
+}
+
 /// A message to an agent: what is said, and any images shown along with it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Prompt {
@@ -393,6 +404,9 @@ pub enum AgentCommand {
         model: Option<String>,
         effort: Option<String>,
     },
+    /// Let it do without asking what this mode allows, from here on. An agent whose provider
+    /// needs it started again for that ([`Provider::permission_switch`]) is not sent this.
+    SetPermissionMode(PermissionMode),
     /// Stop the agent process.
     Shutdown,
 }
@@ -460,6 +474,10 @@ impl AgentController {
 
     pub fn set_model(&self, model: Option<String>, effort: Option<String>) {
         self.send(AgentCommand::SetModel { model, effort });
+    }
+
+    pub fn set_permission_mode(&self, mode: PermissionMode) {
+        self.send(AgentCommand::SetPermissionMode(mode));
     }
 
     pub fn shutdown(&self) {
@@ -540,6 +558,12 @@ pub trait Provider: Send + Sync {
     /// changed in the middle of its work. Otherwise a change needs the agent started again.
     fn switches_live(&self) -> bool {
         false
+    }
+
+    /// What it takes for a running agent to go from one permission mode to another: whether
+    /// it takes [`AgentCommand::SetPermissionMode`], and from when that holds.
+    fn permission_switch(&self, _from: PermissionMode, _to: PermissionMode) -> PermissionSwitch {
+        PermissionSwitch::Restart
     }
 
     /// How the model and effort of a worker reach it, which decides what changing them takes

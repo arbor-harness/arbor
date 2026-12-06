@@ -715,6 +715,16 @@ impl Run {
         true
     }
 
+    /// Let the root agent do without asking what `mode` allows, from here on. Only for an agent
+    /// whose provider can change that while it runs. Returns whether there was an agent.
+    pub fn set_permission_mode(&mut self, mode: crate::agent::PermissionMode) -> bool {
+        let Some(control) = &self.control else {
+            return false;
+        };
+        control.set_permission_mode(mode);
+        true
+    }
+
     /// The provider's id for this conversation, once the agent has reported it.
     pub fn session_id(&self) -> Option<&str> {
         self.info.as_ref().map(|info| info.session_id.as_str())
