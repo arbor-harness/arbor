@@ -173,13 +173,15 @@ button {
 .nav {
   display: contents;
 }
+/* A list of one or two projects is never squeezed: a row cut in half cannot be read, and the
+   foot is the one that scrolls instead. */
 .nav-projects {
-  flex: 0 1 auto;
-  min-height: 0;
+  flex: none;
   overflow-y: auto;
 }
-/* A long list is never squeezed to less than two of its rows. */
+/* A long list gives way, though never to less than two of its rows. */
 .nav-projects:has(> :nth-child(3)) {
+  flex: 0 1 auto;
   min-height: 58px;
 }
 

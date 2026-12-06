@@ -265,7 +265,7 @@ export function Sidebar() {
 }
 
 /** The least height the list of projects can be dragged to: one row. */
-const PROJECTS_MIN = 28;
+const PROJECTS_MIN = 30;
 /** The least height the foot can be dragged to. */
 const FOOT_MIN = 96;
 /** The least the sessions are left with when something beside them is dragged taller. */
