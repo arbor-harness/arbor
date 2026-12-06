@@ -3,7 +3,7 @@
 use super::*;
 use crate::agent::Stage;
 use crate::library::{AgentDraft, Place};
-use crate::schedule::{AgentJob, EARLIER_RUNS_KEPT};
+use crate::schedule::{AgentJob, EARLIER_SESSIONS_KEPT};
 use crate::workflow::WorkflowDraft;
 
 fn merger() -> AgentDraft {
@@ -454,15 +454,21 @@ async fn the_cards_of_runs_a_schedule_no_longer_remembers_go() {
     f.hub.command(f.job(agent, "Merge what is approved."));
     let id = f.schedule_when(|_| true).await.schedule.id;
     let mut cards = Vec::new();
-    for _ in 0..EARLIER_RUNS_KEPT + 2 {
+    for _ in 0..EARLIER_SESSIONS_KEPT + 2 {
         let run = f.run_through(id, cards.last().copied()).await;
         cards.push(run.card.unwrap());
     }
     let schedule = f.hub.snapshot().await.unwrap().schedules[0]
         .schedule
         .clone();
-    assert_eq!(schedule.earlier_runs.len(), EARLIER_RUNS_KEPT);
-    assert!(schedule.earlier_runs.iter().all(|run| run.card.is_some()));
+    // Every run is still remembered, but only the newest keep their sessions.
+    assert_eq!(schedule.earlier_runs.len(), EARLIER_SESSIONS_KEPT + 1);
+    assert!(schedule.earlier_runs[0].card.is_none());
+    assert!(
+        schedule.earlier_runs[1..]
+            .iter()
+            .all(|run| run.card.is_some())
+    );
     let there: Vec<u64> = f.all_cards().await.iter().map(|c| c.id).collect();
     assert!(!there.contains(&cards[0]), "the oldest run's card is gone");
     assert_eq!(there, cards[1..], "the others are kept");

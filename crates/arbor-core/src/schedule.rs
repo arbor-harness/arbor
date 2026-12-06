@@ -22,8 +22,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::PermissionMode;
 
-/// How many runs before the latest a schedule remembers.
-pub const EARLIER_RUNS_KEPT: usize = 10;
+/// How many runs before the latest a schedule remembers: two days of one that runs hourly.
+pub const EARLIER_RUNS_KEPT: usize = 48;
+/// How many of those keep their sessions as well. The older ones keep what they reported.
+pub const EARLIER_SESSIONS_KEPT: usize = 10;
 /// The most of a report that is kept, in characters. A report is a summary, not a transcript.
 const MOST_OF_A_REPORT: usize = 12_000;
 /// The most steps of a run that are kept.
@@ -133,7 +135,7 @@ impl ScheduleRun {
 
 impl Schedule {
     /// Keep how a run went as the latest. The one before joins the earlier ones, which are
-    /// kept without their steps (but with their cards) and only so many of them.
+    /// kept without their steps and only so many of them, the newest of them with their cards.
     pub fn ran(&mut self, mut run: ScheduleRun) {
         run.report = run
             .report
@@ -144,6 +146,13 @@ impl Schedule {
             self.earlier_runs.push(previous);
             let extra = self.earlier_runs.len().saturating_sub(EARLIER_RUNS_KEPT);
             self.earlier_runs.drain(..extra);
+            let old = self
+                .earlier_runs
+                .len()
+                .saturating_sub(EARLIER_SESSIONS_KEPT);
+            for run in &mut self.earlier_runs[..old] {
+                run.card = None;
+            }
         }
     }
 
@@ -373,29 +382,43 @@ mod tests {
         );
         assert!(told.contains("not the person's own"), "{told}");
 
-        for n in 0..14u64 {
+        let runs = EARLIER_RUNS_KEPT as u64 + 4;
+        for n in 0..runs {
             schedule.ran(ScheduleRun {
                 report: Some(format!("Merged #{n}.")),
                 steps: vec!["Bash: gh pr list".into(); MOST_STEPS + 5],
                 took_ms: Some(900),
+                card: Some(100 + n),
                 ..ScheduleRun::noted(n, true, "Finished.".into())
             });
         }
         let last = schedule.last_run.as_ref().unwrap();
-        assert_eq!((last.at_ms, last.steps.len()), (13, MOST_STEPS));
+        assert_eq!((last.at_ms, last.steps.len()), (runs - 1, MOST_STEPS));
         // The ones before it, oldest first, only so many, and without their steps.
         assert_eq!(schedule.earlier_runs.len(), EARLIER_RUNS_KEPT);
         assert_eq!(schedule.earlier_runs[0].at_ms, 3);
-        assert_eq!(schedule.earlier_runs.last().unwrap().at_ms, 12);
+        assert_eq!(schedule.earlier_runs.last().unwrap().at_ms, runs - 2);
         assert!(schedule.earlier_runs.iter().all(|run| run.steps.is_empty()));
         assert_eq!(
             schedule.earlier_runs[0].report.as_deref(),
             Some("Merged #3.")
         );
+        // Only the newest of them keep their sessions.
+        let with_cards = schedule
+            .earlier_runs
+            .iter()
+            .filter(|run| run.card.is_some());
+        assert_eq!(with_cards.count(), EARLIER_SESSIONS_KEPT);
+        let oldest_kept = EARLIER_RUNS_KEPT - EARLIER_SESSIONS_KEPT;
+        assert!(schedule.earlier_runs[oldest_kept - 1].card.is_none());
+        assert!(schedule.earlier_runs[oldest_kept].card.is_some());
 
         let again = schedule.task();
         assert!(again.contains("The last time this task was run"), "{again}");
-        assert!(again.ends_with("Merged #13."), "{again}");
+        assert!(
+            again.ends_with(&format!("Merged #{}.", runs - 1)),
+            "{again}"
+        );
 
         // A report that goes on and on is cut, where it is kept and where it is shown again.
         schedule.ran(ScheduleRun {

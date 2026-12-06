@@ -798,10 +798,12 @@ What both have in common:
   its schedule. While it is at work it shows among the sessions in the sidebar and *Watch* on
   the row opens it; afterwards *Reports* has *Open session*. It is the same page as any
   feature: the conversation, the agents, the changes, the notes, and it can be continued
-  there. The last eleven runs are kept, and a schedule's runs go with it when it is deleted.
+  there. The sessions of the last eleven runs are kept, and a schedule's runs go with it when it is
+  deleted.
 - **Its report.** The last words of the run are kept with the schedule as its report, and the
   next run is shown them, so it can go on from there. *Reports* shows the latest, the steps
-  taken, how long it took, and the ten runs before.
+  taken and how long it took, beside a list of the runs before it by day: the last 49 are
+  kept, with a mark on those that failed.
 - **Permissions.** Nobody is there to ask when it runs, so you choose what it may do when you
   make the schedule. Whatever it would have asked about beyond that is refused, and shows among
   its steps.

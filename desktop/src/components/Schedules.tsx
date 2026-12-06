@@ -2,7 +2,7 @@
 // library, or a question put to a session. For each: what, when, and how the last time went.
 
 import { Bot, CalendarClock, ChevronDown, ChevronRight, ExternalLink, FolderOpen, Pencil, Play, Plus, Square, Trash2, Workflow as WorkflowIcon } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { type KeyboardEvent, useEffect, useMemo, useState } from 'react';
 import { useStore } from '../store';
 import { agentRunsOn, firstProvider, kindOf, permissionChoices, rememberedFolder, rememberedMode } from '../team';
 import type { LibraryAgent, PermissionMode, ProviderInfo, Schedule, ScheduleRun, Workflow } from '../types';
@@ -198,30 +198,89 @@ function ScheduleRow({ schedule, now, onChange }: { schedule: Schedule; now: num
   );
 }
 
-/** What a schedule's agent reported each time it ran, the latest first and open. */
+/** The day a run was on, as the heading its runs are listed under. */
+function dayOf(at: number, now: number): string {
+  const day = new Date(at);
+  const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 86_400_000);
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  return day.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
+/**
+ * What a schedule's agent reported each time it ran: the runs listed by day down the side, the
+ * latest first, and the one chosen open beside them. The list scrolls, however many there are.
+ */
 export function Runs({ schedule, folder }: { schedule: Schedule; folder: string }) {
-  const runs = [...schedule.earlier_runs, ...(schedule.last_run ? [schedule.last_run] : [])].reverse();
+  const runs = useMemo(() => [...schedule.earlier_runs, ...(schedule.last_run ? [schedule.last_run] : [])].reverse(), [schedule.earlier_runs, schedule.last_run]);
   // The run that is open, by when it started; the latest until another is chosen.
   const [chosen, setChosen] = useState<number | null>(null);
-  const open = runs.find((run) => run.at_ms === chosen) ?? runs[0];
+  const [failedOnly, setFailedOnly] = useState(false);
+  const now = useNow(false);
+  const failed = runs.filter((run) => !run.delivered).length;
+  const listed = failedOnly && failed > 0 ? runs.filter((run) => !run.delivered) : runs;
+  const open = listed.find((run) => run.at_ms === chosen) ?? listed[0];
+  const days: { day: string; runs: ScheduleRun[] }[] = [];
+  for (const run of listed) {
+    const day = dayOf(run.at_ms, now);
+    if (days[days.length - 1]?.day === day) days[days.length - 1].runs.push(run);
+    else days.push({ day, runs: [run] });
+  }
+  // The arrow keys walk the list, as in any list of things to choose among.
+  const step = (event: KeyboardEvent<HTMLDivElement>) => {
+    const by = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+    if (by === 0) return;
+    event.preventDefault();
+    const next = listed[listed.indexOf(open) + by];
+    if (!next) return;
+    setChosen(next.at_ms);
+    event.currentTarget.querySelector<HTMLElement>(`[data-run="${next.at_ms}"]`)?.focus();
+  };
+  if (runs.length === 1) {
+    return (
+      <div className="schedule-runs">
+        <Run run={open} folder={folder} />
+      </div>
+    );
+  }
   return (
-    <div className="schedule-runs">
-      {runs.length > 1 && (
-        <div className="schedule-run-list" role="tablist" aria-label="Runs">
-          {runs.map((run) => (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={run === open}
-              key={run.at_ms}
-              className={`preset ${run === open ? 'is-selected' : ''} ${run.delivered ? '' : 'tone-red'}`}
-              onClick={() => setChosen(run.at_ms)}
-            >
-              {new Date(run.at_ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+    <div className="schedule-runs has-list">
+      <div className="schedule-run-side">
+        <p className="schedule-run-count">
+          <span>
+            {runs.length} runs{failed > 0 ? `, ${failed} failed` : ''}
+          </span>
+          {failed > 0 && failed < runs.length && (
+            <button type="button" className={`schedule-run-filter ${failedOnly ? 'is-on' : ''}`} aria-pressed={failedOnly} onClick={() => setFailedOnly(!failedOnly)}>
+              Failed only
             </button>
+          )}
+        </p>
+        <div className="schedule-run-list" role="listbox" aria-label="Runs" onKeyDown={step}>
+          {days.map((group) => (
+            <div key={group.day} role="group" aria-label={group.day}>
+              <p className="schedule-run-day">{group.day}</p>
+              {group.runs.map((run) => (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={run === open}
+                  tabIndex={run === open ? 0 : -1}
+                  data-run={run.at_ms}
+                  key={run.at_ms}
+                  className={`schedule-run-row ${run === open ? 'is-selected' : ''} ${run.delivered ? '' : 'is-failed'}`}
+                  title={run.note}
+                  onClick={() => setChosen(run.at_ms)}
+                >
+                  <span className="schedule-run-dot" aria-hidden />
+                  <span className="schedule-run-time">{new Date(run.at_ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span>
+                  <span className="schedule-run-took">{run.delivered ? (run.took_ms !== null ? lasted(run.took_ms) : '') : 'Failed'}</span>
+                </button>
+              ))}
+            </div>
           ))}
         </div>
-      )}
+      </div>
       <Run run={open} folder={folder} />
     </div>
   );

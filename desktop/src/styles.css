@@ -1947,10 +1947,111 @@ select:focus {
   border-top: 1px solid var(--border);
   min-width: 0;
 }
-.schedule-run-list {
+/* The runs down the side, the one chosen beside them. */
+.schedule-runs.has-list {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 0 18px;
+  align-items: start;
+}
+.schedule-run-side {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 6px;
+  min-width: 0;
+}
+.schedule-run-count {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.schedule-run-filter {
+  background: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+.schedule-run-filter:hover {
+  color: var(--text);
+}
+.schedule-run-filter.is-on {
+  border-color: var(--red);
+  color: var(--red);
+}
+.schedule-run-list {
+  max-height: 340px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  padding: 0 4px 4px;
+}
+.schedule-run-day {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 7px 8px 4px;
+  background: var(--bg-sunken);
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.schedule-run-row {
+  border: 0;
+  background: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+.schedule-run-row:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.schedule-run-row.is-selected {
+  background: var(--accent-bg);
+  color: var(--text);
+}
+.schedule-run-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+}
+.schedule-run-row.is-failed .schedule-run-dot {
+  background: var(--red);
+}
+.schedule-run-took {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+.schedule-run-row.is-failed .schedule-run-took {
+  color: var(--red);
+}
+@media (max-width: 900px) {
+  .schedule-runs.has-list {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .schedule-run-list {
+    max-height: 170px;
+  }
 }
 .schedule-run {
   min-width: 0;
