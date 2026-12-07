@@ -1,13 +1,13 @@
 // What one agent has said and done, in the order it happened: the "terminal" of that agent.
 
-import { ArrowDown, Bot, CalendarClock, SquarePlus, Check, ChevronDown, ChevronRight, CircleDashed, MessageCircleQuestion, X } from 'lucide-react';
+import { ArrowDown, ArrowUpRight, Bot, CalendarClock, SquarePlus, Check, ChevronDown, ChevronRight, CircleDashed, MessageCircleQuestion, X } from 'lucide-react';
 import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { count, duration } from '../format';
-import { mentionedDocument } from '../markdown';
+import { mentionedDocument, mentionedFeature } from '../markdown';
 import { useStore } from '../store';
 import type { Entry, ToolState } from '../types';
 import { Thumbnails } from './Images';
-import { Prose } from './Prose';
+import { featureTitle, Prose } from './Prose';
 import { Spinner } from './ui';
 
 /** Lines of a tool's output shown before the rest is folded away. */
@@ -141,6 +141,10 @@ function ToolView({ name, summary, state, folder }: { name: string; summary: str
   const folded = lines.length > PREVIEW_LINES;
   const shown = open || !folded ? lines : lines.slice(0, PREVIEW_LINES);
   const failed = state.status === 'done' && state.is_error;
+  // A feature this agent put on the board can be gone to from here.
+  const added = /add_feature$/.test(name) && output && !failed ? mentionedFeature(output) : null;
+  const feature = useStore((s) => (added === null ? undefined : s.cardOf(added)));
+  const openCard = useStore((s) => s.openCard);
 
   return (
     <div className={`t-tool t-tool-${failed ? 'failed' : state.status}`}>
@@ -167,6 +171,12 @@ function ToolView({ name, summary, state, folder }: { name: string; summary: str
         <pre className="t-tool-output">
           {shown.join('\n')}
         </pre>
+      )}
+      {feature && (
+        <button type="button" className="t-tool-feature" title={featureTitle(feature)} onClick={() => openCard(feature.id)}>
+          <ArrowUpRight size={12} />
+          Open feature {feature.id}: {feature.title}
+        </button>
       )}
       {folded && (
         <button type="button" className="t-more" onClick={() => setOpen(!open)}>

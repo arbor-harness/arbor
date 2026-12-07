@@ -1,4 +1,8 @@
-// Telling which of the things an agent writes point at a Markdown file Arbor can show.
+// Telling which of the things an agent writes point at a Markdown file Arbor can show, or at a
+// feature on the board.
+
+import type { Link, Root } from 'mdast';
+import { findAndReplace } from 'mdast-util-find-and-replace';
 
 const ENDING = /\.(?:md|markdown|mdx|mdown)$/i;
 /** `https:`, `mailto:` and the like: somewhere else, not a file here. */
@@ -38,4 +42,46 @@ export function folderOf(path: string): string {
 
 export function nameOf(path: string): string {
   return path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+}
+
+/** The address a mention of a feature is given, so that it opens that feature when clicked. */
+const FEATURE = 'arbor-feature:';
+/** "feature 44", "Feature #44", "feature No. 44": how agents name a feature on the board. */
+const MENTION = /\bfeature\s+(?:#\s?|no\.?\s*|number\s+)?(\d{1,9})\b/gi;
+
+/** The feature an address made by `linkFeatures` points at, by its number. */
+export function featureOf(href: string | undefined): number | null {
+  return href?.startsWith(FEATURE) ? Number(href.slice(FEATURE.length)) : null;
+}
+
+/** The address of a feature, to write a link to it with. */
+export function featureAddress(id: number): string {
+  return `${FEATURE}${id}`;
+}
+
+/** The first feature named in what a tool said, as in "Added as feature 44". */
+export function mentionedFeature(text: string): number | null {
+  const found = new RegExp(MENTION.source, 'i').exec(text);
+  return found ? Number(found[1]) : null;
+}
+
+/**
+ * For Markdown: makes a link of each feature named in passing. Whether there is such a feature
+ * is for whoever draws the link to say. What is already a link, and code, is left alone.
+ */
+export function linkFeatures() {
+  return (tree: Root): void => {
+    findAndReplace(
+      tree,
+      [
+        MENTION,
+        (said: string, id: string): Link => ({
+          type: 'link',
+          url: featureAddress(Number(id)),
+          children: [{ type: 'text', value: said }],
+        }),
+      ],
+      { ignore: ['link', 'linkReference', 'code', 'inlineCode'] },
+    );
+  };
 }

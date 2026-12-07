@@ -4734,18 +4734,22 @@ impl State {
         };
         let id = self.board.add(draft);
         self.board_dirty = true;
+        // Written that way, Arbor makes a link of it where the person reads what was said.
+        const NAME_IT: &str = "Telling the person of it, call it by its number and title, as \
+                               in \"feature 12, Dark mode\": they can then open it from what you say.";
         if arguments["start"].as_bool() != Some(true) {
             return ToolReply::ok(format!(
-                "Added as feature {id}, in the backlog. Nobody is working on it until it is started."
+                "Added as feature {id}, in the backlog. Nobody is working on it until it is \
+                 started. {NAME_IT}"
             ));
         }
         match self.begin(id) {
             Ok(true) => ToolReply::ok(format!(
                 "Added as feature {id}. Its architect is choosing a workflow, and its team \
-                 of agents starts on it straight after."
+                 of agents starts on it straight after. {NAME_IT}"
             )),
             Ok(false) => ToolReply::ok(format!(
-                "Added as feature {id}, and a team of agents has started on it."
+                "Added as feature {id}, and a team of agents has started on it. {NAME_IT}"
             )),
             Err(why) => ToolReply::error(format!(
                 "Added as feature {id}, in the backlog, but it could not be started. {why}"

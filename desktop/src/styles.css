@@ -1422,6 +1422,10 @@ select:focus {
   border: 1px solid var(--border-strong);
   text-align: left;
 }
+/* A feature named in passing: it opens when clicked. */
+.prose a.feature-link {
+  cursor: pointer;
+}
 /* A Markdown file named in passing: it opens here, formatted. */
 .prose code.doc-link {
   cursor: pointer;
@@ -1517,6 +1521,24 @@ select:focus {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* The feature a tool put on the board: it opens when clicked. */
+.t-tool-feature {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 2px 0 0 30px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: 11.5px var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+.t-tool-feature:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 /* A Markdown file the agent read or wrote: it opens here, formatted. */
 .t-tool-file {

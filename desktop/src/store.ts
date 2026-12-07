@@ -158,6 +158,10 @@ interface State {
   boot(): Promise<void>;
   send(command: Command): void;
   open(view: View): void;
+  /** Any card there is, by its number: a feature, a chat, a run of a schedule, or one put away. */
+  cardOf(id: number): Card | undefined;
+  /** Open a card wherever it is kept: among the features, the chats or the archive. */
+  openCard(id: number): void;
   /** Show one project's board, or with null the board of everything. */
   openProject(project: string | null): void;
   /** Start a project in `folder`, and show its board. */
@@ -336,6 +340,21 @@ export const useStore = create<State>()((set, get) => ({
     set({ view, sideOpen: false });
     // A chat that is opened has been looked at.
     if (view.kind === 'chat' && view.card !== undefined) set({ unreadChats: read(get().unreadChats, view.card) });
+  },
+  cardOf(id) {
+    const { cards, runCards, chats, archived } = get();
+    for (const kept of [cards, runCards, chats, archived]) {
+      const card = kept.find((card) => card.id === id);
+      if (card) return card;
+    }
+    return undefined;
+  },
+  openCard(id) {
+    const card = get().cardOf(id);
+    if (!card) return;
+    // What was being read over the top of everything is left for the feature.
+    set({ documents: [] });
+    get().open(card.chat ? { kind: 'chat', card: id } : card.archived ? { kind: 'archive', card: id } : { kind: 'feature', card: id });
   },
   openProject(project) {
     rememberProject(project);
