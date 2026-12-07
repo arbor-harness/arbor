@@ -688,6 +688,8 @@ export interface Snapshot {
   disk: Disk;
   /** How many days a done feature stays on the board before it is put away; null for never. */
   archive_after_days?: number | null;
+  /** Whether agents started from now on may work in the person's own browser. */
+  browser?: boolean;
 }
 
 /** Arbor's own tools as a program other than its agents reaches them, if any is let in. */
@@ -706,6 +708,7 @@ export type Update = { seq: number } & (
   | { type: 'run'; card: number; run: RunView }
   | { type: 'run_removed'; card: number }
   | { type: 'archiving'; after_days: number | null }
+  | { type: 'browser'; on: boolean }
   | { type: 'transcript'; card: number; node: number; items: { index: number; entry: Entry }[] }
   | { type: 'schedules'; schedules: Schedule[] }
   | { type: 'usage'; provider: string; rate_limit: RateLimit }
@@ -743,6 +746,7 @@ export type Command =
   | { type: 'archive_done' }
   | { type: 'restore_card'; id: number }
   | { type: 'set_archive_after'; days: number | null }
+  | { type: 'set_browser'; on: boolean }
   | { type: 'merge_copy'; id: number }
   | { type: 'discard_copy'; id: number }
   | { type: 'start_card'; id: number }

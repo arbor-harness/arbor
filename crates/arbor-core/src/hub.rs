@@ -135,6 +135,11 @@ pub enum Command {
         #[serde(default)]
         days: Option<u32>,
     },
+    /// Let the agents started from now on work in the person's own browser, or stop letting
+    /// them. Today that is Claude's, through its Chrome extension.
+    SetBrowser {
+        on: bool,
+    },
     /// Bring what a feature committed in its own copy of the project into the project, by
     /// merging the copy's branch into the branch checked out there.
     MergeCopy {
@@ -450,6 +455,10 @@ pub enum Change {
     Archiving {
         after_days: Option<u32>,
     },
+    /// Whether agents are now let into the person's browser: see [`Snapshot::browser`].
+    Browser {
+        on: bool,
+    },
     /// New or changed entries in one agent's transcript.
     Transcript {
         card: u64,
@@ -747,6 +756,10 @@ pub struct Snapshot {
     /// How many days a done feature stays on the board before it is put away by itself.
     /// `None` when they are left until the person puts them away.
     pub archive_after_days: Option<u32>,
+    /// Whether agents started from now on may work in the person's own browser, where their
+    /// CLI has a way to.
+    #[serde(default)]
+    pub browser: bool,
 }
 
 /// The room left on the disk the board and the agents' history are kept on.
@@ -1943,6 +1956,14 @@ impl State {
                 self.archived_together(put_away, None);
             }
             Command::RestoreCard { id } => self.restore_card(id),
+            Command::SetBrowser { on } => {
+                // An agent already running keeps what it was started with.
+                if self.board.browser != on {
+                    self.board.browser = on;
+                    self.board_dirty = true;
+                    self.outbox.push(Change::Browser { on });
+                }
+            }
             Command::SetArchiveAfter { days } => {
                 // Never is kept as nought; what was never said is the usual number of days.
                 self.board.archive_after = Some(days.unwrap_or(0));
@@ -2855,6 +2876,7 @@ impl State {
         }
         let reaches_arbor = own.is_some();
         spec.tool_servers = own.into_iter().collect();
+        spec.browser = self.board.browser;
         // The tool servers the person set up, and what to say of any this agent goes without.
         let (theirs, without) = self.servers_for(provider.as_ref());
         spec.tool_servers.extend(theirs);
@@ -5144,6 +5166,7 @@ impl State {
             permission_mode: card.permission_mode,
             instructions: Some(standing),
             ephemeral: true,
+            browser: self.board.browser,
             // The architect may pass on the paths of files the person attached.
             attachments: Some(images::folder(&self.config.store)),
             ..AgentSpec::new(card.place())
@@ -6236,6 +6259,7 @@ impl State {
             warnings: self.warnings.clone(),
             disk: self.disk,
             archive_after_days: self.board.archive_after_days(),
+            browser: self.board.browser,
         }
     }
 
@@ -9761,6 +9785,26 @@ mod tests {
             })
             .await
         }
+    }
+
+    #[tokio::test]
+    async fn agents_are_let_into_the_browser_only_once_the_person_says_so() {
+        let mut f = fixture();
+        f.create("Before", true).await;
+        f.finished("Before").await;
+        assert!(!f.spawned.lock().unwrap().last().unwrap().browser);
+        assert!(!f.hub.snapshot().await.unwrap().browser);
+
+        let said: Command = serde_json::from_value(json!({"type": "set_browser", "on": true}))
+            .expect("what the window sends");
+        f.hub.command(said);
+        f.next(|change| matches!(change, Change::Browser { on: true }).then_some(()))
+            .await;
+        assert!(f.hub.snapshot().await.unwrap().browser);
+
+        f.create("After", true).await;
+        f.finished("After").await;
+        assert!(f.spawned.lock().unwrap().last().unwrap().browser);
     }
 
     #[tokio::test]

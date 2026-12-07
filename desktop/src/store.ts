@@ -80,6 +80,8 @@ interface State {
   archived: Card[];
   /** How many days a done feature stays on the board before it is put away; null for never. */
   archiveAfterDays: number | null;
+  /** Whether agents started from now on may work in the person's own browser. */
+  browser: boolean;
   runs: Record<number, RunView>;
   /** Per card, each agent's terminal, indexed by node id. */
   transcripts: Record<number, Entry[][]>;
@@ -243,6 +245,7 @@ export const useStore = create<State>()((set, get) => ({
   chats: [],
   archived: [],
   archiveAfterDays: 7,
+  browser: false,
   runs: {},
   transcripts: {},
   schedules: [],
@@ -470,6 +473,7 @@ function fromSnapshot(snapshot: Snapshot): Partial<State> {
     disk: snapshot.disk,
     // A copy of Arbor from before there was an archive says nothing of it.
     archiveAfterDays: snapshot.archive_after_days === undefined ? 7 : snapshot.archive_after_days,
+    browser: snapshot.browser === true,
     sessionPrompt: snapshot.session_prompt,
     servers: snapshot.servers,
     ownServer: snapshot.own_server,
@@ -530,6 +534,8 @@ function applyUpdate(state: State, update: Update): Partial<State> {
     }
     case 'archiving':
       return { seq, archiveAfterDays: update.after_days };
+    case 'browser':
+      return { seq, browser: update.on };
     case 'run_removed': {
       const { [update.card]: _run, ...runs } = state.runs;
       const { [update.card]: _said, ...transcripts } = state.transcripts;

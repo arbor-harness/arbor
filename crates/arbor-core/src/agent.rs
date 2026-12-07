@@ -52,6 +52,10 @@ pub struct AgentSpec {
     /// paths into. Reading one of them is never asked about: the person handed it over.
     #[serde(default)]
     pub attachments: Option<PathBuf>,
+    /// Let the agent work in the person's own browser, signed in as they are, where its CLI
+    /// has a way to. The CLI asks before each thing it does there, as for any other tool.
+    #[serde(default)]
+    pub browser: bool,
 }
 
 /// One step in the order a team works in. The workers of a stage work side by side; the stages
@@ -330,6 +334,7 @@ impl AgentSpec {
             stages: Vec::new(),
             models: Vec::new(),
             attachments: None,
+            browser: false,
         }
     }
 }

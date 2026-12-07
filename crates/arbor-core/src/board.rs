@@ -529,6 +529,10 @@ pub struct Board {
     /// itself, where the person has said: 0 for never. See [`Board::archive_after_days`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_after: Option<u32>,
+    /// The person lets agents work in their own browser, where an agent's CLI has a way to:
+    /// see [`crate::AgentSpec::browser`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser: bool,
     #[serde(default)]
     next_id: u64,
     #[serde(default)]

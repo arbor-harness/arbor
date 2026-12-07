@@ -127,6 +127,12 @@ impl ClaudeCode {
         if spec.ephemeral {
             command.arg("--no-session-persistence");
         }
+        if spec.browser {
+            // Claude in Chrome: the CLI's own tools for the browser, which reach it through
+            // the extension the person has installed there. Started without it, the CLI
+            // leaves them out whatever its own settings say.
+            command.arg("--chrome");
+        }
         for server in spec.tool_servers.iter().filter(|server| server.trusted) {
             // Every tool of such a server is approved ahead of time: the application's own,
             // and any the person said need not be asked about. What the servers are is said
@@ -1391,6 +1397,18 @@ mod tests {
             ..AgentSpec::new("/work")
         };
         assert!(!self::args(&spec).contains(&"--fork-session".to_owned()));
+    }
+
+    #[test]
+    fn the_browser_is_offered_only_to_an_agent_allowed_it() {
+        let spec = AgentSpec::new("/work");
+        assert!(!args(&spec).contains(&"--chrome".to_owned()));
+
+        let spec = AgentSpec {
+            browser: true,
+            ..AgentSpec::new("/work")
+        };
+        assert!(args(&spec).contains(&"--chrome".to_owned()));
     }
 
     #[test]

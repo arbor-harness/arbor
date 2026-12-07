@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { ChevronRight, Cpu, Mic, Plug, ScrollText, Smartphone } from 'lucide-react';
+import { ChevronRight, Cpu, Globe, Mic, Plug, ScrollText, Smartphone } from 'lucide-react';
 import { DICTATION_HERE, chosenModel, dictationProblem, useDictation } from '../dictation';
 import { useStore } from '../store';
 import { inOrder } from '../team';
@@ -16,6 +16,8 @@ export interface Setting {
   alert?: boolean;
   /** Whether it cannot be used as things stand. */
   off?: boolean;
+  /** For one that is only ever on or off, and changed right here: which it is. */
+  on?: boolean;
   open: () => void;
 }
 
@@ -48,6 +50,18 @@ export function useSettings(): { arbor: Setting[]; accounts: Setting[] } {
     detail: servers.length === 0 ? 'none' : keyless ? 'needs a key' : signedOut ? 'needs signing in' : serving.length === servers.length ? `${serving.length} on` : `${serving.length} of ${servers.length} on`,
     alert: keyless || signedOut,
     open: () => serversOpen(true),
+  });
+
+  const browser = useStore((s) => s.browser);
+  const send = useStore((s) => s.send);
+  arbor.push({
+    key: 'browser',
+    icon: <Globe size={16} />,
+    name: 'Claude in Chrome',
+    about: 'Let Claude’s agents work in your own Chrome, signed in as you are. It needs the Claude extension there; agents started from now on get it.',
+    detail: browser ? 'on' : 'off',
+    on: browser,
+    open: () => send({ type: 'set_browser', on: !browser }),
   });
 
   const models = useStore((s) => s.local.models);
@@ -165,14 +179,14 @@ export function Settings() {
 
 function SettingRow({ setting }: { setting: Setting }) {
   return (
-    <button type="button" className={`setting ${setting.off ? 'is-off' : ''}`} onClick={setting.open}>
+    <button type="button" className={`setting ${setting.off ? 'is-off' : ''}`} onClick={setting.open} role={setting.on === undefined ? undefined : 'switch'} aria-checked={setting.on}>
       <span className="setting-icon">{setting.icon}</span>
       <span className="setting-what">
         <span className="setting-name">{setting.name}</span>
         <span className="setting-about">{setting.about}</span>
       </span>
       <span className={`setting-detail ${setting.alert ? 'tone-red' : ''}`}>{setting.detail}</span>
-      <ChevronRight size={15} className="setting-go" />
+      {setting.on === undefined ? <ChevronRight size={15} className="setting-go" /> : <span className={`switch ${setting.on ? 'is-on' : ''}`} />}
     </button>
   );
 }
