@@ -1271,7 +1271,8 @@ mod tests {
             json!({ "input_tokens": 0, "cache_read_input_tokens": read, "output_tokens": 0,
                     "speed": speed })
         };
-        let near = |cost: Option<Costs>, dollars: f64| (cost.unwrap().total() - dollars).abs() < 1e-12;
+        let near =
+            |cost: Option<Costs>, dollars: f64| (cost.unwrap().total() - dollars).abs() < 1e-12;
         assert!(near(
             cost("claude-haiku-5-5", &usage(100_000, "standard")),
             0.001

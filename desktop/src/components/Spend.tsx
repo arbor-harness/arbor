@@ -25,7 +25,7 @@ function tokens(line: SpendLine): number {
 
 function dollars(cost: number | null): string {
   if (cost === null) return '–';
-  return cost > 0 && cost < 0.01 ? '<$0.01' : `$${cost.toFixed(2)}`;
+  return cost > 0 && cost < 0.01 ? '<$0.01' : `$${cost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function share(part: number, whole: number): string {
@@ -263,6 +263,8 @@ function CacheCells({ of }: { of: Sum }) {
 /** What the cache did, model by model: how much came from it, what that cost and saved. */
 function Cache({ models, total }: { models: { model: string; of: Sum }[]; total: Sum }) {
   if (total.cache_read + total.cache_write === 0) return null;
+  // A model whose provider says nothing of its cache has nothing to show here.
+  models = models.filter(({ of }) => of.cache_read + of.cache_write > 0);
   return (
     <>
       <h3 className="spend-head">The cache</h3>
