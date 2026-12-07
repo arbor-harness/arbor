@@ -349,6 +349,10 @@ A chat answered while you were looking at something else has a dot beside it, an
 stopped, as it is when you stop it or close Arbor, and saying something more in the chat picks
 the conversation up again.
 
+A chat starts on *Ask first*, so its model asks before it runs a command. The picker beside the
+message box changes that at any time, as it does for a feature: the model takes the change up
+as it runs, and *Never ask* also allows whatever it is asking at that moment.
+
 When the model says something worth building, make a feature of it: *Make a feature of this*
 under a reply takes the whole reply, and selecting any part of what was said offers the same
 for the selection. Either opens the new feature form with those words as the description and

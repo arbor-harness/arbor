@@ -106,6 +106,38 @@ async fn saying_something_in_a_chat_that_has_stopped_picks_it_up_again() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_permissions_of_a_chat_can_be_changed_as_it_goes() {
+    let mut f = fixture();
+    let chat = f.chat("Where should search go?").await;
+    assert_eq!(chat.permission_mode, PermissionMode::Default);
+
+    // While its model runs, it is told, and nothing is started again for it.
+    f.hub.command(Command::SetPermissions {
+        id: chat.id,
+        mode: PermissionMode::Bypass,
+    });
+    f.told(chat.id, "The CLI was told: Bypass.").await;
+    assert_eq!(f.spawned.lock().unwrap().len(), 1);
+
+    // Changed while its model has stopped, it is what the model is started with next.
+    f.hub.command(Command::StopCard { id: chat.id });
+    f.live(chat.id, false).await;
+    f.hub.command(Command::SetPermissions {
+        id: chat.id,
+        mode: PermissionMode::AcceptEdits,
+    });
+    f.hub.command(Command::SendMessage {
+        id: chat.id,
+        text: "And filters?".into(),
+        images: Vec::new(),
+    });
+    f.live(chat.id, true).await;
+    let spawned = f.spawned.lock().unwrap().clone();
+    assert_eq!(spawned.len(), 2);
+    assert_eq!(spawned[1].permission_mode, PermissionMode::AcceptEdits);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_chat_left_alone_stops_its_model_and_a_feature_does_not() {
     let mut f = fixture();
     let chat = f.chat("Where should search go?").await;

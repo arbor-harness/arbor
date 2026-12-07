@@ -738,12 +738,12 @@ export function Composer({ card, run, viewingWorker, chat = false }: { card: num
           }
         }}
       />
-      {mode && !chat && (
+      {mode && (
         <select
           className="composer-mode"
           value={mode}
           aria-label="Permissions"
-          title={`Permissions: ${leave.find((choice) => choice.mode === mode)?.body ?? ''} Change them here at any time, while the agents work too.`}
+          title={`Permissions: ${leave.find((choice) => choice.mode === mode)?.body ?? ''} Change them here at any time, ${chat ? 'while the model answers too' : 'while the agents work too'}.`}
           onChange={(e) => send({ type: 'set_permissions', id: card, mode: e.target.value as PermissionMode })}
         >
           {leave.map((choice) => (
