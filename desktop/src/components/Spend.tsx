@@ -1,8 +1,9 @@
 // What a feature's agents used: how much, on which model, and how much of it was the cache.
 //
-// Read from the logs Claude Code keeps of every request, where there are any: the architect's
-// and each worker's apart, with what was read fresh, written to the cache, read back from it
-// and written out. Where there is no log, only a total is known, and it is shown as one.
+// Read from the logs Claude Code and Antigravity (Gemini) keep of every request, where there
+// are any: the architect's and each worker's apart, with what was read fresh, written to the
+// cache, read back from it and written out. Where there is no log, only a total is known, and
+// it is shown as one.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
@@ -15,7 +16,7 @@ import { Button, Spinner } from './ui';
 const EVERY = 20_000;
 
 const NOT_SPLIT = 'Only a total is known for this one: its provider keeps no log that tells fresh from cached.';
-const AT_LIST = 'At API list prices. On a subscription nothing is billed per token: this is how fast the work uses the limits up.';
+const AT_LIST = 'At Anthropic’s API list prices. On a subscription nothing is billed per token: this is how fast the work uses the limits up. A dash where a model’s prices are not known, as for Gemini’s own models.';
 
 function tokens(line: SpendLine): number {
   return line.input + line.cache_write + line.cache_read + line.output + line.unsplit;

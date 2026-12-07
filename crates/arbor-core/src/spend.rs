@@ -1,18 +1,21 @@
 //! What a feature's agents used, split by who used it and on which model.
 //!
 //! A turn's own summary gives one number for everything read, with what was read back from
-//! the cache folded into it, and says nothing of the workers. Claude Code keeps more: a log
-//! of every request a session made, the architect's in one file and each sub-agent's in its
+//! the cache folded into it, and says nothing of the workers. The CLIs keep more. Claude Code
+//! logs every request a session made, the architect's in one file and each sub-agent's in its
 //! own, each request with its model and its tokens apart: read fresh, written to the cache,
-//! read back from it, and written out. [`read`] adds those up for a feature's sessions.
+//! read back from it, and written out. Antigravity, which Gemini runs through, writes every
+//! conversation down a step to a line, a sub-agent's as a conversation of its own, each of the
+//! model's steps with its model and its tokens read fresh, read back from the cache, and
+//! written out. [`read`] adds those up for a feature's sessions.
 //!
-//! Claude Code clears its logs away after a while, so what was added up is kept in Arbor's own
+//! The CLIs clear their logs away after a while, so what was added up is kept in Arbor's own
 //! database, beside the records, and read from there once a log is gone. A log is read again
 //! only when it has grown.
 //!
-//! Where there is no log (another provider's session, or one whose log went before it was
-//! ever read) all that is known is what the records say: a total per turn, and a total per
-//! worker. Those are given as they are, marked as not split.
+//! Where there is no log (Codex's sessions, a local model's, or one whose log went before it
+//! was ever read) all that is known is what the records say: a total per turn, and a total
+//! per worker. Those are given as they are, marked as not split.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
@@ -60,8 +63,27 @@ pub struct FeatureSpend {
 /// What the features kept in the database at `db` used: the one named, or all of them.
 /// Reads files and waits on the disk, so it is not for calling from an async task directly.
 pub fn read(db: &Path, card: Option<u64>) -> Result<Vec<FeatureSpend>, String> {
-    read_with(db, card, &claude_logs())
+    read_with(
+        db,
+        card,
+        &Kept {
+            claude: claude_logs(),
+            gemini: gemini_notes(),
+        },
+    )
 }
+
+/// Where the CLIs keep what their sessions did.
+struct Kept {
+    /// Claude Code's logs, a folder for each folder worked in.
+    claude: PathBuf,
+    /// Antigravity's conversations, a folder each.
+    gemini: Option<PathBuf>,
+}
+
+/// How what is kept was added up. One more whenever that changes, such as a price, so that
+/// the logs still there are read again.
+const READING: i64 = 2;
 
 /// Forget what was added up for `card`. Fails quietly where nothing ever was.
 pub(crate) fn forget(db: &Connection, card: u64) {
@@ -87,7 +109,18 @@ fn claude_logs() -> PathBuf {
     config.join("projects")
 }
 
-fn read_with(db: &Path, card: Option<u64>, logs: &Path) -> Result<Vec<FeatureSpend>, String> {
+/// Where Antigravity keeps its conversations unless told otherwise.
+fn gemini_notes() -> Option<PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
+    Some(
+        PathBuf::from(home)
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain"),
+    )
+}
+
+fn read_with(db: &Path, card: Option<u64>, kept: &Kept) -> Result<Vec<FeatureSpend>, String> {
     let text = |error: rusqlite::Error| error.to_string();
     let db = Connection::open(db).map_err(text)?;
     // The application writes to the same file as it works.
@@ -113,9 +146,29 @@ fn read_with(db: &Path, card: Option<u64>, logs: &Path) -> Result<Vec<FeatureSpe
              session TEXT    NOT NULL,
              bytes   INTEGER NOT NULL,
              PRIMARY KEY (card, session)
+         ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS spend_about (
+             what  TEXT PRIMARY KEY,
+             value INTEGER NOT NULL
          ) WITHOUT ROWID;",
     )
     .map_err(text)?;
+    let reading: Option<i64> = db
+        .query_row(
+            "SELECT value FROM spend_about WHERE what = 'reading'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    if reading != Some(READING) {
+        // No size a log can have: each is read again where it is still there, and what was
+        // read of one that is gone is kept as it was.
+        db.execute_batch(&format!(
+            "UPDATE spend_logs SET bytes = -1;
+             INSERT OR REPLACE INTO spend_about (what, value) VALUES ('reading', {READING});"
+        ))
+        .map_err(text)?;
+    }
     let cards = match card {
         Some(card) => vec![card],
         None => {
@@ -131,10 +184,10 @@ fn read_with(db: &Path, card: Option<u64>, logs: &Path) -> Result<Vec<FeatureSpe
             cards
         }
     };
-    let index = sessions_logged(logs);
+    let index = sessions_logged(&kept.claude);
     cards
         .into_iter()
-        .map(|card| of_card(&db, card, &index).map_err(text))
+        .map(|card| of_card(&db, card, &index, kept.gemini.as_deref()).map_err(text))
         .collect()
 }
 
@@ -173,6 +226,8 @@ struct Told {
 #[derive(Debug, Default)]
 struct Worker {
     name: String,
+    /// The brief it was given.
+    task: String,
     model: Option<String>,
     tokens: u64,
 }
@@ -222,13 +277,18 @@ fn told(records: impl Iterator<Item = Record>) -> (Vec<Told>, Vec<(String, Worke
                 }
             }
             AgentEvent::SubagentStarted {
-                id, title, model, ..
+                id,
+                title,
+                task,
+                model,
+                ..
             } => {
                 if !workers.iter().any(|(known, _)| *known == id) {
                     workers.push((
                         id,
                         Worker {
                             name: title,
+                            task: task.unwrap_or_default(),
                             model,
                             tokens: 0,
                         },
@@ -253,21 +313,28 @@ fn told(records: impl Iterator<Item = Record>) -> (Vec<Told>, Vec<(String, Worke
     (sessions, workers)
 }
 
+/// Whose log it is, which is how it is read.
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    Claude,
+    Gemini,
+}
+
 /// A session's log: the architect's file, and each sub-agent's with what is said of it.
 struct Log {
-    main: PathBuf,
-    /// The file, the id the sub-agent was announced with, and what to call it.
-    agents: Vec<(PathBuf, String, String)>,
+    by: By,
+    /// Each file with the id its sub-agent was announced with, and what to call it. The
+    /// architect's is first, with neither.
+    files: Vec<(PathBuf, String, String)>,
     bytes: u64,
 }
 
-fn log_of(main: &Path) -> Log {
-    let size = |path: &Path| std::fs::metadata(path).map(|file| file.len()).unwrap_or(0);
-    let mut log = Log {
-        main: main.to_owned(),
-        agents: Vec::new(),
-        bytes: size(main),
-    };
+fn size(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|file| file.len()).unwrap_or(0)
+}
+
+fn claude_log(main: &Path) -> Log {
+    let mut agents = Vec::new();
     // Sub-agents' files are in a folder named as the session, at some depth.
     let mut folders = vec![main.with_extension("")];
     while let Some(folder) = folders.pop() {
@@ -293,12 +360,99 @@ fn log_of(main: &Path) -> Log {
                 .or(said("agentType"))
                 .unwrap_or("sub-agent")
                 .to_owned();
-            log.bytes += size(&path);
-            log.agents.push((path, id, name));
+            agents.push((path, id, name));
         }
     }
-    log.agents.sort();
-    log
+    agents.sort();
+    let mut files = vec![(main.to_owned(), String::new(), String::new())];
+    files.extend(agents);
+    Log {
+        by: By::Claude,
+        bytes: files.iter().map(|(file, ..)| size(file)).sum(),
+        files,
+    }
+}
+
+/// Whether `text` is one plain name in a directory, and no way out of it.
+fn is_name(text: &str) -> bool {
+    !text.is_empty()
+        && text != "."
+        && text != ".."
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
+/// Antigravity's notes of the conversation `session`, if it has any: the conversation's own
+/// steps, and those of each sub-agent it started, and of theirs. A sub-agent's conversation
+/// opens with the brief it was given, which is how it is known for one of `workers`.
+fn gemini_log(brain: &Path, session: &str, workers: &[(String, Worker)]) -> Option<Log> {
+    let steps = |conversation: &str| {
+        brain
+            .join(conversation)
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl")
+    };
+    if !is_name(session) || !steps(session).is_file() {
+        return None;
+    }
+    let mut agents = Vec::new();
+    let mut known = HashSet::from([session.to_owned()]);
+    let mut open = vec![session.to_owned()];
+    while let Some(conversation) = open.pop() {
+        let listed = brain
+            .join(&conversation)
+            .join(".system_generated")
+            .join("subagents");
+        for entry in std::fs::read_dir(listed).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Some(started) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            if path.extension().is_none_or(|ext| ext != "json")
+                || !is_name(started)
+                || !known.insert(started.to_owned())
+            {
+                continue;
+            }
+            let file = steps(started);
+            let brief = std::fs::File::open(&file)
+                .ok()
+                .and_then(|file| BufReader::new(file).lines().next()?.ok())
+                .and_then(|line| serde_json::from_str::<Value>(&line).ok())
+                .and_then(|step| step["content"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let whose = workers.iter().find(|(_, worker)| {
+                let task = worker.task.trim();
+                !task.is_empty() && brief.contains(task)
+            });
+            let (id, name) = match whose {
+                Some((id, worker)) => (id.clone(), worker.name.clone()),
+                None => {
+                    let about: Value = std::fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|text| serde_json::from_str(&text).ok())
+                        .unwrap_or(Value::Null);
+                    let role = about["subagentDescriptor"]["role"]
+                        .as_str()
+                        .filter(|role| !role.is_empty())
+                        .unwrap_or("sub-agent");
+                    (started.to_owned(), role.to_owned())
+                }
+            };
+            agents.push((file, id, name));
+            open.push(started.to_owned());
+        }
+    }
+    agents.sort();
+    let mut files = vec![(steps(session), String::new(), String::new())];
+    files.extend(agents);
+    Some(Log {
+        by: By::Gemini,
+        bytes: files.iter().map(|(file, ..)| size(file)).sum(),
+        files,
+    })
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -318,21 +472,37 @@ struct Price {
     output: f64,
 }
 
-/// Anthropic's list prices, as of November 2026. The first name a model's id starts with is
-/// its family; the more exact names come first.
+/// Anthropic's list prices, as its pricing page had them on 6 December 2026. The first name
+/// a model's id starts with is its family; the more exact names come first.
 const PRICES: &[(&str, Price)] = &[
     ("claude-fable-5-2", price(8.0, 0.20, 40.0)),
     ("claude-mythos-5-2", price(8.0, 0.20, 40.0)),
+    ("claude-fable-5-1", price(10.0, 0.25, 50.0)),
+    ("claude-mythos-5-1", price(10.0, 0.25, 50.0)),
     ("claude-fable-5", price(10.0, 1.0, 50.0)),
     ("claude-mythos-5", price(10.0, 1.0, 50.0)),
     ("claude-opus-5-5", price(4.0, 0.20, 20.0)),
     ("claude-opus-5", price(5.0, 0.50, 25.0)),
+    ("claude-opus-4-1", price(15.0, 1.50, 75.0)),
+    ("claude-opus-4-2", price(15.0, 1.50, 75.0)),
     ("claude-opus-4", price(5.0, 0.50, 25.0)),
     ("claude-sonnet-5-5", price(2.0, 0.10, 10.0)),
     ("claude-sonnet-5", price(2.0, 0.20, 10.0)),
     ("claude-sonnet-4", price(3.0, 0.30, 15.0)),
     ("claude-haiku-5-5", price(0.10, 0.01, 0.50)),
     ("claude-haiku-4-5", price(1.0, 0.10, 5.0)),
+];
+
+/// The one family that costs more for a long prompt: five times as much for one of more than
+/// this many tokens, counting what is read from the cache and written to it.
+const TIERED: (&str, u64) = ("claude-haiku-5-5", 100_000);
+
+/// The families that can be asked to answer faster, at twice the price.
+const FAST: &[&str] = &[
+    "claude-fable-5-2",
+    "claude-mythos-5-2",
+    "claude-opus-5-5",
+    "claude-opus-5",
 ];
 
 const fn price(input: f64, cache_read: f64, output: f64) -> Price {
@@ -348,20 +518,32 @@ const fn price(input: f64, cache_read: f64, output: f64) -> Price {
 fn cost(model: &str, usage: &Value) -> Option<f64> {
     let (_, price) = PRICES.iter().find(|(name, _)| model.starts_with(name))?;
     let count = |value: &Value| value.as_u64().unwrap_or(0) as f64;
+    let fresh = count(&usage["input_tokens"]);
     let written = count(&usage["cache_creation_input_tokens"]);
+    let read = count(&usage["cache_read_input_tokens"]);
     let hour = count(&usage["cache_creation"]["ephemeral_1h_input_tokens"]).min(written);
-    let dollars = count(&usage["input_tokens"]) * price.input
+    let mut times = 1.0;
+    if model.starts_with(TIERED.0) && fresh + written + read > TIERED.1 as f64 {
+        times *= 5.0;
+    }
+    if usage["speed"] == "fast" && FAST.iter().any(|name| model.starts_with(name)) {
+        times *= 2.0;
+    }
+    let dollars = fresh * price.input
         + (written - hour) * price.input * 1.25
         + hour * price.input * 2.0
-        + count(&usage["cache_read_input_tokens"]) * price.cache_read
+        + read * price.cache_read
         + count(&usage["output_tokens"]) * price.output;
-    Some(dollars / 1_000_000.0)
+    Some(dollars * times / 1_000_000.0)
 }
 
 /// Add what the requests logged in `file` used to `used`, by model. A request is logged once
 /// for each block of its reply, and again in a session that carried on from this one, so one
 /// already in `seen` is not counted twice.
-fn add_up(file: &Path, seen: &mut HashSet<String>, used: &mut HashMap<String, Used>) {
+fn add_up(by: By, file: &Path, seen: &mut HashSet<String>, used: &mut HashMap<String, Used>) {
+    if by == By::Gemini {
+        return add_up_steps(file, seen, used);
+    }
     let Ok(file) = std::fs::File::open(file) else {
         return;
     };
@@ -414,10 +596,70 @@ fn add_up(file: &Path, seen: &mut HashSet<String>, used: &mut HashMap<String, Us
     }
 }
 
+/// Add what the model's steps in an Antigravity conversation used to `used`, by model. A step
+/// that was written down again is counted as it was last written.
+fn add_up_steps(path: &Path, seen: &mut HashSet<String>, used: &mut HashMap<String, Used>) {
+    let Ok(file) = std::fs::File::open(path) else {
+        return;
+    };
+    let mut steps: HashMap<u64, Value> = HashMap::new();
+    let mut order = Vec::new();
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        if !line.contains("PLANNER_RESPONSE") {
+            continue;
+        }
+        let Ok(step) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let (Some(index), true) = (
+            step["step_index"].as_u64(),
+            step["type"] == "PLANNER_RESPONSE" && step["model"].is_string(),
+        ) else {
+            continue;
+        };
+        if steps.insert(index, step).is_none() {
+            order.push(index);
+        }
+    }
+    for index in order {
+        let Some(step) = steps.remove(&index) else {
+            continue;
+        };
+        if !seen.insert(format!("{}#{index}", path.display())) {
+            continue;
+        }
+        let count = |key: &str| step[key].as_u64().unwrap_or(0);
+        let model = step["model"].as_str().unwrap_or_default().to_owned();
+        let (input, cache_read, output) = (
+            count("input_tokens"),
+            count("cache_read_tokens"),
+            count("output_tokens"),
+        );
+        // Antigravity runs Claude's models too, whose prices are known.
+        let dollars = cost(
+            &model,
+            &serde_json::json!({
+                "input_tokens": input,
+                "cache_read_input_tokens": cache_read,
+                "output_tokens": output,
+            }),
+        );
+        let sum = used.entry(model).or_default();
+        sum.requests += 1;
+        sum.input += input;
+        sum.cache_read += cache_read;
+        sum.output += output;
+        if let Some(dollars) = dollars {
+            *sum.cost.get_or_insert(0.0) += dollars;
+        }
+    }
+}
+
 fn of_card(
     db: &Connection,
     card: u64,
     index: &HashMap<String, PathBuf>,
+    gemini: Option<&Path>,
 ) -> rusqlite::Result<FeatureSpend> {
     // Only the few kinds of record that say what was used, of the many there are.
     let records: Vec<Record> = {
@@ -438,7 +680,13 @@ fn of_card(
 
     let logs: Vec<(&str, Log)> = sessions
         .iter()
-        .filter_map(|told| Some((told.session.as_str(), log_of(index.get(&told.session)?))))
+        .filter_map(|told| {
+            let log = match index.get(&told.session) {
+                Some(main) => claude_log(main),
+                None => gemini_log(gemini?, &told.session, &workers)?,
+            };
+            Some((told.session.as_str(), log))
+        })
         .collect();
     let read_before: HashMap<String, u64> = {
         let mut select =
@@ -461,13 +709,10 @@ fn of_card(
                 "DELETE FROM spend WHERE card = ?1 AND session = ?2",
                 params![card as i64, session],
             )?;
-            let mut files = vec![(&log.main, "", "")];
-            for (file, id, name) in &log.agents {
-                files.push((file, id.as_str(), name.as_str()));
-            }
             // Two files can be of one sub-agent, when it was sent back to carry on.
             let mut by_agent: Vec<(&str, &str, HashMap<String, Used>)> = Vec::new();
-            for (file, id, name) in files {
+            for (file, id, name) in &log.files {
+                let (id, name) = (id.as_str(), name.as_str());
                 let at = by_agent
                     .iter()
                     .position(|(known, ..)| *known == id)
@@ -475,7 +720,7 @@ fn of_card(
                         by_agent.push((id, name, HashMap::new()));
                         by_agent.len() - 1
                     });
-                add_up(file, &mut seen, &mut by_agent[at].2);
+                add_up(log.by, file, &mut seen, &mut by_agent[at].2);
             }
             for (id, name, used) in by_agent {
                 for (model, used) in used {
@@ -645,6 +890,13 @@ mod tests {
         .to_string()
     }
 
+    fn kept(claude: &Path) -> Kept {
+        Kept {
+            claude: claude.to_owned(),
+            gemini: None,
+        }
+    }
+
     fn write(path: &Path, lines: &[String]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, lines.join("\n")).unwrap();
@@ -694,7 +946,7 @@ mod tests {
         )
         .unwrap();
 
-        let spend = read_with(&db, Some(7), &logs).unwrap();
+        let spend = read_with(&db, Some(7), &kept(&logs)).unwrap();
         assert_eq!(spend.len(), 1);
         let lines = &spend[0].lines;
         assert_eq!(lines.len(), 2, "{lines:?}");
@@ -722,10 +974,14 @@ mod tests {
 
         // Claude Code clears the log away; what was read of it is still known.
         std::fs::remove_dir_all(&logs).unwrap();
-        assert_eq!(read_with(&db, None, &logs).unwrap(), spend);
+        assert_eq!(read_with(&db, None, &kept(&logs)).unwrap(), spend);
 
         history.forget(7);
-        assert!(read_with(&db, Some(7), &logs).unwrap()[0].lines.is_empty());
+        assert!(
+            read_with(&db, Some(7), &kept(&logs)).unwrap()[0]
+                .lines
+                .is_empty()
+        );
     }
 
     #[test]
@@ -762,7 +1018,7 @@ mod tests {
                 0,
             )
             .unwrap();
-        let spend = read_with(&db, Some(3), &dir.path().join("none")).unwrap();
+        let spend = read_with(&db, Some(3), &kept(&dir.path().join("none"))).unwrap();
         let lines = &spend[0].lines;
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(
@@ -803,10 +1059,168 @@ mod tests {
                 reply("m2", "claude-opus-5-5", [1, 0, 0, 1]),
             ],
         );
-        let spend = read_with(&db, Some(1), &logs).unwrap();
+        let spend = read_with(&db, Some(1), &kept(&logs)).unwrap();
         assert_eq!(spend[0].lines.len(), 1);
         assert_eq!(spend[0].lines[0].requests, 2);
         // Reading again changes nothing.
-        assert_eq!(read_with(&db, Some(1), &logs).unwrap(), spend);
+        assert_eq!(read_with(&db, Some(1), &kept(&logs)).unwrap(), spend);
+    }
+
+    #[test]
+    fn a_gemini_session_is_split_by_its_conversations_and_its_workers_known_by_their_briefs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("arbor.db");
+        let brain = dir.path().join("brain");
+        let mut history = History::open(&db).unwrap();
+        history
+            .append(
+                5,
+                &[
+                    started("conv-1", "gemini-4-hydrogen"),
+                    Record::Event(AgentEvent::SubagentStarted {
+                        id: "call-9".into(),
+                        parent: None,
+                        role: None,
+                        title: "explorer".into(),
+                        task: Some("List the files".into()),
+                        model: None,
+                    }),
+                    // What the records know of the worker, which the log says better.
+                    Record::Event(AgentEvent::SubagentProgress {
+                        id: "call-9".into(),
+                        activity: None,
+                        model: None,
+                        tokens: Some(12_000),
+                        tool_uses: None,
+                    }),
+                    turn(40, 7, None),
+                ],
+                0,
+            )
+            .unwrap();
+        let step = |index: u64, model: &str, used: [u64; 3]| {
+            json!({ "step_index": index, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                    "status": "DONE", "model": model, "input_tokens": used[0],
+                    "cache_read_tokens": used[1], "output_tokens": used[2] })
+            .to_string()
+        };
+        let steps = |conversation: &str| {
+            brain
+                .join(conversation)
+                .join(".system_generated/logs/transcript.jsonl")
+        };
+        write(
+            &steps("conv-1"),
+            &[
+                json!({"step_index": 0, "type": "USER_INPUT", "content": "PLANNER_RESPONSE"})
+                    .to_string(),
+                step(1, "gemini-4-hydrogen-high", [1000, 0, 100]),
+                step(3, "gemini-4-hydrogen-high", [300, 900, 40]),
+            ],
+        );
+        write(
+            &brain.join("conv-1/.system_generated/subagents/conv-2.json"),
+            &[json!({"conversationId": "conv-2", "subagentDescriptor": {"role": "Explorer Worker"}}).to_string()],
+        );
+        write(
+            &steps("conv-2"),
+            &[
+                json!({"step_index": 0, "type": "SYSTEM_MESSAGE", "content": "explorer\nList the files\nand so on"}).to_string(),
+                step(1, "claude-sonnet-5-5", [500, 2000, 50]),
+            ],
+        );
+        let kept = Kept {
+            claude: dir.path().join("none"),
+            gemini: Some(brain),
+        };
+        let spend = read_with(&db, Some(5), &kept).unwrap();
+        let lines = &spend[0].lines;
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0].agent, None);
+        assert_eq!(lines[0].model.as_deref(), Some("gemini-4-hydrogen-high"));
+        assert_eq!(
+            (
+                lines[0].requests,
+                lines[0].input,
+                lines[0].cache_read,
+                lines[0].output,
+                lines[0].unsplit,
+                lines[0].cost_usd
+            ),
+            (2, 1300, 900, 140, 0, None)
+        );
+        assert_eq!(lines[1].agent.as_deref(), Some("call-9"));
+        assert_eq!(lines[1].name, "explorer");
+        assert_eq!(
+            (
+                lines[1].input,
+                lines[1].cache_read,
+                lines[1].output,
+                lines[1].unsplit
+            ),
+            (500, 2000, 50, 0)
+        );
+        let dollars = (500.0 * 2.0 + 2000.0 * 0.10 + 50.0 * 10.0) / 1e6;
+        assert!((lines[1].cost_usd.unwrap() - dollars).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_long_prompt_and_a_fast_answer_cost_more_where_the_price_list_says_so() {
+        let usage = |read: u64, speed: &str| {
+            json!({ "input_tokens": 0, "cache_read_input_tokens": read, "output_tokens": 0,
+                    "speed": speed })
+        };
+        let near = |cost: Option<f64>, dollars: f64| (cost.unwrap() - dollars).abs() < 1e-12;
+        assert!(near(
+            cost("claude-haiku-5-5", &usage(100_000, "standard")),
+            0.001
+        ));
+        assert!(near(
+            cost("claude-haiku-5-5", &usage(200_000, "standard")),
+            0.01
+        ));
+        assert!(near(
+            cost("claude-fable-5-2", &usage(1_000_000, "fast")),
+            0.40
+        ));
+        assert!(near(
+            cost("claude-fable-5-1", &usage(1_000_000, "fast")),
+            0.25
+        ));
+        assert_eq!(cost("gemini-4-hydrogen", &usage(1, "standard")), None);
+    }
+
+    #[test]
+    fn what_was_added_up_another_way_is_added_up_again_where_its_log_is_still_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("arbor.db");
+        let logs = dir.path().join("projects");
+        let mut history = History::open(&db).unwrap();
+        history
+            .append(
+                1,
+                &[
+                    started("here", "claude-opus-5-5"),
+                    started("gone", "claude-opus-5-5"),
+                ],
+                0,
+            )
+            .unwrap();
+        for session in ["here", "gone"] {
+            write(
+                &logs.join(format!("p/{session}.jsonl")),
+                &[reply(session, "claude-opus-5-5", [1, 0, 0, 1])],
+            );
+        }
+        let spend = read_with(&db, Some(1), &kept(&logs)).unwrap();
+        std::fs::remove_file(logs.join("p/gone.jsonl")).unwrap();
+        let old = Connection::open(&db).unwrap();
+        old.execute_batch("UPDATE spend SET cost = 99.0; UPDATE spend_about SET value = 1;")
+            .unwrap();
+        drop(old);
+        let again = read_with(&db, Some(1), &kept(&logs)).unwrap();
+        assert_eq!(again[0].lines[0].requests, 2);
+        let fresh = spend[0].lines[0].cost_usd.unwrap() / 2.0;
+        assert!((again[0].lines[0].cost_usd.unwrap() - (99.0 + fresh)).abs() < 1e-9);
     }
 }
