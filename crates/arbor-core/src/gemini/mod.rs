@@ -226,8 +226,8 @@ impl Provider for Gemini {
     // Antigravity hands the model every tool of every server, and no more than about 110 of
     // them: with 124 it left out 15 of the application's own 29, and with 329 all but 3
     // (1.5.25). It says nothing of which, to the model or anyone else.
-    fn most_tools(&self) -> Option<usize> {
-        Some(100)
+    fn looks_tools_up(&self) -> bool {
+        true
     }
 
     fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError> {

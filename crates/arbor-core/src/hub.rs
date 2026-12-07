@@ -882,7 +882,6 @@ impl Hub {
         let callers = Callers::default();
         let (tool_calls, tool_inbox) = mpsc::unbounded_channel();
         let agent_tools = tool_specs(false);
-        let agent_tool_count = agent_tools.len();
         let (tool_url, tool_server) =
             match tools::serve(0, agent_tools, callers.clone(), tool_calls.clone()) {
                 Ok((url, task)) => (Some(url), Some(task)),
@@ -1029,7 +1028,6 @@ impl Hub {
             http,
             relay,
             relay_task,
-            agent_tools: agent_tool_count,
             folds,
             folds_task,
             folded: Vec::new(),
@@ -1742,8 +1740,6 @@ struct State {
     relay_task: Option<JoinHandle<()>>,
     /// The way agents reach the person's tool servers when those have more tools than their
     /// CLI takes. `None` if it could not be started: the servers are then given as they are.
-    /// How many tools of its own the application offers an agent.
-    agent_tools: usize,
     folds: Option<Arc<Folds>>,
     folds_task: Option<JoinHandle<()>>,
     /// The runs whose agents reach their servers that way, as (feature, run, the token the
@@ -2902,14 +2898,11 @@ impl State {
         spec.browser = self.board.browser;
         // The tool servers the person set up, and what to say of any this agent goes without.
         let (theirs, without) = self.servers_for(provider.as_ref());
-        let theirs = match provider.most_tools() {
-            Some(most) => {
-                // The application's own tools are never looked up: an agent is told to use
-                // them by name, from its first turn.
-                let own = if reaches_arbor { self.agent_tools } else { 0 };
-                self.folding(caller, theirs, &spec.cwd, most.saturating_sub(own))
-            }
-            None => theirs,
+        // The application's own tools are never looked up: an agent is told to use them by
+        // name, from its first turn.
+        let theirs = match provider.looks_tools_up() {
+            true => self.folding(caller, theirs, &spec.cwd),
+            false => theirs,
         };
         spec.tool_servers.extend(theirs);
 
@@ -4150,17 +4143,11 @@ impl State {
         self.servers_given()
     }
 
-    /// `theirs` as the agent `caller` is given them when its CLI has room for no more than
-    /// `room` of their tools: each at an address of the application's, where as many as fit
-    /// are passed on whole and the largest of the rest have their tools looked up. An agent
-    /// started again for the same run takes the place of the one before it.
-    fn folding(
-        &mut self,
-        caller: Caller,
-        theirs: Vec<ToolServer>,
-        cwd: &Path,
-        room: usize,
-    ) -> Vec<ToolServer> {
+    /// `theirs` as the agent `caller` is given them when their tools are looked up: each at
+    /// an address of the application's, where it offers a tool to find its tools with and one
+    /// to call them by name. A server with no more tools than that is passed on as it is. An
+    /// agent started again for the same run takes the place of the one before it.
+    fn folding(&mut self, caller: Caller, theirs: Vec<ToolServer>, cwd: &Path) -> Vec<ToolServer> {
         let Some(folds) = self.folds.clone() else {
             return theirs;
         };
@@ -4170,7 +4157,8 @@ impl State {
         };
         self.folded
             .push((caller.card, caller.generation, token.clone()));
-        folds.take(&token, theirs, cwd.to_owned(), room)
+        // No room: every server that folding makes smaller is folded.
+        folds.take(&token, theirs, cwd.to_owned(), 0)
     }
 
     /// Let go of the tool servers reached for the agent of a run.
@@ -6690,10 +6678,10 @@ mod tests {
             self.kind() != "gemini"
         }
 
-        // Nor need one that takes them take all their tools: the one called antigravity has
-        // room for forty, the application's own among them.
-        fn most_tools(&self) -> Option<usize> {
-            (self.kind() == "antigravity").then_some(40)
+        // Nor need one that takes them be handed all their tools: the one called antigravity
+        // looks them up.
+        fn looks_tools_up(&self) -> bool {
+            self.kind() == "antigravity"
         }
 
         // Nor need one that takes them be able to try them: the one called antigravity cannot.
@@ -10584,7 +10572,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cli_with_room_for_few_tools_has_those_of_a_large_server_looked_up() {
+    async fn a_cli_that_looks_tools_up_is_given_a_server_as_a_way_to_find_and_call_them() {
         use crate::local::served::stub::{at_address, tool};
 
         let dir = tempfile::tempdir().unwrap();
@@ -10612,7 +10600,6 @@ mod tests {
             spawned: spawned.clone(),
             on_codex: Arc::default(),
         };
-        // Sixty tools, which with the application's own is more than the one CLI takes.
         let tools = (0..60)
             .map(|n| tool(&format!("make_{n}"), "Make one."))
             .collect();

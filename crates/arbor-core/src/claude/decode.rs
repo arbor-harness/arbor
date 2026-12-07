@@ -1706,7 +1706,10 @@ mod tests {
             ..AgentSpec::new("/work")
         });
         let kept = "/data/arbor/images/0123456789abcdef0123456789abcdef.pdf";
-        let out = feed(&mut decoder, using("r1", "Read", json!({ "file_path": kept })));
+        let out = feed(
+            &mut decoder,
+            using("r1", "Read", json!({ "file_path": kept })),
+        );
         assert_eq!(allowed(&out), ["r1"]);
         assert_eq!(
             out.replies[0]["response"]["response"]["updatedInput"],
@@ -1725,7 +1728,11 @@ mod tests {
                 "/data/arbor/images/../images/0123456789abcdef0123456789abcdef.pdf",
             ),
             ("r6", "Read", "/data/arbor/images/notes.txt"),
-            ("r7", "Read", "/data/arbor/images/sub/0123456789abcdef0123456789abcdef.pdf"),
+            (
+                "r7",
+                "Read",
+                "/data/arbor/images/sub/0123456789abcdef0123456789abcdef.pdf",
+            ),
             ("r8", "Read", "images/0123456789abcdef0123456789abcdef.pdf"),
             ("r9", "Write", kept),
             ("r10", "Edit", kept),

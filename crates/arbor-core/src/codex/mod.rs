@@ -277,8 +277,8 @@ impl Provider for Codex {
 
     // Codex hands the model every tool of every server, however many: 329 of 329 (0.173.0).
     // None is lost, but each is paid for in every turn.
-    fn most_tools(&self) -> Option<usize> {
-        Some(100)
+    fn looks_tools_up(&self) -> bool {
+        true
     }
 
     fn check_servers(

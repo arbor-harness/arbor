@@ -1,4 +1,5 @@
-//! The way agents reach the person's tool servers when those have more tools than a CLI takes.
+//! The way agents of a CLI that hands its model every tool at once reach the person's tool
+//! servers: with the tools looked up when they are needed.
 //!
 //! Some CLIs hand a model every tool of every server at once. One of them stops at about a
 //! hundred and leaves the rest out, whichever they are, so a server with three hundred tools
@@ -6,11 +7,12 @@
 //! all, and pays for every one of them in each turn.
 //!
 //! So an agent of such a CLI is not given the person's servers themselves. It is given an
-//! address on this machine for each, and the servers are reached from here. As many as fit in
-//! the room the CLI has are passed on whole: their tools listed as they list them, and calls
-//! and answers passed on untouched. The largest of the rest are folded: each offers a tool to
-//! look its tools up with and one to call them by name, and nothing else, so the model loads
-//! what it needs when it needs it.
+//! address on this machine for each, and the servers are reached from here. There each is
+//! folded: it offers a tool to look its tools up with and one to call them by name, and
+//! nothing else, so the model loads what it needs when it needs it. A server with no more
+//! tools than that is passed on whole: its tools listed as it lists them, and calls and
+//! answers passed on untouched. Whoever takes the servers says how many tools there is room
+//! for, and with room for them all none is folded; the application gives its agents none.
 //!
 //! Like the application's own tools, this listens on the loopback address only, every request
 //! must carry the token the application handed to that agent, and requests from web pages are

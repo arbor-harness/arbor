@@ -621,12 +621,11 @@ pub trait Provider: Send + Sync {
         false
     }
 
-    /// How many tools of tool servers an agent of this CLI takes as they are, the
-    /// application's own among them. With more than that, the largest of the person's servers
-    /// have their tools looked up instead of listed. `None` if the CLI sees to that itself, or
-    /// takes no servers.
-    fn most_tools(&self) -> Option<usize> {
-        None
+    /// Whether the tools of the person's tool servers are looked up by an agent of this CLI
+    /// when it needs them, instead of all being handed to its model at the start. Not so for
+    /// a CLI that sees to that itself, or takes no servers.
+    fn looks_tools_up(&self) -> bool {
+        false
     }
 
     /// Have the CLI try `servers` from the folder `cwd`, as an agent of its own would reach
