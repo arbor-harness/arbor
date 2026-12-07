@@ -329,7 +329,7 @@ function SwitchDialog({ card, run, kind, worker, chosen, onClose, onChange }: Sw
             models={models}
             value={next.model}
             unset={worker === null ? defaultLine(usual) : 'Same as architect'}
-            onChange={(model) => setNext({ model, effort: effortOn(models, model, next.effort, inherited) })}
+            onChange={(model) => setNext({ ...next, model, effort: effortOn(models, model, next.effort, inherited) })}
           />
         </Field>
         <Field label="Effort" hint="How hard it thinks. More is slower and uses more of your limits.">
