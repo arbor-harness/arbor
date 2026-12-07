@@ -21,6 +21,7 @@ import { NotesTab } from './Notes';
 import { SpendTab } from './Spend';
 import { SessionToldDialog } from './SystemPrompt';
 import { Terminal } from './Terminal';
+import { TreeSplitter, useTreeSplit } from './TreeSplit';
 import { Button, Chip, Field, NodeMark, Spinner, ToneDot, busyAgents, runTone, toneLabel, useNarrow } from './ui';
 
 type Tab = 'activity' | 'changes' | 'notes' | 'spend' | 'design';
@@ -499,6 +500,7 @@ function useDraft(card: Card) {
 // Agents at work
 
 function Activity({ card, run, onSwitch }: { card: Card; run: RunView; onSwitch(change: (team: TeamDesign) => TeamDesign): void }) {
+  const split = useTreeSplit('arbor.treeShare', 0.38);
   const selected = useStore((s) => s.selectedNode[card.id] ?? 0);
   const selectNode = useStore((s) => s.selectNode);
   const entries = useStore((s) => s.transcripts[card.id]?.[selected]);
@@ -543,7 +545,7 @@ function Activity({ card, run, onSwitch }: { card: Card; run: RunView; onSwitch(
   if (lanes.length > 0 && loose.length > 0) lanes.push({ id: 'loose', title: 'Any time', note: 'not in a stage', members: loose, loose: true });
 
   return (
-    <div className="feature-body">
+    <div className="feature-body" ref={split.body} style={split.style}>
       <section className="tree-pane" aria-label="Agents">
         <AgentTree
           items={items}
@@ -554,6 +556,7 @@ function Activity({ card, run, onSwitch }: { card: Card; run: RunView; onSwitch(
           onSelect={(id) => /^\d+$/.test(id) && selectNode(card.id, Number(id))}
         />
       </section>
+      <TreeSplitter split={split} />
 
       <section className="terminal-pane" aria-label={`Terminal of ${node.title}`}>
         <header className="terminal-head">
@@ -892,6 +895,7 @@ interface TeamDesignerProps {
  * designed here.
  */
 export function TeamDesigner({ team, setTeam, selected, select, children, providerNote, instructionsHint }: TeamDesignerProps) {
+  const split = useTreeSplit('arbor.treeShare.design', 0.5);
   const providers = useStore((s) => s.providers);
   const library = useStore((s) => s.agents);
   const open = useStore((s) => s.open);
@@ -1045,7 +1049,7 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
   };
 
   return (
-    <div className="feature-body is-designing">
+    <div className="feature-body is-designing" ref={split.body} style={split.style}>
       <section className="tree-pane" aria-label="Team">
         <AgentTree
           items={items}
@@ -1056,6 +1060,7 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
           design={design}
         />
       </section>
+      <TreeSplitter split={split} />
 
       <section className="design-pane">
         <div className="design-col">{children}</div>

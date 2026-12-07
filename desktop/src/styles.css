@@ -1144,7 +1144,53 @@ select:focus {
   display: grid;
   /* One column that never grows past the window, however long a line inside it is. */
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(210px, 38%) minmax(0, 1fr);
+  /* The tree, the line dragged to make it shorter or taller, and what is under it. The 38% is
+     in Feature.tsx too. */
+  grid-template-rows: minmax(210px, 38%) 0 minmax(0, 1fr);
+}
+
+/* The line under the tree. It takes no room of its own: what is dragged is a strip a few pixels
+   high over the tree's bottom edge, which lights up when the pointer is over it. */
+.tree-splitter {
+  position: relative;
+  z-index: 6;
+  height: 0;
+  touch-action: none;
+}
+.tree-splitter::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -5px;
+  height: 9px;
+  cursor: row-resize;
+}
+.tree-splitter::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -2px;
+  height: 2px;
+  background: transparent;
+  transition: background 0.12s;
+  pointer-events: none;
+}
+.tree-splitter:hover::after,
+.tree-splitter:focus-visible::after,
+body.is-resizing-rows .tree-splitter:active::after {
+  background: var(--accent);
+}
+.tree-splitter:focus-visible {
+  outline: none;
+}
+@media (pointer: coarse) {
+  /* A finger needs more to take hold of. */
+  .tree-splitter::before {
+    top: -11px;
+    height: 22px;
+  }
 }
 
 .tree-pane {
@@ -3716,7 +3762,7 @@ select:focus {
 
 /* Designing wants more of the page for the picture than watching does. */
 .feature-body.is-designing {
-  grid-template-rows: minmax(260px, 50%) minmax(0, 1fr);
+  grid-template-rows: minmax(260px, 50%) 0 minmax(0, 1fr);
 }
 .tree-fit.is-designing .react-flow__node {
   cursor: grab;
