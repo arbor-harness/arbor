@@ -1,23 +1,8 @@
 import { useEffect } from 'react';
-import { Monitor, RefreshCw, Smartphone } from 'lucide-react';
+import { Monitor, RefreshCw } from 'lucide-react';
 import { useStore } from '../store';
 import { Modal } from './Dialogs';
 import { Button } from './ui';
-
-/** Whether a phone is let in, and the way into switching that. Only in the app on the computer. */
-export function PhoneRow() {
-  const phone = useStore((s) => s.phone);
-  const open = useStore((s) => s.setPhoneOpen);
-  if (!phone) return null;
-  const detail = phone.problem ? 'needs a look' : !phone.on ? 'off' : phone.connected > 0 ? `${phone.connected} connected` : 'on';
-  return (
-    <button type="button" className="provider" title="Use Arbor from your phone while it is on the same Wi-Fi as this computer" onClick={() => open(true)}>
-      <Smartphone size={12} />
-      <span>Phone</span>
-      <span className={`provider-auth ${phone.problem ? 'tone-red' : ''}`}>{detail}</span>
-    </button>
-  );
-}
 
 export function PhoneDialog() {
   const open = useStore((s) => s.phoneOpen);

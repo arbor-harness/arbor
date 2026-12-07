@@ -14,6 +14,8 @@ export type View =
   | { kind: 'workflows' }
   /** What every feature's agents used. */
   | { kind: 'spend' }
+  /** Everything that is set up once: the system prompt, tool servers, local models, accounts. */
+  | { kind: 'settings' }
   /** One workflow being changed, or with no id a new one being made: from `from` if a team is given, such as a feature's. */
   | { kind: 'workflow'; id: number | null; from?: TeamDesign }
   | { kind: 'feature'; card: number }

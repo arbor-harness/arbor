@@ -1,12 +1,12 @@
 import { Fragment, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
-import { Archive, ArrowLeft, Bot, CalendarClock, Coins, Cpu, Folder, MessagesSquare, Mic, Plug, Plus, ScrollText, Settings, SquareKanban, Workflow } from 'lucide-react';
-import { DICTATION_HERE, chosenModel, dictationProblem, useDictation } from '../dictation';
-import { isShown, limitsOf } from '../limits';
+import { Archive, Bot, CalendarClock, Coins, Folder, MessagesSquare, Plus, Settings, SquareKanban, Workflow } from 'lucide-react';
+import { isShown, limitsOf, type Limit } from '../limits';
 import { projectsOf } from '../projects';
 import { useStore } from '../store';
 import type { Column } from '../types';
 import { inOrder } from '../team';
-import { Computers, PhoneRow } from './Phone';
+import { Computers } from './Phone';
+import { useSettings } from './Settings';
 import { ToneDot, runTone, workingLine } from './ui';
 
 // Where a session sits in the list, by the column its card is in. A card moves to Review by
@@ -26,14 +26,21 @@ export function Sidebar() {
   const projects = projectsOf(cards, added, project);
   const providers = useStore((s) => s.providers);
   const account = useStore((s) => s.account);
+  const usage = useStore((s) => s.usage);
+  const limitsShown = useStore((s) => s.limitsShown);
+  // The accounts that report limits the person has not asked to be left out: the foot is theirs.
+  const metered = inOrder(providers)
+    .map((provider) => ({ provider, limits: limitsOf(usage[provider.id]).filter((limit) => isShown(limitsShown, provider.id, limit)) }))
+    .filter((each) => each.provider.status !== 'unavailable' && each.limits.length > 0);
+  // Whether anything that is set up needs the person: a key that is missing, an account signed out.
+  const settings = useSettings();
+  const attention = [...settings.arbor, ...settings.accounts].some((setting) => setting.alert);
   const scheduled = useStore((s) => s.schedules.filter((schedule) => schedule.enabled && !schedule.trial).length);
   const library = useStore((s) => s.agents.length);
   const workflows = useStore((s) => s.workflows.length);
   const archivedCount = useStore((s) => s.archived.length);
   const chatCount = useStore((s) => s.chats.length);
   const unreadChats = useStore((s) => s.unreadChats.length);
-  // A session that turned out to be billed per token, by provider. Worth knowing at a glance.
-  const billed = new Set(cards.filter((card) => runs[card.id]?.info?.auth.kind === 'api_key').map((card) => card.team.provider));
 
   // What has agents attached: what is ready for the person to review first, then what is being
   // worked on, and what is done last. Within each, in the order it was created.
@@ -61,12 +68,10 @@ export function Sidebar() {
   const sessionsRef = useRef<HTMLDivElement>(null);
   const footRef = useRef<HTMLDivElement>(null);
   const projectsHeight = useDragHeight('arbor-side-projects', PROJECTS_MIN, projectsRef, sessionsRef, 1);
-  // On a phone: whether the drawer shows the settings in place of the sessions.
-  const [settings, setSettings] = useState(false);
   const footHeight = useDragHeight('arbor-side-foot', FOOT_MIN, footRef, sessionsRef, -1);
 
   return (
-    <aside className={`sidebar ${settings ? 'is-settings' : ''}`}>
+    <aside className="sidebar">
       <div className="brand">
         <Logo />
         <span>Arbor</span>
@@ -157,6 +162,11 @@ export function Sidebar() {
           <Coins size={16} />
           <span>Spend</span>
         </button>
+        <button type="button" className={`nav-item ${view.kind === 'settings' ? 'is-active' : ''}`} title="The system prompt, MCP servers, local models, dictation, your phone and your accounts" onClick={() => open({ kind: 'settings' })}>
+          <Settings size={16} />
+          <span>Settings</span>
+          {attention && <span className="nav-unread is-alert" title="Something here needs you" />}
+        </button>
       </nav>
 
       <Splitter drag={projectsHeight} label="Drag to make the list of projects taller or shorter. Double-click to fit it again." />
@@ -219,51 +229,31 @@ export function Sidebar() {
       </div>
       </div>
 
-      <Splitter drag={footHeight} label="Drag to make this part taller or shorter. Double-click to fit it again." />
-      {/* A phone's drawer has no room to show the settings under a long list of sessions: there
-          they are behind this button, which stays at the foot of the drawer. */}
-      <button type="button" className="side-more" aria-expanded={settings} onClick={() => setSettings(!settings)}>
-        {settings ? <ArrowLeft size={15} /> : <Settings size={15} />}
-        <span>{settings ? 'Back to sessions' : 'Settings and limits'}</span>
-      </button>
-      <div className="side-foot" ref={footRef} style={footHeight.style}>
-        <SystemPromptRow />
-        <ServersRow />
-        <LocalRow />
-        {DICTATION_HERE && <DictationRow />}
-        <PhoneRow />
-        {inOrder(providers).map((provider) => (
-          <div key={provider.id} className="provider-block">
-            <button
-              type="button"
-              className={`provider ${provider.status === 'unavailable' ? 'is-off' : ''}`}
-              title={`${provider.problem ?? provider.account ?? provider.label}${provider.version ? `\nVersion ${provider.version}` : ''}\n${provider.needs_sign_in ? 'Click to sign in.' : 'Click for your accounts.'}`}
-              onClick={() => account(provider.id)}
-            >
-              <span className={`dot ${provider.status === 'ready' ? 'dot-waiting' : 'dot-none'}`} />
-              <span>{provider.label}</span>
-              {billed.has(provider.id) ? (
-                <span className="provider-auth tone-red" title="A session is being billed per token to an API account">
-                  API key
-                </span>
-              ) : (
-                <span className={`provider-auth ${provider.needs_sign_in && !provider.sign_in ? 'tone-red' : ''}`}>
-                  {provider.sign_in
-                    ? 'signing in…'
-                    : provider.status === 'checking'
-                      ? 'checking…'
-                      : provider.needs_sign_in
-                        ? 'sign in'
-                        : provider.status === 'unavailable'
-                          ? 'not set up'
-                          : (provider.account ?? 'ready')}
-                </span>
-              )}
-            </button>
-            <Usage provider={provider.id} />
+      {/* The foot is the usage limits alone, a dial for each. Everything that is set up is
+          behind Settings above. */}
+      {metered.length > 0 && (
+        <>
+          <Splitter drag={footHeight} label="Drag to make this part taller or shorter. Double-click to fit it again." />
+          <div className="side-foot" ref={footRef} style={footHeight.style}>
+            {metered.map(({ provider, limits }) => (
+              <div key={provider.id} className="dials">
+                <button type="button" className="dials-name" title={`${provider.account ?? provider.label}\nClick for your accounts, and which limits are shown here.`} onClick={() => account(provider.id)}>
+                  {provider.label}
+                </button>
+                <div className="dials-row">
+                  {limits.map((limit, at) => (
+                    <Fragment key={limit.name}>
+                      {/* Limits on other makers' models are under the name of their group. */}
+                      {limit.group && limit.group !== limits[at - 1]?.group && <div className="dials-group">{limit.group}</div>}
+                      <Dial limit={limit} />
+                    </Fragment>
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+        </>
+      )}
     </aside>
   );
 }
@@ -271,7 +261,7 @@ export function Sidebar() {
 /** The least height the list of projects can be dragged to: one row. */
 const PROJECTS_MIN = 30;
 /** The least height the foot can be dragged to. */
-const FOOT_MIN = 96;
+const FOOT_MIN = 78;
 /** The least the sessions are left with when something beside them is dragged taller. */
 const SESSIONS_MIN = 132;
 
@@ -361,105 +351,40 @@ function Splitter({ drag, label }: { drag: DragHeight; label: string }) {
   );
 }
 
-/** Whose words every session starts with, and the way to read and change them. */
-function SystemPromptRow() {
-  const changed = useStore((s) => s.sessionPrompt.changed);
-  const open = useStore((s) => s.setSessionPromptOpen);
-  return (
-    <button type="button" className="provider" title="See and change what every session is told from its start" onClick={() => open(true)}>
-      <ScrollText size={12} />
-      <span>System prompt</span>
-      <span className="provider-auth">{changed ? 'yours' : 'Arbor’s own'}</span>
-    </button>
-  );
+/** When a limit starts over, in words: "in 3 hours", "on Tuesday". */
+function resets(at: number | null): string {
+  if (at === null) return '';
+  const minutes = Math.round((at * 1000 - Date.now()) / 60_000);
+  if (minutes <= 0) return '';
+  if (minutes < 60) return `\nStarts over in ${minutes} minute${minutes === 1 ? '' : 's'}`;
+  if (minutes < 24 * 60) return `\nStarts over in ${Math.round(minutes / 60)} hour${Math.round(minutes / 60) === 1 ? '' : 's'}`;
+  return `\nStarts over on ${new Date(at * 1000).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}`;
 }
 
-/** How many tool servers agents are given, and the way to set them up. */
-function ServersRow() {
-  const servers = useStore((s) => s.servers);
-  const open = useStore((s) => s.setServersOpen);
-  const on = servers.filter((server) => server.enabled);
-  // One that agents go without until it is given its key again is worth a look.
-  const broken = on.some((server) => server.problem);
-  const signedOut = on.some((server) => server.kind === 'url' && server.sign_in && !server.signed_in);
-  const detail = servers.length === 0 ? 'none' : broken ? 'needs a key' : signedOut ? 'needs signing in' : on.length === servers.length ? `${on.length} on` : `${on.length} of ${servers.length} on`;
-  return (
-    <button type="button" className="provider" title="Tools from outside Arbor that every agent can use, whichever provider runs it" onClick={() => open(true)}>
-      <Plug size={12} />
-      <span>MCP servers</span>
-      <span className={`provider-auth ${broken || signedOut ? 'tone-red' : ''}`}>{detail}</span>
-    </button>
-  );
-}
+// The dial's arc: two thirds of a circle about (30, 30), open at the bottom, from lower left
+// over the top to lower right.
+const ARC = 'M 9.2 42 A 24 24 0 1 1 50.8 42';
 
-/** How many models on this computer are given small tasks, and the way to set them up. */
-function LocalRow() {
-  const models = useStore((s) => s.local.models);
-  const open = useStore((s) => s.setLocalOpen);
-  const on = models.filter((model) => model.enabled);
-  // One that is switched on and cannot be given tasks as things stand is worth a look.
-  const broken = on.some((model) => model.problem && !model.trying && !model.checking);
-  const detail = models.length === 0 ? 'none' : broken ? 'needs a look' : on.length === models.length ? `${on.length} on` : `${on.length} of ${models.length} on`;
+/** How much of one limit is used, as a dial with a needle: a speedometer. */
+function Dial({ limit }: { limit: Limit }) {
+  const used = Math.max(0, Math.min(limit.used, 100));
+  const tone = limit.used >= 90 ? 'red' : limit.used >= 70 ? 'yellow' : 'accent';
   return (
-    <button type="button" className="provider" title="Models running on this computer, which take a feature’s small tasks at no cost to your subscriptions" onClick={() => open(true)}>
-      <Cpu size={12} />
-      <span>Local models</span>
-      <span className={`provider-auth ${broken ? 'tone-red' : ''}`}>{detail}</span>
-    </button>
-  );
-}
-
-/** Where dictation stands, and the way into its settings. */
-function DictationRow() {
-  const status = useDictation((s) => s.status);
-  const talking = useDictation((s) => s.field !== null);
-  const open = useDictation((s) => s.setSettingsOpen);
-  const problem = dictationProblem(status);
-  const model = chosenModel(status);
-  const detail = problem
-    ? 'not available'
-    : talking
-      ? status?.phase === 'transcribing'
-        ? 'writing it out…'
-        : 'listening…'
-      : status?.download
-        ? 'downloading…'
-        : model?.installed
-          ? model.label
-          : 'set up';
-  return (
-    <button type="button" className={`provider ${problem ? 'is-off' : ''}`} title={problem ?? 'Dictation settings'} onClick={() => open(true)}>
-      <Mic size={12} className={talking ? 'tone-red' : ''} />
-      <span>Dictation</span>
-      <span className="provider-auth">{detail}</span>
-    </button>
-  );
-}
-
-/** How much of a provider's limits is used: those the person has not asked to be left out. */
-function Usage({ provider }: { provider: string }) {
-  const usage = useStore((s) => s.usage[provider]);
-  const choices = useStore((s) => s.limitsShown);
-  const limits = limitsOf(usage).filter((limit) => isShown(choices, provider, limit));
-  if (limits.length === 0) return null;
-  return (
-    <div className="usage">
-      {limits.map((limit, at) => {
-        const tone = limit.used >= 90 ? 'red' : limit.used >= 70 ? 'yellow' : 'accent';
-        return (
-          <Fragment key={limit.name}>
-            {/* Limits on other makers' models are under the name of their group. */}
-            {limit.group && limit.group !== limits[at - 1]?.group && <div className="usage-group">{limit.group}</div>}
-            <div className="usage-row" title={`${limit.used}% of your ${limit.group ? `${limit.group} ` : ''}${limit.label} is used`}>
-              <span className="usage-label">{limit.label}</span>
-              <span className="usage-bar">
-                <span className={`usage-fill fill-${tone}`} style={{ width: `${Math.min(limit.used, 100)}%` }} />
-              </span>
-              <span className="usage-value">{limit.used}%</span>
-            </div>
-          </Fragment>
-        );
-      })}
+    <div className={`dial dial-${tone}`} title={`${limit.used}% of your ${limit.group ? `${limit.group} ` : ''}${limit.label} is used${resets(limit.resets_at)}`}>
+      <svg viewBox="0 0 60 52" width="60" height="52" role="img" aria-label={`${limit.label}: ${limit.used}% used`}>
+        <path className="dial-track" d={ARC} />
+        {/* The path is a hundred long by decree, so that the part drawn is the percent itself. */}
+        {used > 0 && <path className="dial-fill" d={ARC} pathLength={100} strokeDasharray={`${used} 100`} />}
+        {/* Straight up is half; the arc runs 120 degrees to either side of it. */}
+        <g className="dial-needle" style={{ transform: `rotate(${(used - 50) * 2.4}deg)` }}>
+          <line x1="30" y1="30" x2="30" y2="14" />
+        </g>
+        <circle className="dial-hub" cx="30" cy="30" r="2.6" />
+        <text className="dial-value" x="30" y="50" textAnchor="middle">
+          {limit.used}%
+        </text>
+      </svg>
+      <span className="dial-label">{limit.label.replace(/ limit$/, '')}</span>
     </div>
   );
 }

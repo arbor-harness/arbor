@@ -122,7 +122,7 @@ function LimitsShown({ provider }: { provider: string }) {
   if (limits.length === 0) return null;
   return (
     <div className="account-limits">
-      <span className="account-limits-title">Limits shown in the sidebar</span>
+      <span className="account-limits-title">Limits shown at the foot of the sidebar</span>
       {limits.map((limit) => (
         <label key={limit.name} className="check">
           <input type="checkbox" checked={isShown(choices, provider, limit)} onChange={(event) => showLimit(provider, limit.name, event.target.checked)} />

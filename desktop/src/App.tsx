@@ -16,6 +16,7 @@ import { NewFeatureDialog } from './components/NewFeature';
 import { PhoneDialog } from './components/Phone';
 import { Schedules } from './components/Schedules';
 import { ServersDialog } from './components/Servers';
+import { Settings } from './components/Settings';
 import { Sidebar } from './components/Sidebar';
 import { SessionPromptDialog } from './components/SystemPrompt';
 import { Button, Spinner } from './components/ui';
@@ -164,7 +165,7 @@ export function App() {
             </span>
           </div>
         )}
-        {view.kind === 'feature' && card ? <Feature key={card.id} card={card} /> : view.kind === 'chat' ? <Chat card={view.card} /> : view.kind === 'schedules' ? <Schedules /> : view.kind === 'archive' ? <Archive card={view.card} /> : view.kind === 'spend' ? <Spend /> : view.kind === 'agents' ? <Agents /> : view.kind === 'workflows' ? <Workflows /> : view.kind === 'workflow' ? <WorkflowEditor key={view.id ?? 'new'} id={view.id} from={view.from} /> : <Board />}
+        {view.kind === 'feature' && card ? <Feature key={card.id} card={card} /> : view.kind === 'chat' ? <Chat card={view.card} /> : view.kind === 'schedules' ? <Schedules /> : view.kind === 'archive' ? <Archive card={view.card} /> : view.kind === 'spend' ? <Spend /> : view.kind === 'settings' ? <Settings /> : view.kind === 'agents' ? <Agents /> : view.kind === 'workflows' ? <Workflows /> : view.kind === 'workflow' ? <WorkflowEditor key={view.id ?? 'new'} id={view.id} from={view.from} /> : <Board />}
       </main>
       <NewFeatureDialog />
       <AccountsDialog />
