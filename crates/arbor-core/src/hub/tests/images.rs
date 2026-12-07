@@ -1,5 +1,5 @@
-//! Images put in with a brief or a message: kept, shown to the architect, and still in its
-//! terminal after the application has been closed.
+//! Images and other files put in with a brief or a message: kept, shown or handed to the
+//! architect, and still in its terminal after the application has been closed.
 
 use super::*;
 use crate::images::tests::PIXEL;
@@ -81,4 +81,45 @@ async fn images_go_to_the_architect_with_the_brief_and_with_a_message() {
     let said = f.root_entries(card.id).await;
     assert_eq!(images_of(&said, "Build the page"), vec![sketch.clone()]);
     assert!(f.dir.path().join("images").join(&sketch.id).is_file());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_goes_to_the_architect_as_where_it_is_kept_and_what_it_was_called() {
+    let mut f = fixture();
+    let data = crate::oauth::base64(b"when,what\nmonday,it broke\n", crate::oauth::STANDARD);
+    let log = f.hub.keep_image("what broke.csv", &data).await.unwrap();
+    let kept = f.dir.path().join("images").join(&log.id);
+    assert!(kept.is_file() && log.id.ends_with(".csv"), "{}", log.id);
+    // It is no image, so there is nothing to show of it.
+    assert!(f.hub.read_image(&log.id).await.is_err());
+
+    f.hub.command(Command::CreateCard {
+        draft: draft("Build the page"),
+        start: true,
+    });
+    let card = f.card_in(Column::Review).await;
+    f.hub.command(Command::SendMessage {
+        id: card.id,
+        text: "Look at this, and say it all back.".into(),
+        images: vec![log.clone()],
+    });
+    f.run_where(|run| run.status == RunStatus::Working).await;
+    f.run_where(|run| run.status == RunStatus::Idle).await;
+    let said = f.root_entries(card.id).await;
+    assert_eq!(images_of(&said, "Look at this"), vec![log.clone()]);
+    // Told what it was called and where it is, and not shown it as an image: the pretend
+    // architect would have said what it was shown.
+    let told = format!(
+        "Done: Look at this, and say it all back.\n\n[A file is attached to this message. It is \
+         not shown to you: read it where it is kept, given after the name it was sent with:\n\
+         what broke.csv: {}]",
+        kept.display()
+    );
+    assert!(
+        said.iter().any(|entry| matches!(
+            entry,
+            Entry::Text { text, .. } if *text == told
+        )),
+        "{said:#?}"
+    );
 }

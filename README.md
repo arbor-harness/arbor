@@ -828,26 +828,31 @@ was asked. If the session's agents are stopped, they are brought back first.
 came due while it was closed are skipped, not made up for, and a run at work when Arbor closes
 is stopped.
 
-### Images
+### Images and files
 
-A prompt can carry images: a screenshot of what is wrong, a drawing of what is wanted. The box
-a feature is described in (when it is made, and in its brief afterwards) and the message box
-each take them three ways: the button beside the microphone, pasting one into the text, or
-dropping a file onto the box. They show above the text, small, each with a cross to take it out
-again, and up to twelve go with one prompt. An image with no words is still a message.
+A prompt can carry images and any other file: a screenshot of what is wrong, a drawing of what
+is wanted, a log, a spreadsheet, a PDF. The box a feature is described in (when it is made, and
+in its brief afterwards), the box a new chat is started in and the message box each take them
+three ways: the button beside the microphone, pasting one into the text, or dropping a file onto
+the box. They show above the text, small, each with a cross to take it out again, and up to
+twelve go with one prompt, images and files together. One with no words is still a message.
 
 The architect is shown the images themselves, along with the words: Claude Code and Gemini are
-handed them inside the message, Codex is pointed at the files. A feature's images go with its
-description when it starts. Workers are not shown what the architect is shown, so the
-architect is also told where each image is as a file, and can point a worker at one. In the
-architect's terminal the images sit under what was said with them; press one to see it in full.
+handed them inside the message, Codex is pointed at the files. Any other file is not shown: the
+architect is told where it is kept, beside the name it had, and reads it from there as it would
+any file. A feature's images and files go with its description when it starts. Workers are not
+shown what the architect is shown, so the architect is told where each image is as a file too,
+and can point a worker at one, or at any of the files. In the architect's terminal they sit
+under what was said with them; press an image to see it in full.
 
-PNG, JPEG, GIF and WebP are taken as they are. Anything else the window can draw is redrawn as
-a PNG, and one larger than providers take (over about 2,400 pixels on its longer side, or
-4.5 MB) is made smaller first. Images are kept in a folder called `images` beside the board,
-readable by you alone, each once however often it is used, and one that no feature and no
-conversation refers to any more is deleted the next time Arbor starts. Nothing but the provider
-you send it to ever receives one.
+Whether something is an image goes by what is in it, not by what it is called. PNG, JPEG, GIF
+and WebP are taken as they are. Anything else the window can draw is redrawn as a PNG, and one
+larger than providers take (over about 2,400 pixels on its longer side, or 4.5 MB) is made
+smaller first. Any other file is kept as it is, up to 10 MB, under the ending its name had; one
+whose name only claims it is an image is kept as a plain file. Both are kept in a folder called
+`images` beside the board, readable by you alone, each once however often it is used, and one
+that no feature and no conversation refers to any more is deleted the next time Arbor starts.
+Nothing but the provider you send it to ever receives one.
 
 ### Dictation
 
@@ -1043,7 +1048,8 @@ Images in a prompt have been run for real on all three, through the interface in
 Claude architect (Haiku), a Codex one on a ChatGPT account and a Gemini one each read the text
 out of an image sent with a feature's description, and the Claude one out of one sent with a
 later message. Dropping a file onto the box has only been tried in a browser, not in the
-desktop window, where pasting and the button were not tried either.
+desktop window, where pasting and the button were not tried either. Files other than images
+have so far been tried only in Arbor's own tests, against a pretend agent.
 
 The Gemini side has been run against the real Antigravity CLI (1.5.21) only as far as it goes
 with nobody signed in, since no Google sign-in was available where this was written: starting
@@ -1139,7 +1145,7 @@ crates/arbor-core      Everything the app does, with no interface.
   src/workflow.rs        Workflows: teams kept under a name, and asking an architect to choose one.
   src/history.rs         What every session did, kept in SQLite as it happens.
   src/document.rs        Reading a Markdown file an agent wrote, to be shown formatted.
-  src/images.rs          The images put in with a prompt: keeping them, and handing them to an agent.
+  src/images.rs          The images and files put in with a prompt: keeping them, handing them to an agent.
   src/hub.rs             All of it as one running application: commands in, updates out.
   src/hub/local.rs       The hub's part in local models: setting them up, handing them tasks.
   src/hub/jobs.rs        The hub's part in schedules that run an agent: starting it, keeping its report.

@@ -41,7 +41,7 @@ pub enum Record {
     Said {
         text: String,
         from: Sender,
-        /// The images that went along with it.
+        /// The images and other files that went along with it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<Image>,
     },

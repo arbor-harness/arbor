@@ -106,7 +106,7 @@ export interface TeamSuggestion {
   problem: string | null;
 }
 
-/** An image the person put in with what they said, kept by Arbor. */
+/** An image or other file the person put in with what they said, kept by Arbor. */
 export interface Image {
   /** What Arbor keeps it as. */
   id: string;
@@ -117,7 +117,7 @@ export interface Image {
 export interface CardDraft {
   title: string;
   description: string;
-  /** The images that go with the description, shown to the architect along with it. */
+  /** The images and other files that go with the description, shown to the architect along with it. */
   images?: Image[];
   cwd: string;
   team: TeamDesign;

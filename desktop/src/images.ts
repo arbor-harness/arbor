@@ -1,34 +1,42 @@
-// Images put in with a prompt: a screenshot of what is wrong, a drawing of what is wanted.
-// Each is made ready here (small enough, and of a kind every provider takes), handed to the
-// Rust side to keep, and from then on is known by the name it was kept under.
+// Files put in with a prompt: a screenshot of what is wrong, a drawing of what is wanted, a log
+// or a document. An image is made ready here (small enough, and of a kind every provider takes);
+// any other file is sent as it is. Each is handed to the Rust side to keep, and from then on is
+// known by the name it was kept under.
 
 import { useEffect, useState } from 'react';
 import { useStore } from './store';
 import type { Image } from './types';
 
-/** The most images that go with one message or one brief. */
+/** The most files, images and others together, that go with one message or one brief. */
 export const MOST = 12;
 
 /** The kinds every provider takes as they are. */
 const TAKEN = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 /** The largest file sent as it is, in bytes. Arbor keeps nothing over 5 MB. */
 const LARGEST = 4_500_000;
+/** The largest file that is not an image, in bytes. */
+const LARGEST_FILE = 10 * 1024 * 1024;
 /** The longest side sent, in pixels. A model looks at less than this anyway. */
 const LONGEST = 2400;
 
 /** What kept images look like, by the name each is kept under: asked for once. */
 const shown = new Map<string, Promise<string>>();
 
-/** The image files among what was pasted or dropped. */
-export function imagesIn(data: DataTransfer | null): File[] {
+/** The kinds of kept file that are images, by how the name each is kept under ends. */
+const PICTURES = ['png', 'jpg', 'gif', 'webp'];
+
+/** Whether the kept file is an image, which can be shown, and not some other kind of file. */
+export function isImage(image: Image): boolean {
+  return PICTURES.includes(image.id.slice(image.id.lastIndexOf('.') + 1).toLowerCase());
+}
+
+/** The files among what was pasted or dropped. */
+export function filesIn(data: DataTransfer | null): File[] {
   if (!data) return [];
-  const files = [...data.files].filter((file) => file.type.startsWith('image/'));
+  const files = [...data.files];
   if (files.length > 0) return files;
   // A screenshot on the clipboard is an item, not always a file.
-  return [...data.items]
-    .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
-    .map((item) => item.getAsFile())
-    .filter((file): file is File => file !== null);
+  return [...data.items].filter((item) => item.kind === 'file').map((item) => item.getAsFile()).filter((file): file is File => file !== null);
 }
 
 /** Whether what is being dragged over has files in it. */
@@ -36,7 +44,7 @@ export function carriesFiles(data: DataTransfer | null): boolean {
   return !!data && [...data.types].includes('Files');
 }
 
-/** The kinds of image file, by how their names end. */
+/** The kinds of image file, by how their names end. Other files have no kind that matters. */
 const ENDINGS: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif' };
 
 function kindOf(path: string): string | undefined {
@@ -44,29 +52,29 @@ function kindOf(path: string): string | undefined {
 }
 
 /**
- * The image files `text` is the paths of, a line each, which is what a file manager gives as
+ * The files `text` is the paths of, a line each, which is what a file manager gives as
  * the text of files copied in it. None unless that is all the text is.
  */
-export function imagePaths(text: string): string[] {
+export function filePaths(text: string): string[] {
   const paths = text
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-  return paths.every((path) => path.startsWith('/') && kindOf(path)) ? paths : [];
+  return paths.length > 0 && paths.every((path) => path.startsWith('/')) ? paths : [];
 }
 
-/** Whether images outside the window can be fetched for it, as the desktop's can. */
-export function fetchesImages(): boolean {
+/** Whether files outside the window can be fetched for it, as the desktop's can. */
+export function fetchesFiles(): boolean {
   return !!useStore.getState().backend?.outside;
 }
 
-/** Whether what is being dragged over may be image files that have to be fetched by their paths. */
+/** Whether what is being dragged over may be files that have to be fetched by their paths. */
 export function carriesPaths(data: DataTransfer | null): boolean {
-  return !!data && fetchesImages() && [...data.types].includes('text/uri-list');
+  return !!data && fetchesFiles() && [...data.types].includes('text/uri-list');
 }
 
-/** The image files at `paths`, fetched. */
-export async function imagesAt(paths: string[]): Promise<File[]> {
+/** The files at `paths`, fetched. */
+export async function filesAt(paths: string[]): Promise<File[]> {
   const outside = useStore.getState().backend?.outside;
   if (!outside) return [];
   const files: File[] = [];
@@ -82,23 +90,23 @@ export async function imagesAt(paths: string[]): Promise<File[]> {
 }
 
 /**
- * The images on the clipboard, fetched: the files copied in a file manager if there are any,
+ * What is on the clipboard, fetched: the files copied in a file manager if there are any,
  * and otherwise the picture that was copied or the screenshot that was taken.
  */
-export async function imagesPasted(): Promise<File[]> {
+export async function filesPasted(): Promise<File[]> {
   const outside = useStore.getState().backend?.outside;
   if (!outside) return [];
-  const paths = (await outside.clipboardFiles()).filter(kindOf);
-  if (paths.length > 0) return imagesAt(paths);
+  const paths = await outside.clipboardFiles();
+  if (paths.length > 0) return filesAt(paths);
   const picture = await outside.clipboardImage();
   return picture.byteLength > 0 ? [new File([picture], 'Pasted image.png', { type: 'image/png' })] : [];
 }
 
-/** What a box that takes images is told when image files are dropped on it, with their paths. */
-export const DROPPED = 'arbor-images-dropped';
+/** What a box that takes files is told when files are dropped on it, with their paths. */
+export const DROPPED = 'arbor-files-dropped';
 
 /**
- * Look after files dropped on the window. Dropped anywhere but on a box that takes images,
+ * Look after files dropped on the window. Dropped anywhere but on a box that takes files,
  * one must not take the window over: left alone, the window goes to the file and Arbor is
  * gone from it. And where the window is told of a drop rather than the page, the box it
  * was dropped on is told in turn.
@@ -116,9 +124,8 @@ export function watchDrops(): void {
   const told = (): boolean => {
     const outside = useStore.getState().backend?.outside;
     outside?.onDrop((paths, x, y) => {
-      const images = paths.filter(kindOf);
       const box = document.elementFromPoint(x, y)?.closest('.prompt-box');
-      if (box && images.length > 0) box.dispatchEvent(new CustomEvent(DROPPED, { detail: images }));
+      if (box && paths.length > 0) box.dispatchEvent(new CustomEvent(DROPPED, { detail: paths }));
     });
     return !!outside;
   };
@@ -129,6 +136,9 @@ export function watchDrops(): void {
     });
   }
 }
+
+/** An image the browser cannot make anything of, which is then sent as the file it is. */
+class Undrawable extends Error {}
 
 function asDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -158,7 +168,7 @@ async function ready(file: File): Promise<Blob> {
   try {
     picture = await createImageBitmap(file);
   } catch {
-    throw new Error(`${name} is not an image that can be shown to agents.`);
+    throw new Undrawable(`${name} is not an image that can be shown to agents.`);
   }
   try {
     const longest = Math.max(picture.width, picture.height);
@@ -180,6 +190,15 @@ async function ready(file: File): Promise<Blob> {
   }
 }
 
+/** `file` as it is, if it is not empty and not over the limit. */
+function asIs(file: File): Blob {
+  const name = file.name || 'The file';
+  // A folder dropped from a browser comes as a file with nothing in it.
+  if (file.size === 0) throw new Error(`${name} is empty, or is a folder, and cannot be attached.`);
+  if (file.size > LARGEST_FILE) throw new Error(`${name} is too large: a file can be 10 MB at most.`);
+  return file;
+}
+
 /**
  * Keep `files`, to be sent with a prompt. Says which could not be kept, and why, in sentences
  * for the person.
@@ -191,10 +210,19 @@ export async function keepImages(files: File[]): Promise<{ kept: Image[]; proble
   for (const file of files) {
     try {
       if (!backend) throw new Error('Arbor is not connected.');
-      const address = await asDataUrl(await ready(file));
+      let blob: Blob | null = null;
+      // A picture is made ready; anything else, and a picture that cannot be drawn, goes as it is.
+      if (file.type.startsWith('image/') && file.type !== 'image/svg+xml') {
+        try {
+          blob = await ready(file);
+        } catch (error) {
+          if (!(error instanceof Undrawable)) throw error;
+        }
+      }
+      const address = await asDataUrl(blob ?? asIs(file));
       const image = await backend.keepImage(file.name, address.slice(address.indexOf(',') + 1));
       // It is already here: no need to ask for it back to show it.
-      if (!shown.has(image.id)) shown.set(image.id, Promise.resolve(address));
+      if (blob && isImage(image) && !shown.has(image.id)) shown.set(image.id, Promise.resolve(address));
       kept.push(image);
     } catch (error) {
       problems.push(error instanceof Error ? error.message : String(error));

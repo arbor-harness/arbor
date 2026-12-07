@@ -1,7 +1,7 @@
-//! Images brought in from outside the window: a file dragged out of a file manager, a
-//! screenshot on the clipboard, files copied in a file manager. Where the window is handed
-//! these itself the interface takes them from it; on Linux it is told only that something
-//! was pasted or where a dropped file is, so they are fetched here.
+//! Images and other files brought in from outside the window: a file dragged out of a file
+//! manager, a screenshot on the clipboard, files copied in a file manager. Where the window is
+//! handed these itself the interface takes them from it; on Linux it is told only that
+//! something was pasted or where a dropped file is, so they are fetched here.
 
 use std::path::Path;
 
@@ -11,36 +11,24 @@ use tauri::ipc::Response;
 /// kept, so this is well over what is kept.
 const LARGEST: u64 = 40 * 1024 * 1024;
 
-/// How the names of image files end.
-const ENDINGS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"];
-
-/// Whether `path` is called as an image file is.
-fn named_as_image(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ending| ending.to_str())
-        .is_some_and(|ending| {
-            ENDINGS
-                .iter()
-                .any(|known| ending.eq_ignore_ascii_case(known))
-        })
-}
-
-/// What is in the image file at `path`: one that was dropped on the window, or copied.
+/// What is in the file at `path`, an image or any other: one that was dropped on the window,
+/// or copied. Only a file is read, not a folder or anything else that has a path.
 #[tauri::command]
 pub async fn read_image_file(path: String) -> Result<Response, String> {
     let file = Path::new(&path);
     let name = file
         .file_name()
         .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
-    if !file.is_absolute() || !named_as_image(file) {
-        return Err(format!("{name} is not an image."));
+    if !file.is_absolute() {
+        return Err(format!("{name} is not a file."));
     }
     let unread = || format!("{name} could not be read.");
-    let size = std::fs::metadata(file).map_err(|_| unread())?.len();
-    if size > LARGEST {
-        return Err(format!(
-            "{name} is too large: an image can be 40 MB at most."
-        ));
+    let details = std::fs::metadata(file).map_err(|_| unread())?;
+    if !details.is_file() {
+        return Err(format!("{name} is not a file."));
+    }
+    if details.len() > LARGEST {
+        return Err(format!("{name} is too large: a file can be 40 MB at most."));
     }
     std::fs::read(file).map(Response::new).map_err(|_| unread())
 }
@@ -118,20 +106,48 @@ mod clipboard {
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_files_called_as_images_are_read() {
-        assert!(named_as_image(Path::new("/home/someone/Shot 1.PNG")));
-        assert!(named_as_image(Path::new("/tmp/a.jpeg")));
-        assert!(!named_as_image(Path::new("/home/someone/.ssh/id_ed25519")));
-        assert!(!named_as_image(Path::new("/tmp/png")));
+    /// What reading `path` came to: the error, if it was refused.
+    fn refused(path: &str) -> Option<String> {
+        tauri::async_runtime::block_on(read_image_file(path.to_owned())).err()
+    }
+
+    /// A folder of its own for a test, gone when the test is done with it.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(test: &str) -> Self {
+            let folder =
+                std::env::temp_dir().join(format!("arbor-brought-{test}-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            Self(folder)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
-    fn a_path_that_is_no_image_file_is_refused() {
-        let refused =
-            |path: &str| tauri::async_runtime::block_on(read_image_file(path.to_owned())).is_err();
-        assert!(refused("/etc/passwd"));
-        assert!(refused("shot.png"));
-        assert!(refused("/nowhere/at/all.png"));
+    fn any_file_is_read_whatever_it_is_called() {
+        let scratch = Scratch::new("any");
+        for name in ["report.pdf", "notes", "Shot 1.PNG"] {
+            let path = scratch.0.join(name);
+            std::fs::write(&path, "what is in it").unwrap();
+            assert_eq!(refused(&path.to_string_lossy()), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_path_that_is_no_file_is_refused() {
+        let scratch = Scratch::new("none");
+        assert_eq!(
+            refused("shot.png").as_deref(),
+            Some("shot.png is not a file.")
+        );
+        assert!(refused("/nowhere/at/all.png").is_some());
+        let folder = refused(&scratch.0.to_string_lossy()).unwrap();
+        assert!(folder.ends_with("is not a file."), "{folder}");
     }
 }

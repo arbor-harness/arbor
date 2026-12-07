@@ -52,7 +52,16 @@ impl State {
             return self.notify(NoticeLevel::Error, "A chat starts with something to say.");
         }
         let title = match title_of(text) {
-            title if title.is_empty() => "A chat about a picture".to_owned(),
+            title if title.is_empty() => {
+                if images
+                    .iter()
+                    .all(|image| images::media_type(&image.id).is_some())
+                {
+                    "A chat about a picture".to_owned()
+                } else {
+                    "A chat about a file".to_owned()
+                }
+            }
             title => title,
         };
         let cwd = match cwd.trim() {

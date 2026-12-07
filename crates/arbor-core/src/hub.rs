@@ -158,8 +158,8 @@ pub enum Command {
     SendMessage {
         id: u64,
         text: String,
-        /// Images to show the architect along with it, each kept already: see
-        /// [`crate::images::keep`].
+        /// Images to show the architect along with it, and other files to hand it, each kept
+        /// already: see [`crate::images::keep`].
         #[serde(default)]
         images: Vec<Image>,
     },
@@ -1035,9 +1035,9 @@ impl Hub {
         }
     }
 
-    /// Keep an image the person put in, given in base64 with what their file was called. What
-    /// comes back is what a message or a brief then carries. The error is a sentence for the
-    /// person.
+    /// Keep an image or other file the person put in, given in base64 with what their file was
+    /// called. What comes back is what a message or a brief then carries. The error is a
+    /// sentence for the person.
     pub async fn keep_image(&self, name: &str, data: &str) -> Result<Image, String> {
         images::keep(&self.images, name, data).await
     }
@@ -3554,9 +3554,8 @@ impl State {
                 );
                 for (text, images) in std::mem::take(&mut tracked.held) {
                     let with = match images.len() {
-                        0 => "",
-                        1 => " (with an image)",
-                        _ => " (with images)",
+                        0 => String::new(),
+                        _ => format!(" (with {})", images::counted(&images)),
                     };
                     tracked.run.notice(
                         NoticeLevel::Warn,
@@ -6836,13 +6835,15 @@ mod tests {
                                 0 => String::new(),
                                 _ => format!(" Shown: {}.", shown.join(", ")),
                             };
+                            // Asked to, it repeats the whole of what it was told.
+                            let repeated = match text.contains("say it all back") {
+                                true => text.as_str(),
+                                false => text.lines().next().unwrap_or_default(),
+                            };
                             say(AgentEvent::Text {
                                 item: format!("m{turn}"),
                                 kind: TextKind::Assistant,
-                                text: format!(
-                                    "Done: {}{seen}",
-                                    text.lines().next().unwrap_or_default()
-                                ),
+                                text: format!("Done: {repeated}{seen}"),
                                 parent: None,
                             });
                             finish();

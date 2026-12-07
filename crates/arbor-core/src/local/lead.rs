@@ -829,10 +829,12 @@ async fn session(
                 Some(AgentCommand::Interrupt | AgentCommand::SetModel { .. }) => continue,
             },
         };
+        // Only images are shown: a file that is not one is in the words already, as where it is
+        // kept, and is read from there like any other.
         if !prompt.images.is_empty() {
             say(AgentEvent::Notice {
                 level: NoticeLevel::Warn,
-                text: "A local lead is not shown images, so it was given the words alone."
+                text: "A local lead is not shown images, so it was told only where they are kept."
                     .to_owned(),
             });
         }

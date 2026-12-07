@@ -8,7 +8,7 @@ use std::time::Instant;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
-use crate::agent::{AgentController, AgentSpec, Attached, Prompt, Provider, Role, Stage};
+use crate::agent::{AgentController, AgentSpec, Prompt, Provider, Role, Stage};
 use crate::event::TextKind;
 use crate::event::{
     AgentEvent, NoticeLevel, PermissionRequest, RateLimit, SessionInfo, TurnSummary,
@@ -487,10 +487,12 @@ impl Run {
                     };
                     let mut part = format!("{who}:\n{}", clip(text, MESSAGE));
                     // Seen by the architect it was sent to, and not passed on here.
-                    match images.len() {
-                        0 => {}
-                        1 => part.push_str("\n[An image was sent with this.]"),
-                        many => part.push_str(&format!("\n[{many} images were sent with this.]")),
+                    if !images.is_empty() {
+                        let were = if images.len() == 1 { "was" } else { "were" };
+                        part.push_str(&format!(
+                            "\n[{} {were} sent with this.]",
+                            images::capitalised(&images::counted(images))
+                        ));
                     }
                     parts.push(part);
                 }
@@ -619,23 +621,23 @@ impl Run {
         self.send_shown(text, &[], Path::new(""))
     }
 
-    /// Send a message to the root agent with `images`, which are kept in `folder`. The agent
-    /// is shown them, and told where each is as a file.
+    /// Send a message to the root agent with `images`, images and other files kept in
+    /// `folder`. The agent is shown the images, and told where each of them all is as a file.
     pub fn send_shown(&mut self, text: &str, images: &[Image], folder: &Path) -> bool {
         let Some(control) = &self.control else {
             return false;
         };
-        let attached: Vec<Attached> = images
+        let handed: Vec<images::Handed> = images
             .iter()
-            .filter_map(|image| images::attached(folder, &image.id))
+            .filter_map(|image| images::handed(folder, image))
             .collect();
-        if attached.is_empty() {
+        if handed.is_empty() {
             control.prompt(text);
         } else {
-            let told = images::told(&attached);
+            let told = images::told(&handed);
             control.prompt(Prompt {
                 text: format!("{text}\n\n{told}").trim().to_owned(),
-                images: attached,
+                images: handed.iter().filter_map(images::Handed::shown).collect(),
             });
         }
         self.tree

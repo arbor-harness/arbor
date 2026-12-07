@@ -17,7 +17,7 @@ pub enum Entry {
     User {
         text: String,
         from: Sender,
-        /// The images sent along with it.
+        /// The images and other files sent along with it.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         images: Vec<Image>,
     },
@@ -113,7 +113,7 @@ impl Transcript {
         self.push_shown(text, from, Vec::new());
     }
 
-    /// A message, with the images that went along with it.
+    /// A message, with the images and other files that went along with it.
     pub fn push_shown(&mut self, text: impl Into<String>, from: Sender, images: Vec<Image>) {
         self.push(Entry::User {
             text: text.into(),

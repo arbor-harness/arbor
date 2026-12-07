@@ -36,17 +36,17 @@ export interface Backend {
   readDocument(folder: string, path: string): Promise<DocumentFile>;
   /** What changed in the git repository `folder` is in. */
   readChanges(folder: string, scope: ChangeScope): Promise<Changes>;
-  /** Keep an image, given in base64 with what its file was called, to send with a prompt. */
+  /** Keep a file, an image or any other, given in base64 with what it was called, to send with a prompt. */
   keepImage(name: string, data: string): Promise<Image>;
-  /** A kept image, as a `data:` address that can be shown. */
+  /** A kept image (not any other kind of file), as a `data:` address that can be shown. */
   readImage(image: string): Promise<string>;
   /** A feature's conversation as a story: who said what, the reports, the notes. */
   readStory(card: number): Promise<StoryLine[]>;
   /** What a feature's agents used, by agent and by model; every feature's with no card. */
   readSpend(card: number | null): Promise<FeatureSpend[]>;
   /**
-   * Images from outside the window, which the desktop's window is not always handed itself:
-   * the image file at a path, the image on the clipboard (empty if there is none), the paths
+   * Files from outside the window, which the desktop's window is not always handed itself:
+   * the file at a path (an image or any other), the image on the clipboard (empty if there is none), the paths
    * of the files copied to the clipboard, and being told of files dropped on the window, with
    * where in it they were dropped.
    */

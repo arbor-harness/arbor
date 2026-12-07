@@ -149,7 +149,8 @@ pub struct Card {
     pub title: String,
     /// The feature, in the person's words. This is what the architect is asked to build.
     pub description: String,
-    /// The images that go with the description, shown to the architect along with it.
+    /// The images and other files that go with the description, handed to the architect along
+    /// with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Image>,
     pub column: Column,
@@ -442,7 +443,7 @@ pub struct CardDraft {
     pub title: String,
     #[serde(default)]
     pub description: String,
-    /// The images that go with the description: see [`Card::images`].
+    /// The images and other files that go with the description: see [`Card::images`].
     #[serde(default)]
     pub images: Vec<Image>,
     pub cwd: String,

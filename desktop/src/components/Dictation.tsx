@@ -4,7 +4,7 @@
 import { Check, Download, Mic, RefreshCw, Square } from 'lucide-react';
 import { type ReactNode, type Ref, type TextareaHTMLAttributes, useCallback, useEffect, useRef, useState } from 'react';
 import { DICTATION_HERE, chosenModel, dictationProblem, insertSpoken, megabytes, registerField, useDictation, whenSaid } from '../dictation';
-import { DROPPED, carriesFiles, carriesPaths, fetchesImages, imagePaths, imagesAt, imagesIn, imagesPasted } from '../images';
+import { DROPPED, carriesFiles, carriesPaths, fetchesFiles, filePaths, filesAt, filesIn, filesPasted } from '../images';
 import type { Image, VoiceModel } from '../types';
 import { AttachButton, Thumbnails, useAttaching } from './Images';
 import { Modal } from './Dialogs';
@@ -27,11 +27,11 @@ interface SpeechAreaProps extends Omit<TextareaHTMLAttributes<HTMLTextAreaElemen
   ref?: Ref<HTMLTextAreaElement>;
   /** Shown beside the microphone, such as a send button. */
   children?: ReactNode;
-  /** The images that go with the text. Given with `onImages`, the box takes images too. */
+  /** The images and other files that go with the text. Given with `onImages`, the box takes files too. */
   images?: Image[];
-  /** Called with the whole new list when an image is added or taken out. */
+  /** Called with the whole new list when a file is added or taken out. */
   onImages?(images: Image[]): void;
-  /** Called as images start and finish being added: until they have, they cannot be sent. */
+  /** Called as files start and finish being added: until they have, they cannot be sent. */
   onAttaching?(busy: boolean): void;
 }
 
@@ -43,7 +43,7 @@ let made = 0;
  * into, the words made out so far are written into it where the caret was, and rewritten as
  * more is said.
  *
- * Given `onImages`, it takes images as well: from a button beside the microphone, pasted into
+ * Given `onImages`, it takes files as well: from a button beside the microphone, pasted into
  * the text, or dropped onto it. They are shown above the text, small.
  */
 export function SpeechArea({ value, onValue, onSaidAway, ref, children, className = '', onKeyDown, onPaste, placeholder, readOnly, images, onImages, onAttaching, ...rest }: SpeechAreaProps) {
@@ -135,7 +135,7 @@ export function SpeechArea({ value, onValue, onSaidAway, ref, children, classNam
     if (active && talk.current) say(partial);
   }, [active, partial, say]);
 
-  // Held over and dropped on the whole of the box, the images already in it included.
+  // Held over and dropped on the whole of the box, the files already in it included.
   const drops = {
     onDragOver: (event) => {
       if (!onImages || !(carriesFiles(event.dataTransfer) || carriesPaths(event.dataTransfer))) return;
@@ -149,9 +149,9 @@ export function SpeechArea({ value, onValue, onSaidAway, ref, children, classNam
     onDrop: (event) => {
       setDropping(false);
       if (!onImages || !carriesFiles(event.dataTransfer)) return;
-      // Never let a dropped file take the window over, image or not.
+      // Never let a dropped file take the window over.
       event.preventDefault();
-      void attaching.add(imagesIn(event.dataTransfer));
+      void attaching.add(filesIn(event.dataTransfer));
     },
   } satisfies React.HTMLAttributes<HTMLDivElement>;
 
@@ -165,7 +165,7 @@ export function SpeechArea({ value, onValue, onSaidAway, ref, children, classNam
     if (!element) return;
     const dropped = (event: Event) => {
       setDropping(false);
-      void add.current(imagesAt((event as CustomEvent<string[]>).detail));
+      void add.current(filesAt((event as CustomEvent<string[]>).detail));
     };
     element.addEventListener(DROPPED, dropped);
     return () => element.removeEventListener(DROPPED, dropped);
@@ -189,9 +189,9 @@ export function SpeechArea({ value, onValue, onSaidAway, ref, children, classNam
         placeholder={active ? 'Listening…' : placeholder}
         onChange={(event) => onValue(event.target.value)}
         onPaste={(event) => {
-          // An image on its own is taken as one. Copied along with text, as from a document,
+          // A file on its own is taken as one. Copied along with text, as from a document,
           // the text is what was meant.
-          const files = onImages && !event.clipboardData.types.includes('text/plain') ? imagesIn(event.clipboardData) : [];
+          const files = onImages && !event.clipboardData.types.includes('text/plain') ? filesIn(event.clipboardData) : [];
           if (files.length > 0) {
             event.preventDefault();
             void attaching.add(files);
@@ -201,10 +201,10 @@ export function SpeechArea({ value, onValue, onSaidAway, ref, children, classNam
           // at all, and files copied in a file manager as their paths. Either is looked for
           // on the clipboard itself, and paths that were only ever text are put in as text.
           const text = event.clipboardData.getData('text/plain');
-          if (onImages && fetchesImages() && (!text || imagePaths(text).length > 0)) {
+          if (onImages && fetchesFiles() && (!text || filePaths(text).length > 0)) {
             event.preventDefault();
             const into = event.currentTarget;
-            void attaching.add(imagesPasted()).then((any) => {
+            void attaching.add(filesPasted()).then((any) => {
               if (any || !text || document.activeElement !== into) return;
               // As a paste would have: over what is selected, and undone the same way.
               document.execCommand('insertText', false, text);

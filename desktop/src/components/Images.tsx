@@ -1,20 +1,33 @@
-// Images that go with a prompt: the row of small ones beside what is typed or was said, the
-// button that adds one, and the look at one in full.
+// Files that go with a prompt: the row of small images and file names beside what is typed or
+// was said, the button that adds them, and the look at one image in full.
 
-import { ImagePlus, ImageOff, X } from 'lucide-react';
+import { FileText, ImageOff, Paperclip, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { MOST, keepImages, useShown, withImages } from '../images';
+import { MOST, isImage, keepImages, useShown, withImages } from '../images';
 import type { Image } from '../types';
 import { Modal } from './Dialogs';
 import { Spinner } from './ui';
 
-/** A row of small images. Pressing one shows it in full; with `onRemove`, each can be taken out. */
+/** A row of small images and file names. Pressing an image shows it in full; with `onRemove`, each can be taken out. */
 export function Thumbnails({ images, onRemove, busy = false, className = '' }: { images: Image[]; onRemove?(image: Image): void; busy?: boolean; className?: string }) {
   const [looking, setLooking] = useState<Image | null>(null);
   if (images.length === 0 && !busy) return null;
   return (
     <div className={`thumbs ${className}`}>
-      {images.map((image) => (
+      {images.map((image) =>
+        !isImage(image) ? (
+          <span className="thumb thumb-file" key={image.id}>
+            <FileText size={15} className="thumb-file-icon" />
+            <span className="thumb-file-name" title={image.name || 'File'}>
+              {image.name || 'File'}
+            </span>
+            {onRemove && (
+              <button type="button" className="thumb-remove" aria-label={`Remove ${image.name || 'the file'}`} title="Remove" onClick={() => onRemove(image)}>
+                <X size={11} strokeWidth={2.6} />
+              </button>
+            )}
+          </span>
+        ) : (
         <span className="thumb" key={image.id}>
           <button type="button" className="thumb-look" title={image.name || 'Image'} aria-label={`Look at ${image.name || 'the image'}`} onClick={() => setLooking(image)}>
             <Picture image={image} />
@@ -25,9 +38,10 @@ export function Thumbnails({ images, onRemove, busy = false, className = '' }: {
             </button>
           )}
         </span>
-      ))}
+        ),
+      )}
       {busy && (
-        <span className="thumb thumb-busy" aria-label="Adding an image">
+        <span className="thumb thumb-busy" aria-label="Adding a file">
           <Spinner size={14} />
         </span>
       )}
@@ -53,7 +67,7 @@ function Picture({ image }: { image: Image }) {
   return <img src={address} alt={image.name || 'Attached image'} draggable={false} />;
 }
 
-/** The button that adds images from files. */
+/** The button that adds files. */
 export function AttachButton({ onFiles, disabled }: { onFiles(files: File[]): void; disabled?: boolean }) {
   const input = useRef<HTMLInputElement>(null);
   return (
@@ -61,7 +75,6 @@ export function AttachButton({ onFiles, disabled }: { onFiles(files: File[]): vo
       <input
         ref={input}
         type="file"
-        accept="image/*"
         multiple
         hidden
         onChange={(event) => {
@@ -74,21 +87,21 @@ export function AttachButton({ onFiles, disabled }: { onFiles(files: File[]): vo
       <button
         type="button"
         className="mic attach"
-        title="Add an image (or paste one, or drop one here)"
-        aria-label="Add an image"
+        title="Attach files (or paste them, or drop them here)"
+        aria-label="Attach files"
         disabled={disabled}
         // Keep the caret where it is.
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => input.current?.click()}
       >
-        <ImagePlus size={15} />
+        <Paperclip size={15} />
       </button>
     </>
   );
 }
 
 /**
- * Adding images to the ones that go with a prompt. `add` keeps the files and hands back the
+ * Adding files to the ones that go with a prompt. `add` keeps the files and hands back the
  * longer list through `onImages`; `busy` is true while any are on their way, and `problem`
  * says what could not be added.
  */
@@ -112,7 +125,7 @@ export function useAttaching(images: Image[], onImages: ((images: Image[]) => vo
       const files = await from;
       if (files.length === 0) return false;
       const room = MOST - latest.current.images.length;
-      const over = `No more than ${MOST} images go with one prompt.`;
+      const over = `No more than ${MOST} files go with one prompt.`;
       if (room <= 0) {
         if (here.current) setProblem(over);
         return true;

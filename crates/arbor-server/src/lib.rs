@@ -347,8 +347,8 @@ fn voice_command(served: &Served, command: Value) -> Result<Value, String> {
 /// the same pair for dictation, `voice_status` and `voice`, and
 /// `{"id": n, "method": "read_document", "folder": …, "path": …}` for a Markdown file, and
 /// `{"id": n, "method": "read_changes", "folder": …, "scope": …}` for what changed in a folder.
-/// An image goes in with `{"id": n, "method": "keep_image", "name": …, "data": …}`, in base64,
-/// and is read back with `{"id": n, "method": "read_image", "image": …}`.
+/// An image or other file goes in with `{"id": n, "method": "keep_image", "name": …, "data": …}`,
+/// in base64, and an image is read back with `{"id": n, "method": "read_image", "image": …}`.
 /// `{"id": n, "method": "read_story", "card": …}` reads a feature's conversation as a story.
 /// `{"id": n, "method": "read_spend", "card": …}` reads what a feature's agents used, and every
 /// feature's when no card is named.

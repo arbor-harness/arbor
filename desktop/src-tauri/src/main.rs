@@ -46,8 +46,8 @@ async fn read_document(
     arbor_core::document::read(&folder, &path).await
 }
 
-/// Keep an image the person put in with what they said: `data` is it in base64, `name` what
-/// their file was called.
+/// Keep an image or other file the person put in with what they said: `data` is it in base64,
+/// `name` what their file was called.
 #[tauri::command]
 async fn keep_image(
     hub: tauri::State<'_, Hub>,

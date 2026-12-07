@@ -3855,7 +3855,7 @@ select:focus {
 
 /* ------------------------------------------------------- images that go with a prompt */
 
-/* A box that takes images: the ones in it, small, above what is typed. */
+/* A box that takes files: the ones in it, small, above what is typed. */
 .prompt-box {
   display: flex;
   flex-direction: column;
@@ -3895,6 +3895,26 @@ select:focus {
   border: 1px solid var(--border-strong);
   background: var(--bg-raised);
   color: var(--text-3);
+}
+/* A file that is not an image: its name in the place a small picture would be. */
+.thumb.thumb-file {
+  justify-content: flex-start;
+  gap: 6px;
+  width: auto;
+  max-width: 14rem;
+  padding: 0 10px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.thumb-file-icon {
+  flex: none;
+  color: var(--text-3);
+}
+.thumb-file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .thumb-look {
   display: flex;
