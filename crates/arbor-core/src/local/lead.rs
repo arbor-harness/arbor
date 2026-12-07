@@ -791,6 +791,7 @@ async fn session(
         format!("{}-{}", id, new_id().rsplit('-').next().unwrap_or_default()),
     );
     hands.servers = servers;
+    hands.attachments = spec.attachments.clone();
     // The person can change what it may do while it works, a turn under way included.
     let (permit, permitted) = watch::channel(spec.permission_mode);
     hands.repermitted = Some(permitted);

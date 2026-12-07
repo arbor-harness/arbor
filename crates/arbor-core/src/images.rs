@@ -14,7 +14,7 @@
 //! write whatever one likes wherever one likes on the machine, nor to read it back.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -118,6 +118,26 @@ pub fn kept_name(id: &str) -> bool {
         && ending
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'z'))
+}
+
+/// Whether `path` is that of a file kept in `folder`: directly in it, by a name [`keep`]
+/// gives. Taken as written, never through the file system, so that no `..`, link or the like
+/// can lead out of the folder. An agent reads such a file without being asked, as the person
+/// handed it over.
+pub fn is_kept(folder: &Path, path: &str) -> bool {
+    let path = Path::new(path);
+    path.is_absolute()
+        && path.components().all(|part| {
+            matches!(
+                part,
+                Component::Prefix(_) | Component::RootDir | Component::Normal(_)
+            )
+        })
+        && path.parent() == Some(folder)
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(kept_name)
 }
 
 /// What kind of image `id` names, if it is the name [`keep`] gives an image. Nothing for any

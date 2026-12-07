@@ -48,6 +48,10 @@ pub struct AgentSpec {
     /// for a CLI whose agent would not otherwise know what it can ask for.
     #[serde(default)]
     pub models: Vec<ModelChoice>,
+    /// The folder the files the person attaches are kept in, which the agent is told the
+    /// paths into. Reading one of them is never asked about: the person handed it over.
+    #[serde(default)]
+    pub attachments: Option<PathBuf>,
 }
 
 /// One step in the order a team works in. The workers of a stage work side by side; the stages
@@ -325,6 +329,7 @@ impl AgentSpec {
             outside: Vec::new(),
             stages: Vec::new(),
             models: Vec::new(),
+            attachments: None,
         }
     }
 }

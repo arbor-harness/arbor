@@ -43,6 +43,11 @@ async fn images_go_to_the_architect_with_the_brief_and_with_a_message() {
     });
     let card = f.card_in(Column::Review).await;
     assert_eq!(card.images, vec![sketch.clone()]);
+    // The architect knows where the files the person attaches are, to read them unasked.
+    assert_eq!(
+        f.spawned.lock().unwrap()[0].attachments.as_deref(),
+        Some(f.dir.path().join("images").as_path())
+    );
 
     // The brief is in the terminal with its image, and the architect was shown it: the
     // pretend one says what it was shown, and repeats the first line of what it was told.

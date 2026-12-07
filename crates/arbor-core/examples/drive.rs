@@ -8,7 +8,8 @@
 //! Options: `--cwd DIR`, `--model NAME`, `--mode default|accept-edits|plan|bypass`,
 //! `--allow` or `--deny` (how to answer approvals; without either the first one ends the run),
 //! `--role name=model=description=instructions` (repeatable), `--instructions TEXT`,
-//! `--resume ID`, `--fork`, `--ephemeral`, `--wire-log DIR`, `--bin PATH`,
+//! `--attachments DIR` (the folder of attached files, read without asking), `--resume ID`,
+//! `--fork`, `--ephemeral`, `--wire-log DIR`, `--bin PATH`,
 //! `--codex-config key=value` (repeatable), `--allow-api-key`, `--interrupt-after SECONDS`,
 //! `--then TEXT` (a second message, sent when the first turn ends), `--linger SECONDS` (keep
 //! the agent for a while after its last turn, to see what its sub-agents go on to do),
@@ -77,6 +78,7 @@ async fn main() {
                 });
             }
             "--instructions" => spec.instructions = Some(value()),
+            "--attachments" => spec.attachments = Some(PathBuf::from(value())),
             "--resume" => spec.resume = Some(value()),
             "--fork" => spec.fork = true,
             "--ephemeral" => spec.ephemeral = true,

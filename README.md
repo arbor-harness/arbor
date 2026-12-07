@@ -842,8 +842,10 @@ handed them inside the message, Codex is pointed at the files. Any other file is
 architect is told where it is kept, beside the name it had, and reads it from there as it would
 any file. A feature's images and files go with its description when it starts. Workers are not
 shown what the architect is shown, so the architect is told where each image is as a file too,
-and can point a worker at one, or at any of the files. In the architect's terminal they sit
-under what was said with them; press an image to see it in full.
+and can point a worker at one, or at any of the files. An agent reading one of them is never
+asked about, whatever the feature lets its agents do, since the person handed it over; anything
+else it does there is asked about as ever. In the architect's terminal they sit under what was
+said with them; press an image to see it in full.
 
 Whether something is an image goes by what is in it, not by what it is called. PNG, JPEG, GIF
 and WebP are taken as they are. Anything else the window can draw is redrawn as a PNG, and one

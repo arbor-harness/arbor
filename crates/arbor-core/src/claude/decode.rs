@@ -9,6 +9,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
@@ -68,6 +69,8 @@ pub(crate) struct Decoder {
     unreachable: HashSet<String>,
     /// Where the servers this agent was given are, to be kept out of what is shown of it.
     addresses: Addresses,
+    /// The folder of files the person attached, which the agent reads without being asked.
+    attachments: Option<PathBuf>,
     next_id: u64,
 }
 
@@ -104,6 +107,7 @@ impl Decoder {
                 .map(|server| server.name.clone())
                 .collect(),
             addresses: Addresses::of(&spec.tool_servers),
+            attachments: spec.attachments.clone(),
             ..Self::default()
         }
     }
@@ -659,6 +663,17 @@ impl Decoder {
                         "message": "Interactive question forms are not available in this client. \
                                     Ask the question in plain text and wait for the reply.",
                     });
+                    out.replies.push(control_success(request_id, decision));
+                    return;
+                }
+                let attached = |folder: &PathBuf| {
+                    input["file_path"]
+                        .as_str()
+                        .is_some_and(|path| crate::images::is_kept(folder, path))
+                };
+                if tool == "Read" && self.attachments.as_ref().is_some_and(attached) {
+                    // A file the person attached: they handed it over to be read.
+                    let decision = json!({ "behavior": "allow", "updatedInput": input });
                     out.replies.push(control_success(request_id, decision));
                     return;
                 }
@@ -1668,6 +1683,64 @@ mod tests {
             &mut out,
         );
         assert_eq!(allowed(&out), ["r2"]);
+    }
+
+    /// A request to use one of Claude Code's own tools on `input`.
+    fn using(id: &str, tool: &str, input: Value) -> Value {
+        json!({
+            "type": "control_request",
+            "request_id": id,
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": tool,
+                "input": input,
+                "tool_use_id": format!("toolu_{id}"),
+            },
+        })
+    }
+
+    #[test]
+    fn reading_a_file_the_person_attached_is_not_asked_about() {
+        let mut decoder = Decoder::new(&AgentSpec {
+            attachments: Some("/data/arbor/images".into()),
+            ..AgentSpec::new("/work")
+        });
+        let kept = "/data/arbor/images/0123456789abcdef0123456789abcdef.pdf";
+        let out = feed(&mut decoder, using("r1", "Read", json!({ "file_path": kept })));
+        assert_eq!(allowed(&out), ["r1"]);
+        assert_eq!(
+            out.replies[0]["response"]["response"]["updatedInput"],
+            json!({ "file_path": kept })
+        );
+        assert!(out.events.is_empty());
+
+        // Anything else is asked about as ever: another folder, a way out of this one, a name
+        // Arbor never gives, a file inside a folder within it, and anything but reading.
+        for (id, tool, path) in [
+            ("r2", "Read", "/data/arbor/board.json"),
+            ("r3", "Read", "/data/arbor/images/../board.json"),
+            (
+                "r4",
+                "Read",
+                "/data/arbor/images/../images/0123456789abcdef0123456789abcdef.pdf",
+            ),
+            ("r6", "Read", "/data/arbor/images/notes.txt"),
+            ("r7", "Read", "/data/arbor/images/sub/0123456789abcdef0123456789abcdef.pdf"),
+            ("r8", "Read", "images/0123456789abcdef0123456789abcdef.pdf"),
+            ("r9", "Write", kept),
+            ("r10", "Edit", kept),
+        ] {
+            let out = feed(&mut decoder, using(id, tool, json!({ "file_path": path })));
+            assert!(allowed(&out).is_empty(), "{tool} {path}");
+            assert_eq!(asked(&out).len(), 1, "{tool} {path}");
+        }
+
+        // An agent not told of the folder asks even for those.
+        let out = feed(
+            &mut Decoder::new(&AgentSpec::new("/work")),
+            using("r11", "Read", json!({ "file_path": kept })),
+        );
+        assert_eq!(asked(&out).len(), 1);
     }
 
     #[test]

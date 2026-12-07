@@ -2715,6 +2715,8 @@ impl State {
             }
         }
         let mut spec = card.spec();
+        // The files the person attaches are read without asking them again.
+        spec.attachments = Some(images::folder(&self.config.store));
         // A local model that leads has no sub-agents of its own: every worker is reached
         // through Arbor, the ones of its own on a local model.
         if let Some(lead) = &lead_model {
@@ -5127,6 +5129,8 @@ impl State {
             permission_mode: card.permission_mode,
             instructions: Some(standing),
             ephemeral: true,
+            // The architect may pass on the paths of files the person attached.
+            attachments: Some(images::folder(&self.config.store)),
             ..AgentSpec::new(card.place())
         };
         let agent = match provider.spawn(&spec) {
@@ -5584,6 +5588,7 @@ impl State {
         spec.fork = true;
         spec.ephemeral = true;
         spec.permission_mode = PermissionMode::Plan;
+        spec.attachments = Some(images::folder(&self.config.store));
         let copy = Caller {
             card: target.id,
             generation: 0,

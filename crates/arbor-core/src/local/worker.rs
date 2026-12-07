@@ -71,6 +71,8 @@ pub struct Job {
     pub servers: Vec<ToolServer>,
     /// What to say of the ones it goes without, a sentence each.
     pub without: Vec<String>,
+    /// The folder of files the person attached, which it reads without asking.
+    pub attachments: Option<PathBuf>,
 }
 
 /// What bounds a task.
@@ -421,6 +423,8 @@ pub(super) struct Hands {
     pub tool_uses: u64,
     /// The tool servers the person set up, as far as they could be reached.
     pub servers: Servers,
+    /// The folder of files the person attached, which it reads without asking.
+    pub attachments: Option<PathBuf>,
     /// How many blocks of text and tool calls have been told, for giving each a name.
     blocks: u64,
     /// The question to the person that is waiting for its answer.
@@ -450,6 +454,7 @@ impl Hands {
             job.id.clone(),
         );
         hands.parent = Some(job.id.clone());
+        hands.attachments = job.attachments.clone();
         hands
     }
 
@@ -485,6 +490,7 @@ impl Hands {
             tokens_out: 0,
             tool_uses: 0,
             servers: Servers::default(),
+            attachments: None,
             blocks: 0,
             asking: None,
             plain: false,
@@ -879,6 +885,15 @@ impl Hands {
             (PermissionMode::Bypass, _) => Leave::Go,
             (_, Action::Run { command }) if only_looks(command) => Leave::Go,
             (_, Action::Read { path, .. }) if within(path) => Leave::Go,
+            // A file the person attached: they handed it over to be read.
+            (_, Action::Read { path, .. })
+                if self
+                    .attachments
+                    .as_deref()
+                    .is_some_and(|folder| crate::images::is_kept(folder, path.trim())) =>
+            {
+                Leave::Go
+            }
             (PermissionMode::Plan, Action::Read { .. }) => Leave::Ask,
             (PermissionMode::Plan, _) => Leave::Refused(
                 "This is not allowed here: the feature is set to change nothing. Only looking is.",
@@ -2288,6 +2303,7 @@ mod tests {
                 instructions: None,
                 servers: Vec::new(),
                 without: Vec::new(),
+                attachments: None,
             }
         }
 
@@ -2606,6 +2622,45 @@ mod tests {
         assert_eq!(leave(AcceptEdits, &edits), Leave::Go);
         assert_eq!(leave(AcceptEdits, &writes_out), Leave::Ask);
         assert_eq!(leave(AcceptEdits, &acts), Leave::Ask);
+    }
+
+    #[tokio::test]
+    async fn a_file_the_person_attached_is_read_without_asking_and_nothing_more() {
+        let bench = set_up(Vec::new());
+        let leave = |permission, action: &Action| {
+            let (events, _) = mpsc::unbounded_channel();
+            let http = chat::client().unwrap();
+            let job = Job {
+                attachments: Some("/data/arbor/images".into()),
+                ..bench.job(permission)
+            };
+            Hands::new(http, &job, events, Answers::default()).leave_for(action)
+        };
+        let read = |path: &str| Action::Read {
+            path: path.into(),
+            from_line: 1,
+            lines: 1,
+        };
+        let kept = "/data/arbor/images/0123456789abcdef0123456789abcdef.pdf";
+        for mode in [
+            PermissionMode::Default,
+            PermissionMode::AcceptEdits,
+            PermissionMode::Plan,
+        ] {
+            assert_eq!(leave(mode, &read(kept)), Leave::Go);
+            for elsewhere in [
+                "/data/arbor/board.json",
+                "/data/arbor/images/../board.json",
+                "/data/arbor/images/notes.txt",
+            ] {
+                assert_eq!(leave(mode, &read(elsewhere)), Leave::Ask, "{elsewhere}");
+            }
+        }
+        let writes = Action::Write {
+            path: kept.into(),
+            content: String::new(),
+        };
+        assert_eq!(leave(PermissionMode::AcceptEdits, &writes), Leave::Ask);
     }
 
     #[tokio::test]

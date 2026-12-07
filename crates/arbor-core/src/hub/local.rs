@@ -19,6 +19,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use super::{Caller, Change, Message, State, now_ms};
 use crate::agent::{PermissionMode, Role};
 use crate::event::{NoticeLevel, SubagentOutcome};
+use crate::images;
 use crate::library::LibraryAgent;
 use crate::local::chat::{self, Endpoint};
 use crate::local::find::{self, Found, Tried};
@@ -387,6 +388,7 @@ impl State {
             instructions: Some(agent.instructions.clone()),
             servers,
             without,
+            attachments: Some(images::folder(&self.config.store)),
         };
         Ok((http, job, model.name.clone()))
     }
@@ -1022,6 +1024,7 @@ impl State {
             instructions: worker.map(|worker| worker.instructions.clone()),
             servers,
             without,
+            attachments: Some(images::folder(&self.config.store)),
         };
         let (name, called) = (model.name.clone(), model.model.clone());
         let who = worker.map(|worker| worker.name.clone());
