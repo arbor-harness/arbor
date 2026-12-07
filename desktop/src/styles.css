@@ -4828,6 +4828,10 @@ select:focus {
   font-weight: 600;
   border-bottom: 0;
 }
+.spend-table tr:not(.spend-of-model) td.spend-cost {
+  font-weight: 600;
+  color: var(--text);
+}
 .spend-table td.spend-saved {
   color: var(--green);
 }

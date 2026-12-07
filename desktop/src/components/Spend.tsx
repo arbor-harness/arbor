@@ -617,6 +617,9 @@ export function Spend() {
                   </Th>
                   <th />
                   <th>Models</th>
+                  <Th sort={sort} by="cost" title={AT_LIST}>
+                    Cost
+                  </Th>
                   <Th sort={sort} by="workers" title="How many workers the architect handed work to, and their share of the cost">
                     Workers
                   </Th>
@@ -638,16 +641,14 @@ export function Spend() {
                   <Th sort={sort} by="saved" title={SAVED}>
                     Cache saved
                   </Th>
-                  <Th sort={sort} by="cost" title={AT_LIST}>
-                    Cost
-                  </Th>
                 </tr>
               </thead>
               <tbody>
                 {sorted.map((row) => {
                   const where = row.of?.where;
                   const go = where === 'board' ? () => open({ kind: 'feature', card: row.id }) : where === 'archive' ? () => open({ kind: 'archive', card: row.id }) : where === 'chat' ? () => open({ kind: 'chat', card: row.id }) : undefined;
-                  // A line for the feature, and under it one for each model where it used several.
+                  // A line for the feature, and under it one for each model where it used several. The cost
+                  // stands beside the model's name, where it is seen without scrolling the table across.
                   const cells = (of: Sum) => {
                     const split = of.unsplit === 0 || of.cache_read > 0;
                     const net = saved(of);
@@ -667,7 +668,6 @@ export function Spend() {
                         <td className="num">{count(of.output)}</td>
                         <td className="num">{split ? fromCache(of) : '–'}</td>
                         <td className={`num ${net !== null && net < 0 ? 'spend-lost' : 'spend-saved'}`}>{signed(net)}</td>
-                        <td className="num">{dollars(of.cost)}</td>
                       </>
                     );
                   };
@@ -685,6 +685,7 @@ export function Spend() {
                           <Bar of={row.total} whole={whole} />
                         </td>
                         <td className="mono spend-models">{several ? `${row.models.length} models` : (shortModel(row.models[0]?.model) ?? 'not known')}</td>
+                        <td className="num spend-cost">{dollars(row.total.cost)}</td>
                         <td className="num">{row.workerCount > 0 ? `${row.workerCount} · ${share(row.workers.cost ?? 0, row.total.cost ?? 0)}` : '–'}</td>
                         {cells(row.total)}
                       </tr>
@@ -696,6 +697,7 @@ export function Spend() {
                               <Bar of={of} whole={whole} />
                             </td>
                             <td className="mono spend-models">{shortModel(model) ?? 'not known'}</td>
+                            <td className="num spend-cost">{dollars(of.cost)}</td>
                             <td className="num">{of.requests > 0 ? `${of.requests.toLocaleString()} requests` : ''}</td>
                             {cells(of)}
                           </tr>
