@@ -1,4 +1,5 @@
 import { Menu, TriangleAlert } from 'lucide-react';
+import { useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { AccountsDialog } from './components/Accounts';
 import { Archive } from './components/Archive';
 import { Spend } from './components/Spend';
@@ -21,7 +22,77 @@ import { Button, Spinner } from './components/ui';
 import { onThisMachine } from './api';
 import { useStore } from './store';
 
+/** Where the sidebar's width is kept from one start of Arbor to the next. */
+const SIDE_WIDTH = 'arbor.sideWidth';
+/** How wide the sidebar is until it is dragged. The same number is in styles.css. */
+const SIDE_DEFAULT = 244;
+const SIDE_MIN = 190;
+const SIDE_MAX = 560;
+
+function rememberedSideWidth(): number | null {
+  try {
+    const kept = Number(localStorage.getItem(SIDE_WIDTH));
+    return Number.isFinite(kept) && kept > 0 ? Math.min(SIDE_MAX, Math.max(SIDE_MIN, kept)) : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberSideWidth(width: number | null): void {
+  try {
+    if (width === null) localStorage.removeItem(SIDE_WIDTH);
+    else localStorage.setItem(SIDE_WIDTH, String(Math.round(width)));
+  } catch {
+    // Nowhere to keep it: the sidebar is its usual width again next time.
+  }
+}
+
+/** The sidebar's width, set by dragging its right edge and kept. Null until it is dragged. */
+function useSideWidth() {
+  const [width, setWidth] = useState<number | null>(rememberedSideWidth);
+  /** No wider than half the window, so the page beside it always has room. */
+  const fit = (wanted: number) => Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, Math.min(wanted, window.innerWidth / 2))));
+  const start = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    // The sidebar starts at the window's left edge, so its width is where the pointer is, less
+    // how far into the handle the pointer took hold.
+    const grip = event.clientX - handle.getBoundingClientRect().left - handle.offsetWidth / 2;
+    let now = width;
+    const move = (e: PointerEvent) => {
+      now = fit(e.clientX - grip);
+      setWidth(now);
+    };
+    const end = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', end);
+      handle.removeEventListener('pointercancel', end);
+      document.body.classList.remove('is-resizing-side');
+      if (now !== null) rememberSideWidth(now);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+    document.body.classList.add('is-resizing-side');
+  };
+  const reset = () => {
+    setWidth(null);
+    rememberSideWidth(null);
+  };
+  const key = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const next = fit((width ?? SIDE_DEFAULT) + (event.key === 'ArrowLeft' ? -16 : 16));
+    setWidth(next);
+    rememberSideWidth(next);
+  };
+  return { width, start, reset, key };
+}
+
 export function App() {
+  const side = useSideWidth();
   const ready = useStore((s) => s.ready);
   const problem = useStore((s) => s.problem);
   const view = useStore((s) => s.view);
@@ -51,8 +122,23 @@ export function App() {
     );
   }
   return (
-    <div className={`app ${sideOpen ? 'is-side-open' : ''}`}>
+    <div className={`app ${sideOpen ? 'is-side-open' : ''}`} style={side.width === null ? undefined : ({ '--side-width': `${side.width}px` } as CSSProperties)}>
       <Sidebar />
+      {/* The sidebar's right edge, dragged to make it wider or narrower. */}
+      <div
+        className="side-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Sidebar width"
+        aria-valuemin={SIDE_MIN}
+        aria-valuemax={SIDE_MAX}
+        aria-valuenow={side.width ?? SIDE_DEFAULT}
+        tabIndex={0}
+        title="Drag to change the sidebar's width. Double-click to set it back."
+        onPointerDown={side.start}
+        onDoubleClick={side.reset}
+        onKeyDown={side.key}
+      />
       {/* On a phone the sidebar is a drawer, and this is what is behind it while it is out. */}
       <div className="side-scrim" onClick={() => setSideOpen(false)} />
       <main className="main">

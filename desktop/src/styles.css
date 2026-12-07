@@ -111,9 +111,47 @@ button {
 /* ---------------------------------------------------------------- frame */
 
 .app {
+  /* Set on the element once the sidebar's edge has been dragged. Never more than half the
+     window, however wide it was left when the window was bigger. */
+  --side: min(var(--side-width, 244px), 50vw);
+  position: relative;
   display: grid;
-  grid-template-columns: 244px minmax(0, 1fr);
+  grid-template-columns: var(--side) minmax(0, 1fr);
   height: 100%;
+}
+
+/* The sidebar's right edge, dragged to change its width: a strip a few pixels wide over the
+   border, with a line down its middle that shows when the pointer is over it. */
+.side-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--side) - 5px);
+  z-index: 2;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+.side-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+.side-resizer:hover::after,
+.side-resizer:focus-visible::after,
+body.is-resizing-side .side-resizer::after {
+  background: var(--accent);
+}
+/* While dragging, the pointer keeps its shape and nothing under it gets selected. */
+body.is-resizing-side {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .main {
@@ -4087,6 +4125,12 @@ select:focus {
 .side-scrim,
 .side-more {
   display: none;
+}
+@media (max-width: 760px) {
+  /* The sidebar is a drawer here, with no edge to drag. */
+  .side-resizer {
+    display: none;
+  }
 }
 .side-main {
   display: contents;
