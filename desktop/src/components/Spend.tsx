@@ -5,17 +5,18 @@
 // cache, read back from it and written out. Where there is no log, only a total is known, and
 // it is shown as one.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { count, shortModel } from '../format';
 import { useStore } from '../store';
-import type { Card, FeatureSpend, SpendLine } from '../types';
+import type { Card, FeatureSpend, SpendCosts, SpendLine } from '../types';
 import { Button, Spinner } from './ui';
 
 /** How often what is on show is read again, while it is on show. */
 const EVERY = 20_000;
 
 const NOT_SPLIT = 'Only a total is known for this one: its provider keeps no log that tells fresh from cached.';
+const SAVED = 'What reading back from the cache saved over reading the same tokens fresh, less what writing them to the cache added. At API list prices, for the requests whose logs were read.';
 const AT_LIST = 'At Anthropic’s API list prices. On a subscription nothing is billed per token: this is how fast the work uses the limits up. A dash where a model’s prices are not known, as for Gemini’s own models.';
 
 function tokens(line: SpendLine): number {
@@ -39,10 +40,12 @@ interface Sum {
   output: number;
   unsplit: number;
   cost: number | null;
+  /** The cost by its kinds and what the cache did to it, of the lines that say. */
+  costs: SpendCosts | null;
 }
 
 function sum(lines: SpendLine[]): Sum {
-  const all: Sum = { requests: 0, input: 0, cache_write: 0, cache_read: 0, output: 0, unsplit: 0, cost: null };
+  const all: Sum = { requests: 0, input: 0, cache_write: 0, cache_read: 0, output: 0, unsplit: 0, cost: null, costs: null };
   for (const line of lines) {
     all.requests += line.requests;
     all.input += line.input;
@@ -51,12 +54,39 @@ function sum(lines: SpendLine[]): Sum {
     all.output += line.output;
     all.unsplit += line.unsplit;
     if (line.cost_usd !== null) all.cost = (all.cost ?? 0) + line.cost_usd;
+    if (line.costs) {
+      const to = (all.costs ??= { input: 0, cache_write: 0, cache_read: 0, output: 0, saved_reading: 0, extra_writing: 0 });
+      for (const kind of Object.keys(to) as (keyof SpendCosts)[]) to[kind] += line.costs[kind];
+    }
   }
   return all;
 }
 
 function all(of: Sum): number {
   return of.input + of.cache_write + of.cache_read + of.output + of.unsplit;
+}
+
+/** How much of what was read came back from the cache, and not fresh or to be written to it. */
+function fromCache(of: Sum): string {
+  return share(of.cache_read, of.input + of.cache_write + of.cache_read);
+}
+
+/** What the cache saved in all: what reading from it saved, less what writing to it added. */
+function saved(of: Sum): number | null {
+  return of.costs ? of.costs.saved_reading - of.costs.extra_writing : null;
+}
+
+/** A saving, which is a loss where writing to the cache cost more than reading from it saved. */
+function signed(amount: number | null): string {
+  if (amount === null) return '–';
+  return amount < 0 ? `−${dollars(-amount)}` : dollars(amount);
+}
+
+/** Lines added up by model, the costliest first. */
+function byModel(lines: SpendLine[]): { model: string; of: Sum }[] {
+  const by = new Map<string, SpendLine[]>();
+  for (const line of lines) by.set(line.model ?? '', [...(by.get(line.model ?? '') ?? []), line]);
+  return [...by.entries()].map(([model, of]) => ({ model, of: sum(of) })).sort((a, b) => (b.of.cost ?? 0) - (a.of.cost ?? 0) || all(b.of) - all(a.of));
 }
 
 /** What was used, read now and again every little while, and at once when asked. */
@@ -173,45 +203,24 @@ function Legend() {
   );
 }
 
-/** One feature's lines: by model, architect against workers, then every agent. */
-function Lines({ lines }: { lines: SpendLine[] }) {
-  const total = sum(lines);
-  const models = useMemo(() => {
-    const by = new Map<string, SpendLine[]>();
-    for (const line of lines) by.set(line.model ?? '', [...(by.get(line.model ?? '') ?? []), line]);
-    return [...by.entries()].map(([model, of]) => ({ model, of: sum(of) })).sort((a, b) => (b.of.cost ?? 0) - (a.of.cost ?? 0) || all(b.of) - all(a.of));
-  }, [lines]);
-  const architect = sum(lines.filter((line) => line.agent === null));
-  const workers = sum(lines.filter((line) => line.agent !== null));
-  const workerCount = new Set(lines.filter((line) => line.agent !== null).map((line) => line.agent)).size;
-  const sorted = [...lines].sort((a, b) => Number(a.agent !== null) - Number(b.agent !== null) || (b.cost_usd ?? 0) - (a.cost_usd ?? 0) || tokens(b) - tokens(a));
+/** The figure for what the cache saved, beside the others at the top. */
+function SavedFigure({ of }: { of: Sum }) {
+  const net = saved(of);
+  if (net === null) return null;
+  return (
+    <div>
+      <span className="spend-figure" title={SAVED}>
+        {signed(net)}
+      </span>
+      <span className="spend-label">{net < 0 ? 'lost to the cache' : `saved by the cache, of ${dollars((of.cost ?? 0) + net)} without it`}</span>
+    </div>
+  );
+}
+
+function ByModel({ models }: { models: { model: string; of: Sum }[] }) {
   const whole = Math.max(...models.map(({ of }) => all(of)), 0);
-  const sides = Math.max(all(architect), all(workers));
   return (
     <>
-      <div className="spend-figures">
-        <div>
-          <span className="spend-figure" title={AT_LIST}>
-            {dollars(total.cost)}
-          </span>
-          <span className="spend-label">at API list prices</span>
-        </div>
-        <div>
-          <span className="spend-figure">{count(all(total))}</span>
-          <span className="spend-label">tokens in all</span>
-        </div>
-        <div>
-          <span className="spend-figure">{share(total.cache_read, all(total))}</span>
-          <span className="spend-label">of them read back from the cache</span>
-        </div>
-        <div>
-          <span className="spend-figure">{share(workers.cost ?? 0, total.cost ?? 0)}</span>
-          <span className="spend-label">
-            of the cost was {workerCount === 1 ? 'the one worker' : `the ${workerCount} workers`}
-          </span>
-        </div>
-      </div>
-
       <h3 className="spend-head">By model</h3>
       <table className="spend-table">
         <Heads first="" />
@@ -228,6 +237,122 @@ function Lines({ lines }: { lines: SpendLine[] }) {
         </tbody>
       </table>
       <Legend />
+    </>
+  );
+}
+
+function CacheCells({ of }: { of: Sum }) {
+  const net = saved(of);
+  const costs = of.costs;
+  const read = of.input + of.cache_write + of.cache_read;
+  return (
+    <>
+      <td className="num">{read > 0 ? fromCache(of) : '–'}</td>
+      <td className="num">{read > 0 ? count(of.cache_read) : '–'}</td>
+      <td className="num">{dollars(costs ? costs.cache_read : null)}</td>
+      <td className="num">{dollars(costs ? costs.saved_reading : null)}</td>
+      <td className="num">{read > 0 ? count(of.cache_write) : '–'}</td>
+      <td className="num">{dollars(costs ? costs.cache_write : null)}</td>
+      <td className="num">{dollars(costs ? costs.extra_writing : null)}</td>
+      <td className={`num ${net !== null && net < 0 ? 'spend-lost' : 'spend-saved'}`}>{signed(net)}</td>
+      <td className="num">{costs ? dollars((of.cost ?? 0) + (net ?? 0)) : '–'}</td>
+    </>
+  );
+}
+
+/** What the cache did, model by model: how much came from it, what that cost and saved. */
+function Cache({ models, total }: { models: { model: string; of: Sum }[]; total: Sum }) {
+  if (total.cache_read + total.cache_write === 0) return null;
+  return (
+    <>
+      <h3 className="spend-head">The cache</h3>
+      <table className="spend-table">
+        <thead>
+          <tr>
+            <th>Model</th>
+            <th className="num" title="Of everything read, how much was read back from the cache. The rest was read fresh or written to the cache at full price or more.">
+              From the cache
+            </th>
+            <th className="num">Read back</th>
+            <th className="num" title="What reading those tokens back from the cache cost">
+              Reading cost
+            </th>
+            <th className="num" title="How much less that was than reading the same tokens fresh">
+              Reading saved
+            </th>
+            <th className="num">Written</th>
+            <th className="num" title="What writing those tokens to the cache cost">
+              Writing cost
+            </th>
+            <th className="num" title="How much more that was than reading the same tokens fresh: a quarter more to keep them five minutes, twice as much to keep them an hour">
+              Writing added
+            </th>
+            <th className="num" title={SAVED}>
+              Saved in all
+            </th>
+            <th className="num" title="What the same work would have cost with everything read fresh">
+              Without the cache
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {models.map(({ model, of }) => (
+            <tr key={model}>
+              <td className="mono">{shortModel(model) ?? 'not known'}</td>
+              <CacheCells of={of} />
+            </tr>
+          ))}
+        </tbody>
+        {models.length > 1 && (
+          <tfoot>
+            <tr>
+              <td>All</td>
+              <CacheCells of={total} />
+            </tr>
+          </tfoot>
+        )}
+      </table>
+    </>
+  );
+}
+
+/** One feature's lines: by model, architect against workers, then every agent. */
+function Lines({ lines }: { lines: SpendLine[] }) {
+  const total = sum(lines);
+  const models = useMemo(() => byModel(lines), [lines]);
+  const architect = sum(lines.filter((line) => line.agent === null));
+  const workers = sum(lines.filter((line) => line.agent !== null));
+  const workerCount = new Set(lines.filter((line) => line.agent !== null).map((line) => line.agent)).size;
+  const sorted = [...lines].sort((a, b) => Number(a.agent !== null) - Number(b.agent !== null) || (b.cost_usd ?? 0) - (a.cost_usd ?? 0) || tokens(b) - tokens(a));
+  const sides = Math.max(all(architect), all(workers));
+  return (
+    <>
+      <div className="spend-figures">
+        <div>
+          <span className="spend-figure" title={AT_LIST}>
+            {dollars(total.cost)}
+          </span>
+          <span className="spend-label">at API list prices</span>
+        </div>
+        <div>
+          <span className="spend-figure">{count(all(total))}</span>
+          <span className="spend-label">tokens in all</span>
+        </div>
+        <div>
+          <span className="spend-figure">{fromCache(total)}</span>
+          <span className="spend-label">of what was read came from the cache</span>
+        </div>
+        <SavedFigure of={total} />
+        <div>
+          <span className="spend-figure">{share(workers.cost ?? 0, total.cost ?? 0)}</span>
+          <span className="spend-label">
+            of the cost was {workerCount === 1 ? 'the one worker' : `the ${workerCount} workers`}
+          </span>
+        </div>
+      </div>
+
+      <ByModel models={models} />
+      <Cache models={models} total={total} />
 
       <h3 className="spend-head">Architect and workers</h3>
       <table className="spend-table">
@@ -277,7 +402,7 @@ export function SpendTab({ card }: { card: Card }) {
     <div className="spend-tab">
       <div className="spend-column">
         <div className="spend-top">
-          <p className="spend-about">What this feature’s agents have used so far: on which model, by whom, and how much of it was the cache.</p>
+          <p className="spend-about">What this feature’s agents have used so far: on which model and at what cost, by whom, how much of it came from the cache and what the cache saved.</p>
           <Button icon={reading ? <Spinner size={13} /> : <RefreshCw size={13} />} onClick={again} disabled={reading}>
             Read again
           </Button>
@@ -315,12 +440,13 @@ export function Spend() {
           total: sum(feature.lines),
           workers: sum(workers),
           workerCount: new Set(workers.map((line) => line.agent)).size,
-          models: [...new Set(feature.lines.map((line) => shortModel(line.model)).filter((model): model is string => model !== null))],
+          models: byModel(feature.lines),
         };
       })
       .sort((a, b) => (b.total.cost ?? 0) - (a.total.cost ?? 0) || all(b.total) - all(a.total));
   }, [spend, cards, archived, chats, runCards]);
   const total = useMemo(() => sum((spend ?? []).flatMap((feature) => feature.lines)), [spend]);
+  const models = useMemo(() => byModel((spend ?? []).flatMap((feature) => feature.lines)), [spend]);
   const workers = useMemo(() => sum((spend ?? []).flatMap((feature) => feature.lines).filter((line) => line.agent !== null)), [spend]);
   const whole = Math.max(...rows.map((row) => all(row.total)), 0);
   return (
@@ -328,7 +454,7 @@ export function Spend() {
       <header className="page-head">
         <div>
           <h1>Spend</h1>
-          <p className="page-sub">What every feature’s agents used, the costliest first: how much, on which models, how much of it was the cache, and how much the workers took off the architect.</p>
+          <p className="page-sub">What every feature’s agents used, the costliest first: how much on each model and what that would cost at API prices, how much of it came from the cache and what the cache saved, and how much the workers took off the architect.</p>
         </div>
         <Button icon={reading ? <Spinner size={13} /> : <RefreshCw size={13} />} onClick={again} disabled={reading}>
           Read again
@@ -352,14 +478,18 @@ export function Spend() {
                 <span className="spend-label">tokens in all</span>
               </div>
               <div>
-                <span className="spend-figure">{share(total.cache_read, all(total))}</span>
-                <span className="spend-label">of them read back from the cache</span>
+                <span className="spend-figure">{fromCache(total)}</span>
+                <span className="spend-label">of what was read came from the cache</span>
               </div>
+              <SavedFigure of={total} />
               <div>
                 <span className="spend-figure">{share(workers.cost ?? 0, total.cost ?? 0)}</span>
                 <span className="spend-label">of the cost was workers</span>
               </div>
             </div>
+            <ByModel models={models} />
+            <Cache models={models} total={total} />
+            <h3 className="spend-head">By feature</h3>
             <table className="spend-table spend-features">
               <thead>
                 <tr>
@@ -373,6 +503,12 @@ export function Spend() {
                   <th className="num">Cache write</th>
                   <th className="num">Cache read</th>
                   <th className="num">Output</th>
+                  <th className="num" title="Of everything read, how much was read back from the cache">
+                    From the cache
+                  </th>
+                  <th className="num" title={SAVED}>
+                    Cache saved
+                  </th>
                   <th className="num" title={AT_LIST}>
                     Cost
                   </th>
@@ -382,34 +518,60 @@ export function Spend() {
                 {rows.map((row) => {
                   const where = row.of?.where;
                   const go = where === 'board' ? () => open({ kind: 'feature', card: row.id }) : where === 'archive' ? () => open({ kind: 'archive', card: row.id }) : where === 'chat' ? () => open({ kind: 'chat', card: row.id }) : undefined;
-                  const split = row.total.unsplit === 0 || row.total.cache_read > 0;
+                  // A line for the feature, and under it one for each model where it used several.
+                  const cells = (of: Sum) => {
+                    const split = of.unsplit === 0 || of.cache_read > 0;
+                    const net = saved(of);
+                    return (
+                      <>
+                        {split ? (
+                          <>
+                            <td className="num">{count(of.input)}</td>
+                            <td className="num">{count(of.cache_write)}</td>
+                            <td className="num">{count(of.cache_read)}</td>
+                          </>
+                        ) : (
+                          <td className="num spend-total" colSpan={3} title={NOT_SPLIT}>
+                            {count(of.unsplit)} in all, not split
+                          </td>
+                        )}
+                        <td className="num">{count(of.output)}</td>
+                        <td className="num">{split ? fromCache(of) : '–'}</td>
+                        <td className={`num ${net !== null && net < 0 ? 'spend-lost' : 'spend-saved'}`}>{signed(net)}</td>
+                        <td className="num">{dollars(of.cost)}</td>
+                      </>
+                    );
+                  };
+                  const several = row.models.length > 1;
                   return (
-                    <tr key={row.id} className={go ? 'is-link' : ''} onClick={go}>
-                      <td title={row.of?.card.title}>
-                        <span className="spend-title">
-                          <span>{row.of?.card.title ?? `Feature ${row.id}, since removed`}</span>
-                          {where && where !== 'board' && <span className="spend-where">{where === 'archive' ? 'archived' : where === 'chat' ? 'chat' : 'schedule'}</span>}
-                        </span>
-                      </td>
-                      <td className="spend-bar-cell">
-                        <Bar of={row.total} whole={whole} />
-                      </td>
-                      <td className="mono spend-models">{row.models.join(', ') || 'not known'}</td>
-                      <td className="num">{row.workerCount > 0 ? `${row.workerCount} · ${share(row.workers.cost ?? 0, row.total.cost ?? 0)}` : '–'}</td>
-                      {split ? (
-                        <>
-                          <td className="num">{count(row.total.input)}</td>
-                          <td className="num">{count(row.total.cache_write)}</td>
-                          <td className="num">{count(row.total.cache_read)}</td>
-                        </>
-                      ) : (
-                        <td className="num spend-total" colSpan={3} title={NOT_SPLIT}>
-                          {count(row.total.unsplit)} in all, not split
+                    <Fragment key={row.id}>
+                      <tr className={`${go ? 'is-link' : ''} ${several ? 'has-models' : ''}`} onClick={go}>
+                        <td title={row.of?.card.title}>
+                          <span className="spend-title">
+                            <span>{row.of?.card.title ?? `Feature ${row.id}, since removed`}</span>
+                            {where && where !== 'board' && <span className="spend-where">{where === 'archive' ? 'archived' : where === 'chat' ? 'chat' : 'schedule'}</span>}
+                          </span>
                         </td>
-                      )}
-                      <td className="num">{count(row.total.output)}</td>
-                      <td className="num">{dollars(row.total.cost)}</td>
-                    </tr>
+                        <td className="spend-bar-cell">
+                          <Bar of={row.total} whole={whole} />
+                        </td>
+                        <td className="mono spend-models">{several ? `${row.models.length} models` : (shortModel(row.models[0]?.model) ?? 'not known')}</td>
+                        <td className="num">{row.workerCount > 0 ? `${row.workerCount} · ${share(row.workers.cost ?? 0, row.total.cost ?? 0)}` : '–'}</td>
+                        {cells(row.total)}
+                      </tr>
+                      {several &&
+                        row.models.map(({ model, of }, at) => (
+                          <tr key={model} className={`spend-of-model ${at === row.models.length - 1 ? 'is-last' : ''}`}>
+                            <td />
+                            <td className="spend-bar-cell">
+                              <Bar of={of} whole={whole} />
+                            </td>
+                            <td className="mono spend-models">{shortModel(model) ?? 'not known'}</td>
+                            <td className="num">{of.requests > 0 ? `${of.requests.toLocaleString()} requests` : ''}</td>
+                            {cells(of)}
+                          </tr>
+                        ))}
+                    </Fragment>
                   );
                 })}
               </tbody>

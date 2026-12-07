@@ -207,6 +207,20 @@ export interface SpendLine {
   unsplit: number;
   /** At API list prices, where the model's are known. */
   cost_usd: number | null;
+  /** That cost by its kinds, where the requests were logged one by one and priced. */
+  costs: SpendCosts | null;
+}
+
+/** What requests cost by the kind of token, and what the cache did to that. */
+export interface SpendCosts {
+  input: number;
+  cache_write: number;
+  cache_read: number;
+  output: number;
+  /** How much less reading back from the cache cost than reading the same fresh. */
+  saved_reading: number;
+  /** How much more writing to the cache cost than reading the same fresh. */
+  extra_writing: number;
 }
 
 export interface FeatureSpend {

@@ -51,6 +51,41 @@ pub struct Line {
     /// What it would have cost at API list prices, where the model's prices are known. On a
     /// subscription this is informational only.
     pub cost_usd: Option<f64>,
+    /// That cost by what it was for, and what the cache did to it, where the requests were
+    /// logged one by one and priced. `None` where only the whole cost is known.
+    pub costs: Option<Costs>,
+}
+
+/// What requests cost at API list prices, by the kind of token, and what the cache did to
+/// that. The four kinds add up to the whole cost.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize)]
+pub struct Costs {
+    /// For what was read fresh.
+    pub input: f64,
+    /// For what was read and written to the cache.
+    pub cache_write: f64,
+    /// For what was read back from the cache.
+    pub cache_read: f64,
+    pub output: f64,
+    /// How much less reading back from the cache cost than reading the same fresh.
+    pub saved_reading: f64,
+    /// How much more writing to the cache cost than reading the same fresh.
+    pub extra_writing: f64,
+}
+
+impl Costs {
+    fn total(&self) -> f64 {
+        self.input + self.cache_write + self.cache_read + self.output
+    }
+
+    fn add(&mut self, other: &Costs) {
+        self.input += other.input;
+        self.cache_write += other.cache_write;
+        self.cache_read += other.cache_read;
+        self.output += other.output;
+        self.saved_reading += other.saved_reading;
+        self.extra_writing += other.extra_writing;
+    }
 }
 
 /// What a feature's agents used.
@@ -83,7 +118,17 @@ struct Kept {
 
 /// How what is kept was added up. One more whenever that changes, such as a price, so that
 /// the logs still there are read again.
-const READING: i64 = 2;
+const READING: i64 = 3;
+
+/// The columns the cost is kept in by its kinds, in the order [`Costs`] has them.
+const SPLIT: [&str; 6] = [
+    "cost_input",
+    "cost_cache_write",
+    "cost_cache_read",
+    "cost_output",
+    "saved_reading",
+    "extra_writing",
+];
 
 /// Forget what was added up for `card`. Fails quietly where nothing ever was.
 pub(crate) fn forget(db: &Connection, card: u64) {
@@ -139,6 +184,12 @@ fn read_with(db: &Path, card: Option<u64>, kept: &Kept) -> Result<Vec<FeatureSpe
              cache_read  INTEGER NOT NULL,
              output      INTEGER NOT NULL,
              cost        REAL,
+             cost_input       REAL,
+             cost_cache_write REAL,
+             cost_cache_read  REAL,
+             cost_output      REAL,
+             saved_reading    REAL,
+             extra_writing    REAL,
              PRIMARY KEY (card, session, agent, model)
          ) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS spend_logs (
@@ -153,6 +204,10 @@ fn read_with(db: &Path, card: Option<u64>, kept: &Kept) -> Result<Vec<FeatureSpe
          ) WITHOUT ROWID;",
     )
     .map_err(text)?;
+    // A database from before the cost was kept by its kinds has no columns for them.
+    for column in SPLIT {
+        let _ = db.execute(&format!("ALTER TABLE spend ADD COLUMN {column} REAL"), []);
+    }
     let reading: Option<i64> = db
         .query_row(
             "SELECT value FROM spend_about WHERE what = 'reading'",
@@ -462,7 +517,7 @@ struct Used {
     cache_write: u64,
     cache_read: u64,
     output: u64,
-    cost: Option<f64>,
+    costs: Option<Costs>,
 }
 
 /// Dollars for a million tokens: read fresh, read back from the cache, and written.
@@ -515,7 +570,7 @@ const fn price(input: f64, cache_read: f64, output: f64) -> Price {
 
 /// What one request cost. Writing to the cache costs more than reading fresh: a quarter more
 /// to keep it five minutes, twice as much to keep it an hour.
-fn cost(model: &str, usage: &Value) -> Option<f64> {
+fn cost(model: &str, usage: &Value) -> Option<Costs> {
     let (_, price) = PRICES.iter().find(|(name, _)| model.starts_with(name))?;
     let count = |value: &Value| value.as_u64().unwrap_or(0) as f64;
     let fresh = count(&usage["input_tokens"]);
@@ -529,12 +584,17 @@ fn cost(model: &str, usage: &Value) -> Option<f64> {
     if usage["speed"] == "fast" && FAST.iter().any(|name| model.starts_with(name)) {
         times *= 2.0;
     }
-    let dollars = fresh * price.input
-        + (written - hour) * price.input * 1.25
-        + hour * price.input * 2.0
-        + read * price.cache_read
-        + count(&usage["output_tokens"]) * price.output;
-    Some(dollars * times / 1_000_000.0)
+    let each = times / 1_000_000.0;
+    let cache_write = ((written - hour) * 1.25 + hour * 2.0) * price.input * each;
+    let cache_read = read * price.cache_read * each;
+    Some(Costs {
+        input: fresh * price.input * each,
+        cache_write,
+        cache_read,
+        output: count(&usage["output_tokens"]) * price.output * each,
+        saved_reading: read * price.input * each - cache_read,
+        extra_writing: cache_write - written * price.input * each,
+    })
 }
 
 /// Add what the requests logged in `file` used to `used`, by model. A request is logged once
@@ -591,7 +651,7 @@ fn add_up(by: By, file: &Path, seen: &mut HashSet<String>, used: &mut HashMap<St
         sum.cache_read += count("cache_read_input_tokens");
         sum.output += count("output_tokens");
         if let Some(dollars) = dollars {
-            *sum.cost.get_or_insert(0.0) += dollars;
+            sum.costs.get_or_insert_with(Costs::default).add(&dollars);
         }
     }
 }
@@ -650,7 +710,7 @@ fn add_up_steps(path: &Path, seen: &mut HashSet<String>, used: &mut HashMap<Stri
         sum.cache_read += cache_read;
         sum.output += output;
         if let Some(dollars) = dollars {
-            *sum.cost.get_or_insert(0.0) += dollars;
+            sum.costs.get_or_insert_with(Costs::default).add(&dollars);
         }
     }
 }
@@ -726,8 +786,11 @@ fn of_card(
                 for (model, used) in used {
                     all.execute(
                         "INSERT INTO spend (card, session, agent, model, name, requests, input,
-                                            cache_write, cache_read, output, cost)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                            cache_write, cache_read, output, cost,
+                                            cost_input, cost_cache_write, cost_cache_read,
+                                            cost_output, saved_reading, extra_writing)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                                 ?12, ?13, ?14, ?15, ?16, ?17)",
                         params![
                             card as i64,
                             session,
@@ -739,7 +802,13 @@ fn of_card(
                             used.cache_write as i64,
                             used.cache_read as i64,
                             used.output as i64,
-                            used.cost,
+                            used.costs.map(|costs| costs.total()),
+                            used.costs.map(|costs| costs.input),
+                            used.costs.map(|costs| costs.cache_write),
+                            used.costs.map(|costs| costs.cache_read),
+                            used.costs.map(|costs| costs.output),
+                            used.costs.map(|costs| costs.saved_reading),
+                            used.costs.map(|costs| costs.extra_writing),
                         ],
                     )?;
                 }
@@ -756,7 +825,9 @@ fn of_card(
     let mut lines: Vec<Line> = Vec::new();
     {
         let mut select = db.prepare_cached(
-            "SELECT agent, model, name, requests, input, cache_write, cache_read, output, cost
+            "SELECT agent, model, name, requests, input, cache_write, cache_read, output, cost,
+                    cost_input, cost_cache_write, cost_cache_read, cost_output, saved_reading,
+                    extra_writing
              FROM spend WHERE card = ?1 ORDER BY session, agent, model",
         )?;
         let mut rows = select.query(params![card as i64])?;
@@ -783,6 +854,7 @@ fn of_card(
                         output: 0,
                         unsplit: 0,
                         cost_usd: None,
+                        costs: None,
                     });
                     lines.len() - 1
                 });
@@ -794,6 +866,20 @@ fn of_card(
             line.output += count(7)?;
             if let Some(cost) = cost {
                 *line.cost_usd.get_or_insert(0.0) += cost;
+            }
+            // Kept by its kinds only since that was added up; all six or none.
+            let kind = |at: usize| row.get::<_, Option<f64>>(at);
+            if let (Some(input), Some(cache_write), Some(cache_read), Some(output)) =
+                (kind(9)?, kind(10)?, kind(11)?, kind(12)?)
+            {
+                line.costs.get_or_insert_with(Costs::default).add(&Costs {
+                    input,
+                    cache_write,
+                    cache_read,
+                    output,
+                    saved_reading: kind(13)?.unwrap_or(0.0),
+                    extra_writing: kind(14)?.unwrap_or(0.0),
+                });
             }
         }
     }
@@ -819,6 +905,7 @@ fn of_card(
             output: told.output,
             unsplit: told.input,
             cost_usd: Some(told.cost).filter(|cost| *cost > 0.0),
+            costs: None,
         });
     }
     for (id, worker) in workers {
@@ -843,6 +930,7 @@ fn of_card(
                 output: 0,
                 unsplit: worker.tokens,
                 cost_usd: None,
+                costs: None,
             });
         }
     }
@@ -966,6 +1054,19 @@ mod tests {
         );
         let dollars = (3.0 * 8.0 + 100.0 * 10.0 + 3000.0 * 0.2 + 55.0 * 40.0) / 1e6;
         assert!((architect.cost_usd.unwrap() - dollars).abs() < 1e-12);
+        // The cost by its kinds, and the cache's part in it: 3,000 tokens read back at 0.20
+        // and not 8.00 the million, 100 written at a quarter more than reading them fresh.
+        let costs = architect.costs.unwrap();
+        for (kind, dollars) in [
+            (costs.input, 3.0 * 8.0),
+            (costs.cache_write, 100.0 * 10.0),
+            (costs.cache_read, 3000.0 * 0.2),
+            (costs.output, 55.0 * 40.0),
+            (costs.saved_reading, 3000.0 * 7.8),
+            (costs.extra_writing, 100.0 * 2.0),
+        ] {
+            assert!((kind - dollars / 1e6).abs() < 1e-12);
+        }
         let worker = &lines[1];
         assert_eq!(worker.agent.as_deref(), Some("toolu_1"));
         assert_eq!(worker.name, "Find the decoder");
@@ -1170,7 +1271,7 @@ mod tests {
             json!({ "input_tokens": 0, "cache_read_input_tokens": read, "output_tokens": 0,
                     "speed": speed })
         };
-        let near = |cost: Option<f64>, dollars: f64| (cost.unwrap() - dollars).abs() < 1e-12;
+        let near = |cost: Option<Costs>, dollars: f64| (cost.unwrap().total() - dollars).abs() < 1e-12;
         assert!(near(
             cost("claude-haiku-5-5", &usage(100_000, "standard")),
             0.001
