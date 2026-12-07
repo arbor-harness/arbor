@@ -3008,20 +3008,51 @@ select:focus {
 }
 .shipped ul {
   display: flex;
+  flex: 1;
   flex-wrap: wrap;
   gap: 4px 14px;
   min-width: 0;
+  /* One row until it is opened: a long list must not push the conversation off the page. */
+  max-height: 1.5em;
+  overflow: hidden;
   margin: 0;
   padding: 0;
+  line-height: 1.5;
   list-style: none;
+}
+.shipped.is-open ul {
+  max-height: min(30vh, 220px);
+  overflow-y: auto;
+}
+.shipped li {
+  min-width: 0;
+  max-width: 100%;
+  height: 1.5em;
+}
+.shipped-more {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.shipped-more:hover {
+  color: var(--text);
+  text-decoration: underline;
 }
 .shipped a {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  max-width: 420px;
+  max-width: min(420px, 100%);
   color: var(--accent);
   text-decoration: none;
+}
+.shipped a svg {
+  flex: none;
 }
 .shipped a:hover .shipped-label {
   text-decoration: underline;

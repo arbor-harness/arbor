@@ -393,11 +393,29 @@ function MoreMenu({ items }: { items: (MoreItem | false | null | undefined | 0 |
   );
 }
 
+/**
+ * What the feature shipped, newest first. A feature can ship dozens of commits, so the list keeps to one row,
+ * however many fit the width, and opens on request, where it scrolls rather than push the page below off screen.
+ */
 export function ShippedLinks({ shipped }: { shipped: Card['shipped'] }) {
+  const list = useRef<HTMLUListElement>(null);
+  const [open, setOpen] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+
+  useEffect(() => {
+    const el = list.current;
+    if (!el || open) return;
+    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [open, shipped.length]);
+
   return (
-    <section className="shipped" aria-label="Shipped">
+    <section className={`shipped${open ? ' is-open' : ''}`} aria-label="Shipped">
       <span className="shipped-title">Shipped</span>
-      <ul>
+      <ul ref={list}>
         {[...shipped].reverse().map((link) => (
           <li key={link.url}>
             <a
@@ -414,6 +432,11 @@ export function ShippedLinks({ shipped }: { shipped: Card['shipped'] }) {
           </li>
         ))}
       </ul>
+      {(open || overflows) && (
+        <button type="button" className="shipped-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? 'Show fewer' : `All ${shipped.length}`}
+        </button>
+      )}
     </section>
   );
 }
