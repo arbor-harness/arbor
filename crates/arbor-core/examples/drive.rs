@@ -17,7 +17,9 @@
 //! `{"name": …, "trusted": false, "call_timeout_secs": 150, "transport": {"kind": "command",
 //! "program": …, "args": […], "env": [[name, value], …]}}` or with `"transport": {"kind":
 //! "http", "url": …, "headers": [[name, value], …]}`), `--check-servers` (instead of running
-//! an agent, have the CLI try those servers and print what it made of each).
+//! an agent, have the CLI try those servers and print what it made of each), `--fold ROOM`
+//! (give the agent every server but the first the way the application gives them to a CLI
+//! with room for ROOM of their tools: the largest have their tools looked up).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,6 +45,7 @@ async fn main() {
     let mut interrupt_after = None;
     let mut linger = None;
     let mut check_servers = false;
+    let mut fold = None;
 
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -98,6 +101,7 @@ async fn main() {
                 spec.tool_servers.extend(servers);
             }
             "--check-servers" => check_servers = true,
+            "--fold" => fold = Some(value().parse::<usize>().unwrap_or_else(|_| usage("room"))),
             "--then" => prompts.push(value()),
             "--linger" => {
                 linger = Some(value().parse::<f64>().unwrap_or_else(|_| usage("seconds")));
@@ -113,6 +117,16 @@ async fn main() {
     if let Some(dir) = &wire_log {
         std::fs::create_dir_all(dir).expect("creating the wire log directory");
     }
+
+    // Kept for as long as the agent is: it is where the folded servers are reached.
+    let _folds = fold.filter(|_| spec.tool_servers.len() > 1).map(|room| {
+        let (folds, _task) = arbor_core::fold::Folds::serve(reqwest::Client::new())
+            .expect("a free port for the folded servers");
+        let theirs = spec.tool_servers.split_off(1);
+        let theirs = folds.take("drive-example", theirs, spec.cwd.clone(), room);
+        spec.tool_servers.extend(theirs);
+        folds
+    });
 
     let provider: Arc<dyn Provider> = match provider_name.as_str() {
         "claude" => Arc::new(ClaudeCode {

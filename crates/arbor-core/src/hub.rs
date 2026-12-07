@@ -32,6 +32,7 @@ use crate::event::{
     AgentEvent, NoticeLevel, RateLimit, SessionInfo, SubagentOutcome, TextKind, TurnOutcome,
     TurnSummary,
 };
+use crate::fold::Folds;
 use crate::history::{self, History, Record, StoryLine};
 use crate::images::{self, Image};
 use crate::library::{AgentDraft, LibraryAgent};
@@ -881,6 +882,7 @@ impl Hub {
         let callers = Callers::default();
         let (tool_calls, tool_inbox) = mpsc::unbounded_channel();
         let agent_tools = tool_specs(false);
+        let agent_tool_count = agent_tools.len();
         let (tool_url, tool_server) =
             match tools::serve(0, agent_tools, callers.clone(), tool_calls.clone()) {
                 Ok((url, task)) => (Some(url), Some(task)),
@@ -981,6 +983,11 @@ impl Hub {
             }
             _ => (None, None),
         };
+        // The way agents reach the person's tool servers when those have too many tools.
+        let (folds, folds_task) = match http.clone().map(Folds::serve) {
+            Some(Ok((folds, task))) => (Some(folds), Some(task)),
+            _ => (None, None),
+        };
         let mut state = State {
             config,
             board,
@@ -1022,6 +1029,10 @@ impl Hub {
             http,
             relay,
             relay_task,
+            agent_tools: agent_tool_count,
+            folds,
+            folds_task,
+            folded: Vec::new(),
             server_sign_ins: HashMap::new(),
             server_sign_in_problems: HashMap::new(),
             agents_dirty: false,
@@ -1729,6 +1740,15 @@ struct State {
     /// How agents reach the tool servers the person signed in to, if it could be started.
     relay: Option<Arc<Relay>>,
     relay_task: Option<JoinHandle<()>>,
+    /// The way agents reach the person's tool servers when those have more tools than their
+    /// CLI takes. `None` if it could not be started: the servers are then given as they are.
+    /// How many tools of its own the application offers an agent.
+    agent_tools: usize,
+    folds: Option<Arc<Folds>>,
+    folds_task: Option<JoinHandle<()>>,
+    /// The runs whose agents reach their servers that way, as (feature, run, the token the
+    /// agent presents), so that the servers are let go of when the run is.
+    folded: Vec<(u64, u64, String)>,
     /// Sign-ins to tool servers under way, by the server's id.
     server_sign_ins: HashMap<u64, ServerSignIn>,
     /// Why the last sign-in to a tool server did not work, by the server's id.
@@ -1768,6 +1788,9 @@ impl Drop for State {
         }
         if let Some(relay) = &self.relay_task {
             relay.abort();
+        }
+        if let Some(folds) = &self.folds_task {
+            folds.abort();
         }
         for sign_in in self.server_sign_ins.values() {
             sign_in.task.abort();
@@ -2879,6 +2902,15 @@ impl State {
         spec.browser = self.board.browser;
         // The tool servers the person set up, and what to say of any this agent goes without.
         let (theirs, without) = self.servers_for(provider.as_ref());
+        let theirs = match provider.most_tools() {
+            Some(most) => {
+                // The application's own tools are never looked up: an agent is told to use
+                // them by name, from its first turn.
+                let own = if reaches_arbor { self.agent_tools } else { 0 };
+                self.folding(caller, theirs, &spec.cwd, most.saturating_sub(own))
+            }
+            None => theirs,
+        };
         spec.tool_servers.extend(theirs);
 
         // What every session is told from its start, ahead of this feature's own instructions:
@@ -4118,6 +4150,43 @@ impl State {
         self.servers_given()
     }
 
+    /// `theirs` as the agent `caller` is given them when its CLI has room for no more than
+    /// `room` of their tools: each at an address of the application's, where as many as fit
+    /// are passed on whole and the largest of the rest have their tools looked up. An agent
+    /// started again for the same run takes the place of the one before it.
+    fn folding(
+        &mut self,
+        caller: Caller,
+        theirs: Vec<ToolServer>,
+        cwd: &Path,
+        room: usize,
+    ) -> Vec<ToolServer> {
+        let Some(folds) = self.folds.clone() else {
+            return theirs;
+        };
+        self.unfold(caller.card, caller.generation);
+        let Some(token) = random_token().filter(|_| !theirs.is_empty()) else {
+            return theirs;
+        };
+        self.folded
+            .push((caller.card, caller.generation, token.clone()));
+        folds.take(&token, theirs, cwd.to_owned(), room)
+    }
+
+    /// Let go of the tool servers reached for the agent of a run.
+    fn unfold(&mut self, card: u64, generation: u64) {
+        let Some(folds) = &self.folds else {
+            return;
+        };
+        self.folded.retain(|(of, run, token)| {
+            let gone = *of == card && *run == generation;
+            if gone {
+                folds.forget(token);
+            }
+            !gone
+        });
+    }
+
     /// The tool servers the person set up and has switched on, as any agent that takes them is
     /// given them, and what to say of any it goes without: a local model's as much as a CLI's.
     fn servers_given(&self) -> (Vec<ToolServer>, Vec<String>) {
@@ -4515,6 +4584,7 @@ impl State {
     fn forget_callers(&mut self, card: u64, generation: u64) {
         // The tasks its architect handed to local models go with it.
         self.stop_local_tasks(card, Some(generation));
+        self.unfold(card, generation);
         self.callers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -6618,6 +6688,12 @@ mod tests {
         // A CLI need not take the servers a person sets up: the one called gemini here does not.
         fn takes_servers(&self) -> bool {
             self.kind() != "gemini"
+        }
+
+        // Nor need one that takes them take all their tools: the one called antigravity has
+        // room for forty, the application's own among them.
+        fn most_tools(&self) -> Option<usize> {
+            (self.kind() == "antigravity").then_some(40)
         }
 
         // Nor need one that takes them be able to try them: the one called antigravity cannot.
@@ -10504,6 +10580,98 @@ mod tests {
                 ("Gemini".to_owned(), true, 0),
                 ("Codex".to_owned(), false, 2),
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cli_with_room_for_few_tools_has_those_of_a_large_server_looked_up() {
+        use crate::local::served::stub::{at_address, tool};
+
+        let dir = tempfile::tempdir().unwrap();
+        let spawned: Arc<Mutex<Vec<AgentSpec>>> = Arc::default();
+        let provider = |name, label| -> Arc<dyn Provider> {
+            Arc::new(FakeProvider {
+                name,
+                of: None,
+                label,
+                spawned: spawned.clone(),
+            })
+        };
+        let hub = Hub::start(HubConfig {
+            providers: vec![
+                provider("claude", "Claude Code"),
+                provider("antigravity", "Gemini"),
+            ],
+            store: dir.path().join("board.json"),
+            default_cwd: dir.path().display().to_string(),
+        });
+        let mut f = Fixture {
+            updates: hub.subscribe(),
+            hub,
+            dir,
+            spawned: spawned.clone(),
+            on_codex: Arc::default(),
+        };
+        // Sixty tools, which with the application's own is more than the one CLI takes.
+        let tools = (0..60)
+            .map(|n| tool(&format!("make_{n}"), "Make one."))
+            .collect();
+        let Transport::Http { url: address, .. } = at_address(tools).transport else {
+            unreachable!()
+        };
+        f.save(None, at("tracker", &address, Some("k3y")));
+        f.tried(1).await;
+
+        let mut started = async |provider: &str, title: &str| -> AgentSpec {
+            f.hub.command(Command::CreateCard {
+                draft: on(provider, title),
+                start: true,
+            });
+            f.next(|change| match change {
+                Change::Board { cards } => cards
+                    .iter()
+                    .find(|c| c.title == title && c.column == Column::Review)
+                    .map(|_| ()),
+                _ => None,
+            })
+            .await;
+            f.spawned.lock().unwrap().last().unwrap().clone()
+        };
+        let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+
+        // That CLI's agent is given the server at an address of the application's, where its
+        // tools are looked up. The key the server wants stays here.
+        let spec = started("antigravity", "Payments API").await;
+        assert_eq!(names(&spec), ["arbor", "tracker"]);
+        assert!(spec.tool_servers[0].trusted && !spec.tool_servers[1].trusted);
+        let (url, auth) = reach(&spec.tool_servers[1]);
+        assert!(
+            url != address && url.starts_with("http://127.0.0.1:"),
+            "{url}"
+        );
+        assert!(!auth.contains("k3y"));
+        let (status, listed) = post(url, &[("Authorization", auth)], &list).await;
+        assert_eq!(status, 200);
+        let offered: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(offered, ["find_tools", "call_tool"]);
+        // The application's own tools are its own as ever, and all there.
+        let (own, auth) = reach(&spec.tool_servers[0]);
+        let (_, listed) = post(own, &[("Authorization", auth)], &list).await;
+        assert!(listed["result"]["tools"].as_array().unwrap().len() > 20);
+
+        // A CLI that sees to it itself is given the server as it is.
+        let spec = started("claude", "Checkout page").await;
+        assert_eq!(
+            spec.tool_servers[1].transport,
+            Transport::Http {
+                url: address.clone(),
+                headers: vec![("Authorization".into(), "Bearer k3y".into())],
+            }
         );
     }
 

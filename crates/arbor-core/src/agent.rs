@@ -621,6 +621,14 @@ pub trait Provider: Send + Sync {
         false
     }
 
+    /// How many tools of tool servers an agent of this CLI takes as they are, the
+    /// application's own among them. With more than that, the largest of the person's servers
+    /// have their tools looked up instead of listed. `None` if the CLI sees to that itself, or
+    /// takes no servers.
+    fn most_tools(&self) -> Option<usize> {
+        None
+    }
+
     /// Have the CLI try `servers` from the folder `cwd`, as an agent of its own would reach
     /// them, without starting any work: no model is asked anything. One report for each
     /// server, in the order given. `None` if this CLI has no way to say. Must be called from

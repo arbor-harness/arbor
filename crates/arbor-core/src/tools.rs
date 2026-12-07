@@ -197,13 +197,13 @@ pub(crate) mod tests {
 
     /// A bare HTTP POST, enough to speak to the server without a client library.
     pub(crate) async fn post(url: &str, headers: &[(&str, &str)], body: &Value) -> (u16, Value) {
-        let address = url
+        let (address, path) = url
             .strip_prefix("http://")
-            .and_then(|rest| rest.strip_suffix("/mcp"))
+            .and_then(|rest| rest.split_once('/'))
             .unwrap();
         let body = body.to_string();
         let mut request = format!(
-            "POST /mcp HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            "POST /{path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
             body.len()
         );
         for (name, value) in headers {

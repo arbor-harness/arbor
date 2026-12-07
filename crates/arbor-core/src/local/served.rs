@@ -65,7 +65,7 @@ const MOST_NAMED: usize = 30;
 const SUMMARY: usize = 120;
 const BRIEF: usize = 60;
 /// Words a model puts in what it looks for that say nothing of which tool it wants.
-const NOISE: [&str; 22] = [
+pub(crate) const NOISE: [&str; 22] = [
     "tool", "tools", "server", "servers", "mcp", "use", "using", "the", "for", "and", "with",
     "from", "that", "this", "into", "about", "need", "want", "some", "any", "please", "can",
 ];
@@ -190,26 +190,28 @@ impl Connection {
 
     /// Call its tool `tool`: what it said, and whether that is a failure.
     pub async fn call(&mut self, tool: &str, arguments: Value) -> (String, bool) {
+        let result = self.call_whole(tool, arguments).await;
+        (said(&result), result["isError"] == true)
+    }
+
+    /// Call its tool `tool` and return what it gave back as it gave it, pictures and all, for
+    /// a caller that passes it on. A call that could not be made is a failure put in words.
+    pub async fn call_whole(&mut self, tool: &str, arguments: Value) -> Value {
+        let failed = |text: String| json!({ "content": [{ "type": "text", "text": text }], "isError": true });
         if let Some(why) = &self.gone {
-            return (
-                format!(
-                    "The tool server `{}` has stopped, so `{tool}` could not be called: {why}.",
-                    self.name
-                ),
-                true,
-            );
+            return failed(format!(
+                "The tool server `{}` has stopped, so `{tool}` could not be called: {why}.",
+                self.name
+            ));
         }
         let params = json!({ "name": tool, "arguments": arguments });
         match self.rpc("tools/call", params, self.within).await {
-            Ok(result) => (said(&result), result["isError"] == true),
-            Err(why) if self.gone.is_some() => (
-                format!(
-                    "The tool server `{}` has stopped, so `{tool}` could not be called: {why}.",
-                    self.name
-                ),
-                true,
-            ),
-            Err(why) => (format!("Calling `{tool}` failed: {why}."), true),
+            Ok(result) => result,
+            Err(why) if self.gone.is_some() => failed(format!(
+                "The tool server `{}` has stopped, so `{tool}` could not be called: {why}.",
+                self.name
+            )),
+            Err(why) => failed(format!("Calling `{tool}` failed: {why}.")),
         }
     }
 
@@ -502,7 +504,7 @@ fn plain(name: &str) -> String {
 }
 
 /// The first `most` characters of `text`.
-fn cut(text: &str, most: usize) -> String {
+pub(crate) fn cut(text: &str, most: usize) -> String {
     if text.chars().count() <= most {
         return text.to_owned();
     }
@@ -616,7 +618,7 @@ fn tokens(text: &str) -> Vec<String> {
 }
 
 /// The words of `text` that are worth looking for: in small letters, and longer than two.
-fn words(text: &str) -> Vec<String> {
+pub(crate) fn words(text: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut last: Option<char> = None;
@@ -638,7 +640,7 @@ fn words(text: &str) -> Vec<String> {
 
 /// Whether `asked` and `word` are as good as one word: the same, or one the start of the other,
 /// as `issue` and `issues` are.
-fn alike(asked: &str, word: &str) -> bool {
+pub(crate) fn alike(asked: &str, word: &str) -> bool {
     asked == word || word.starts_with(asked) || asked.starts_with(word)
 }
 
@@ -704,7 +706,7 @@ fn summary(description: &str) -> String {
 }
 
 /// `names`, a comma between each, and how many more there are after the first `most`.
-fn some_of(names: &[&str], most: usize) -> String {
+pub(crate) fn some_of(names: &[&str], most: usize) -> String {
     let mut listed = names[..names.len().min(most)].join(", ");
     if names.len() > most {
         listed.push_str(&format!(" and {} more", names.len() - most));
@@ -1186,7 +1188,7 @@ impl Servers {
 }
 
 /// Reach each of `servers` at once, each with what came of it, in the order given.
-async fn open_all(
+pub(crate) async fn open_all(
     http: &Client,
     servers: &[ToolServer],
     cwd: &Path,

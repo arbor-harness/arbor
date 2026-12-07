@@ -39,6 +39,7 @@ pub mod claude;
 pub mod codex;
 pub mod document;
 pub mod event;
+pub mod fold;
 pub mod forward;
 pub mod gemini;
 pub mod history;

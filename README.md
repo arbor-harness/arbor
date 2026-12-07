@@ -576,6 +576,16 @@ every feature are given it, whichever of Claude Code, Codex and Gemini runs them
   take up more than a little of it the model is not shown them all: it is told which servers
   there are, looks up the tools it needs in a few words, and is shown how to call those. A
   server that cannot be reached is said in the terminal, and the model goes on without it.
+- **A server with a great many tools.** Antigravity hands a model no more than about 110 tools
+  from all its servers together and leaves the rest out, whichever they are, so one server
+  with hundreds of tools used to cost an agent Arbor's own: the ones it keeps its notes with.
+  Codex takes them all, and pays for each in every turn. So the agents of those two reach your
+  servers through Arbor. As long as all the tools fit, 100 with Arbor's own, nothing is
+  different. Past that the largest servers are folded, as few of them as it takes: such a
+  server offers `find_tools`, which looks its tools up in a few words and says what each
+  takes, and `call_tool`, which calls one by name, with `call_read_only_tool` for the ones
+  that only read, so that those need not be asked about. Arbor's own tools are always given
+  whole. Claude Code looks its tools up itself, and is given your servers as they are.
 - **Who is not given them.** A copy of a session made to answer another session's question is
   to change nothing anywhere, so it gets Arbor's own tools and no others.
 - **Not yet.** Signing in to a server from a browser on another computer than the one Arbor
