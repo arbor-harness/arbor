@@ -395,27 +395,26 @@ body.is-resizing-rows {
 
 .side-foot {
   flex: 0 1 auto;
-  min-height: 78px;
+  min-height: 30px;
   overflow-y: auto;
   border-top: 1px solid var(--border);
-  padding: 10px 8px 0;
+  padding: 7px 10px;
   display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
-  gap: 8px 14px;
+  flex-direction: column;
+  gap: 4px;
 }
 .side-foot > * {
   flex: none;
 }
 
-/* One account's usage limits: its name, and a dial for each limit. Accounts with a dial or two
-   sit side by side. */
+/* One account's usage limits on a line: its name, then a small dial and the percent for each
+   limit. Something to glance at, no more. */
 .dials {
   min-width: 0;
   max-width: 100%;
 }
 .dials-name {
-  display: block;
+  flex: none;
   max-width: 100%;
   padding: 0;
   border: 0;
@@ -423,7 +422,6 @@ body.is-resizing-rows {
   color: var(--text-3);
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.04em;
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
@@ -436,23 +434,23 @@ body.is-resizing-rows {
 .dials-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 8px;
-  margin-top: 4px;
+  align-items: center;
+  gap: 2px 10px;
 }
 /* The name of a group of models, on a line of its own over the limits on them. */
 .dials-group {
   flex: 0 0 100%;
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .dial {
-  width: 60px;
+  min-width: 0;
   display: flex;
-  flex-direction: column;
   align-items: center;
+  gap: 4px;
   color: var(--accent);
 }
 .dial-yellow {
@@ -463,11 +461,12 @@ body.is-resizing-rows {
 }
 .dial svg {
   display: block;
+  flex: none;
 }
 .dial-track,
 .dial-fill {
   fill: none;
-  stroke-width: 5;
+  stroke-width: 9;
   stroke-linecap: round;
 }
 .dial-track {
@@ -483,20 +482,20 @@ body.is-resizing-rows {
 }
 .dial-needle line {
   stroke: var(--text-2);
-  stroke-width: 1.6;
+  stroke-width: 4.5;
   stroke-linecap: round;
 }
 .dial-hub {
   fill: var(--text-2);
 }
 .dial-value {
-  fill: var(--text);
+  color: var(--text);
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .dial-label {
-  max-width: 100%;
+  min-width: 0;
   font-size: 10.5px;
   color: var(--text-3);
   white-space: nowrap;
