@@ -9,7 +9,7 @@ default-members = ["crates/arbor-core", "crates/arbor-voice", "crates/arbor-serv
 version = "0.2.5"
 edition = "2024"
 license = "MIT"
-rust-version = "1.88"
+rust-version = "1.92"
 
 [profile.release]
 lto = "thin"

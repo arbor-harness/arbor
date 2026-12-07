@@ -16,6 +16,7 @@
 //! - [`raise`]: giving a worker more to think with when its task is beyond it.
 //! - [`document`]: reading a Markdown file an agent wrote, to be shown formatted.
 //! - [`images`]: the images and other files a person puts in with what they say, kept as files.
+//! - [`pictures`]: the pictures in a file that is not one: a PDF's pages, a document's images.
 //! - [`schedule`]: questions put to a session on a timer.
 //! - [`servers`]: tool servers the person set up for every agent to use, whichever CLI runs it.
 //! - `signin`: running a CLI's own sign-in for the person.
@@ -48,6 +49,7 @@ pub mod local;
 mod oauth;
 pub mod outside;
 pub mod own_copy;
+pub mod pictures;
 pub mod plan;
 mod process;
 pub mod raise;

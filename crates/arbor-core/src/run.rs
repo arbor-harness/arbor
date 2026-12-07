@@ -622,7 +622,8 @@ impl Run {
     }
 
     /// Send a message to the root agent with `images`, images and other files kept in
-    /// `folder`. The agent is shown the images, and told where each of them all is as a file.
+    /// `folder`. The agent is shown the images, and the pictures made of the other files, and
+    /// told where each of them all is as a file.
     pub fn send_shown(&mut self, text: &str, images: &[Image], folder: &Path) -> bool {
         let Some(control) = &self.control else {
             return false;
@@ -637,7 +638,7 @@ impl Run {
             let told = images::told(&handed);
             control.prompt(Prompt {
                 text: format!("{text}\n\n{told}").trim().to_owned(),
-                images: handed.iter().filter_map(images::Handed::shown).collect(),
+                images: images::shown(&handed),
             });
         }
         self.tree

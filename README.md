@@ -54,7 +54,7 @@ yourself still works, and builds that tag as it is. To have Mac builds signed, a
 
 You need:
 
-- Rust 1.88 or newer, and Node 20 or newer.
+- Rust 1.92 or newer, and Node 20 or newer.
 - At least one of the three CLIs installed. Signing in is done from inside Arbor (see
   [Accounts](#using-it)); there is no command to run.
   - [Claude Code](https://claude.com/claude-code). Developed against Claude Code 2.1.333; older
@@ -847,6 +847,17 @@ asked about, whatever the feature lets its agents do, since the person handed it
 else it does there is asked about as ever. In the architect's terminal they sit under what was
 said with them; press an image to see it in full.
 
+A file that has pictures in it is not left as words alone. When a PDF is attached, Arbor draws
+each of its pages as an image, itself, with nothing else needed on the machine; from a Word,
+PowerPoint, Excel, OpenDocument, Keynote, Pages, Numbers or EPUB file it takes out the pictures
+placed in it (the pages of those are not drawn). These are kept beside the file, up to forty
+for each, and the architect is shown them with the message as it is any image, up to twenty
+images in one message with the ones sent as images; it is told where every one is kept, the
+ones it was not shown included, to look at and to point a worker at. So a PDF of designs is
+seen as designs by Claude Code, Codex and Gemini alike, not read as a file with no words in
+it. A file whose pictures cannot be made, such as a PDF that needs a password, is still handed
+over as the file it is.
+
 Whether something is an image goes by what is in it, not by what it is called. PNG, JPEG, GIF
 and WebP are taken as they are. Anything else the window can draw is redrawn as a PNG, and one
 larger than providers take (over about 2,400 pixels on its longer side, or 4.5 MB) is made
@@ -1051,7 +1062,10 @@ Claude architect (Haiku), a Codex one on a ChatGPT account and a Gemini one each
 out of an image sent with a feature's description, and the Claude one out of one sent with a
 later message. Dropping a file onto the box has only been tried in a browser, not in the
 desktop window, where pasting and the button were not tried either. Files other than images
-have so far been tried only in Arbor's own tests, against a pretend agent.
+have so far been tried only in Arbor's own tests, against a pretend agent. The pages drawn of
+a PDF were looked at beside the PDF itself for one made by Chrome, with text, pictures,
+gradients and shadows on it, and Claude (Haiku) said what was on them when handed them as Arbor
+hands them over; the rest of the way there has been run only in those tests.
 
 The Gemini side has been run against the real Antigravity CLI (1.5.21) only as far as it goes
 with nobody signed in, since no Google sign-in was available where this was written: starting
@@ -1148,6 +1162,7 @@ crates/arbor-core      Everything the app does, with no interface.
   src/history.rs         What every session did, kept in SQLite as it happens.
   src/document.rs        Reading a Markdown file an agent wrote, to be shown formatted.
   src/images.rs          The images and files put in with a prompt: keeping them, handing them to an agent.
+  src/pictures.rs        The pictures in a file that is not one: a PDF's pages drawn, a document's images taken out.
   src/hub.rs             All of it as one running application: commands in, updates out.
   src/hub/local.rs       The hub's part in local models: setting them up, handing them tasks.
   src/hub/jobs.rs        The hub's part in schedules that run an agent: starting it, keeping its report.

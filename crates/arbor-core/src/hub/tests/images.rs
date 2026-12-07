@@ -128,3 +128,35 @@ async fn a_file_goes_to_the_architect_as_where_it_is_kept_and_what_it_was_called
         "{said:#?}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_pages_of_a_pdf_are_shown_to_the_architect_as_images() {
+    let mut f = fixture();
+    let data = crate::oauth::base64(&crate::pictures::tests::pdf(2), crate::oauth::STANDARD);
+    let design = f.hub.keep_image("design.pdf", &data).await.unwrap();
+    assert!(design.id.ends_with(".pdf"), "{}", design.id);
+
+    f.hub.command(Command::CreateCard {
+        draft: draft("Build the page"),
+        start: true,
+    });
+    let card = f.card_in(Column::Review).await;
+    f.hub.command(Command::SendMessage {
+        id: card.id,
+        text: "Build what is drawn here.".into(),
+        images: vec![design.clone()],
+    });
+    f.run_where(|run| run.status == RunStatus::Working).await;
+    f.run_where(|run| run.status == RunStatus::Idle).await;
+    let said = f.root_entries(card.id).await;
+    // What the person sent is the one file, and the architect was shown both its pages.
+    assert_eq!(images_of(&said, "Build what is drawn"), vec![design]);
+    assert!(
+        said.iter().any(|entry| matches!(
+            entry,
+            Entry::Text { text, .. }
+                if text == "Done: Build what is drawn here. Shown: image/png, image/png."
+        )),
+        "{said:#?}"
+    );
+}

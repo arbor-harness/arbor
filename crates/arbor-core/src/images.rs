@@ -9,7 +9,9 @@
 //!
 //! An image is only taken as one if it is of a kind every provider takes, going by what is in
 //! it rather than what it is called, and only up to the size they take. Anything else is kept
-//! as a plain file, up to a size of its own, and only ever handed over as where it is. Nothing
+//! as a plain file, up to a size of its own, and only ever handed over as where it is. If it
+//! has pictures in it, as a PDF's pages are, those are made of it by [`crate::pictures`] when
+//! it is kept, kept as images beside it, and shown to the agent as images are. Nothing
 //! is kept under a name of the person's choosing, nor read back from one, so this is no way to
 //! write whatever one likes wherever one likes on the machine, nor to read it back.
 
@@ -21,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::oauth::{STANDARD, base64};
+use crate::pictures;
 
 /// The largest image kept, in bytes. The providers refuse one any larger.
 pub const LARGEST: usize = 5 * 1024 * 1024;
@@ -31,6 +34,11 @@ pub const LARGEST_FILE: usize = 10 * 1024 * 1024;
 
 /// The most images and files that go with one message or one brief.
 pub const MOST: usize = 12;
+
+/// The most images an agent is shown with one message: the images sent, and then the pictures
+/// made of the files sent, for as many as there is room. The rest it looks at where they are
+/// kept. Providers take only so many at once, and each is paid for whether it is needed or not.
+pub const MOST_SHOWN: usize = 20;
 
 /// How long a file nothing refers to is left alone. One just put in belongs to a message
 /// still being written.
@@ -89,6 +97,12 @@ pub struct Handed {
     pub name: String,
     /// Such as `image/png`, for an image. Nothing for any other file.
     pub media_type: Option<&'static str>,
+    /// The pictures made of a file that has some in it and is not an image, in order: the
+    /// pages of a PDF, the pictures put into a document.
+    pub pictures: Vec<Attached>,
+    /// How many pages the file has, if its pictures are its pages. There may be more than
+    /// there are pictures.
+    pub pages: Option<usize>,
 }
 
 impl Handed {
@@ -162,11 +176,51 @@ pub fn attached(folder: &Path, id: &str) -> Option<Attached> {
 /// The image or file `image` in `folder`, as an agent is told of it. `None` if its name is not
 /// one that is kept.
 pub fn handed(folder: &Path, image: &Image) -> Option<Handed> {
-    kept_name(&image.id).then(|| Handed {
-        path: folder.join(&image.id),
-        name: image.name.clone(),
-        media_type: media_type(&image.id),
+    kept_name(&image.id).then(|| {
+        let media_type = media_type(&image.id);
+        let made = match media_type {
+            Some(_) => Pictures::default(),
+            None => pictures_made(folder, &image.id),
+        };
+        Handed {
+            path: folder.join(&image.id),
+            name: image.name.clone(),
+            media_type,
+            pictures: made
+                .pictures
+                .iter()
+                .filter_map(|name| attached(folder, name))
+                .collect(),
+            pages: made.pages,
+        }
     })
+}
+
+/// How many of the pictures made of each of `sent` an agent is shown with the message: all of
+/// them, in the order sent, until there are [`MOST_SHOWN`] with the images themselves.
+fn shares(sent: &[Handed]) -> Vec<usize> {
+    let images = sent.iter().filter(|one| one.media_type.is_some()).count();
+    let mut room = MOST_SHOWN.saturating_sub(images);
+    sent.iter()
+        .map(|one| {
+            let share = one.pictures.len().min(room);
+            room -= share;
+            share
+        })
+        .collect()
+}
+
+/// What an agent's CLI is shown of `sent`: the images, and then the pictures made of the
+/// other files, as many as [`told`] says are shown.
+pub fn shown(sent: &[Handed]) -> Vec<Attached> {
+    let pictures = sent
+        .iter()
+        .zip(shares(sent))
+        .flat_map(|(one, share)| one.pictures.iter().take(share).cloned());
+    sent.iter()
+        .filter_map(Handed::shown)
+        .chain(pictures)
+        .collect()
 }
 
 /// `images` without what cannot be one that is kept, or is there twice, and no more than go
@@ -297,17 +351,34 @@ pub async fn keep(folder: &Path, name: &str, data: &str) -> Result<Image, String
         None if bytes.len() > LARGEST_FILE => return Err(too_large()),
         None => ending_for(name),
     };
-    let hash = Sha256::digest(&bytes);
-    let id = format!(
+    let id = named(&bytes, &ending);
+    put(folder, &id, &bytes)
+        .await
+        .map_err(|error| format!("{shown} could not be kept: {error}."))?;
+    if kind_of(&bytes).is_none() {
+        picture(folder, &id, bytes).await;
+    }
+    Ok(Image {
+        id,
+        name: tidy(name),
+    })
+}
+
+/// The name a file with `bytes` in it and this ending is kept under.
+fn named(bytes: &[u8], ending: &str) -> String {
+    let hash = Sha256::digest(bytes);
+    format!(
         "{}.{ending}",
         hash[..16]
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
-    );
-    let path = folder.join(&id);
-    let cannot = |error: std::io::Error| format!("{shown} could not be kept: {error}.");
-    tokio::fs::create_dir_all(folder).await.map_err(cannot)?;
+    )
+}
+
+/// Write `bytes` in `folder` as the file `name`.
+async fn put(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    tokio::fs::create_dir_all(folder).await?;
     // What a person hands an agent is theirs alone, like the rest of what is kept.
     #[cfg(unix)]
     {
@@ -315,21 +386,75 @@ pub async fn keep(folder: &Path, name: &str, data: &str) -> Result<Image, String
         let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
     }
     // Written beside and moved into place, so a file by this name is always a whole one.
-    let beside = folder.join(format!("{id}.{}.part", std::process::id()));
-    tokio::fs::write(&beside, &bytes).await.map_err(cannot)?;
+    let beside = folder.join(format!("{name}.{}.part", std::process::id()));
+    tokio::fs::write(&beside, bytes).await?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(0o600));
     }
-    if let Err(error) = tokio::fs::rename(&beside, &path).await {
+    if let Err(error) = tokio::fs::rename(&beside, folder.join(name)).await {
         let _ = tokio::fs::remove_file(&beside).await;
-        return Err(cannot(error));
+        return Err(error);
     }
-    Ok(Image {
-        id,
-        name: tidy(name),
-    })
+    Ok(())
+}
+
+/// The pictures made of a kept file that has some in it, as they are written down beside it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Pictures {
+    /// How many pages the file has, if its pictures are its pages. Not all of them need have
+    /// been made into pictures.
+    #[serde(default)]
+    pages: Option<usize>,
+    /// The names the pictures are kept under, in order.
+    #[serde(default)]
+    pictures: Vec<String>,
+}
+
+/// The name of the file that says which pictures were made of the kept file `id`.
+fn pictures_of(id: &str) -> String {
+    format!("{id}.pictures")
+}
+
+/// Make pictures of the file `id`, just kept in `folder` with `bytes` in it, if it is of a
+/// kind that has pictures in it: each is kept as an image is, and which they are is written
+/// down beside the file. A file there is no making pictures of is left as it is, and so is
+/// one that takes too long: the person is not kept waiting, and the agent still has the file.
+async fn picture(folder: &Path, id: &str, bytes: Vec<u8>) {
+    let list = folder.join(pictures_of(id));
+    if list.exists() {
+        return;
+    }
+    let making = tokio::task::spawn_blocking(move || pictures::made(&bytes));
+    let Ok(Ok(Some(made))) = tokio::time::timeout(pictures::LONGEST, making).await else {
+        return;
+    };
+    let mut kept = Pictures {
+        pages: made.pages,
+        pictures: Vec::new(),
+    };
+    for (ending, bytes) in &made.pictures {
+        let name = named(bytes, ending);
+        if put(folder, &name, bytes).await.is_ok() {
+            kept.pictures.push(name);
+        }
+    }
+    if let Ok(written) = serde_json::to_vec(&kept) {
+        let _ = put(folder, &pictures_of(id), &written).await;
+    }
+}
+
+/// The pictures made of the kept file `id` in `folder`, none if none were. What is written
+/// down is not taken at its word: only the name of a kept image is ever looked for.
+fn pictures_made(folder: &Path, id: &str) -> Pictures {
+    let mut made: Pictures = std::fs::read(folder.join(pictures_of(id)))
+        .ok()
+        .and_then(|written| serde_json::from_slice(&written).ok())
+        .unwrap_or_default();
+    made.pictures.retain(|name| media_type(name).is_some());
+    made.pictures.truncate(pictures::MOST);
+    made
 }
 
 /// The image `id` in `folder` as a `data:` address an interface can show. Only an image is
@@ -395,12 +520,70 @@ pub fn told(sent: &[Handed]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    format!("[{said}:\n{lines}]")
+    let pictures: String = sent
+        .iter()
+        .zip(shares(sent))
+        .filter(|(one, _)| !one.pictures.is_empty())
+        .map(|(one, share)| format!("\n\n{}", pictures_told(one, share)))
+        .collect();
+    format!("[{said}:\n{lines}{pictures}]")
+}
+
+/// What an agent is told of the pictures made of the file `one`, the first `share` of which
+/// it is shown: what they are, how many it is shown, and where each is kept.
+fn pictures_told(one: &Handed, share: usize) -> String {
+    let name = match one.name.as_str() {
+        "" => "the file",
+        name => name,
+    };
+    let kept = one.pictures.len();
+    let what = match one.pages {
+        Some(pages) if pages > kept => format!(
+            "The first {kept} of the {pages} pages of {name} are also kept as pictures, a page \
+             each and in order"
+        ),
+        Some(1) => format!("The page of {name} is also kept as a picture"),
+        Some(_) => format!(
+            "The {kept} pages of {name} are also kept as pictures, a page each and in order"
+        ),
+        None if kept == 1 => format!("The picture in {name} is also kept on its own"),
+        None => format!("The {kept} pictures in {name} are also kept on their own"),
+    };
+    let seen = match (share, kept) {
+        (0, 1) => "It is not shown to you with this message: look at it where it is kept".into(),
+        (0, _) => "None is shown to you with this message: look at them where they are kept".into(),
+        (1, 1) => "It is shown to you with this message, after any image attached".to_owned(),
+        (share, kept) if share == kept => {
+            "They are shown to you with this message, after any image attached".to_owned()
+        }
+        (share, _) => format!(
+            "The first {share} are shown to you with this message, after any image attached: \
+             look at the rest where they are kept"
+        ),
+    };
+    let paths = one
+        .pictures
+        .iter()
+        .map(|picture| picture.path.display().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "{what}, since reading it as text leaves out what it looks like. {seen}. A sub-agent \
+         sees none of this unless you point it there:\n{paths}"
+    )
 }
 
 /// Take away the images and files in `folder` that nothing refers to any more: not in `used`,
-/// and not put in lately. Returns how many went.
+/// and not put in lately. The pictures made of a file go when it does, not before. Returns how
+/// many went.
 pub fn sweep(folder: &Path, used: &HashSet<String>) -> usize {
+    let mut used = used.clone();
+    for id in used.clone() {
+        if kept_name(&id) && media_type(&id).is_none() {
+            used.extend(pictures_made(folder, &id).pictures);
+            used.insert(pictures_of(&id));
+        }
+    }
     let Ok(entries) = std::fs::read_dir(folder) else {
         return 0;
     };
@@ -419,7 +602,9 @@ pub fn sweep(folder: &Path, used: &HashSet<String>) -> usize {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             // Only what was kept here, or was being: nothing else in the folder is touched.
-            let ours = kept_name(&name) || name.ends_with(".part");
+            let ours = kept_name(&name)
+                || name.ends_with(".part")
+                || name.strip_suffix(".pictures").is_some_and(kept_name);
             ours && !used.contains(name.as_ref()) && old(entry)
         })
         .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
@@ -691,6 +876,158 @@ pub(crate) mod tests {
              report.pdf: /kept/0123456789abcdef0123456789abcde1.pdf\n\
              notes.txt: /kept/0123456789abcdef0123456789abcde2.txt]"
         );
+    }
+
+    #[tokio::test]
+    async fn the_pages_of_a_pdf_and_the_pictures_in_a_document_are_kept_as_images_beside_it() {
+        use crate::pictures::tests::{document, pdf};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let design = keep(folder, "design.pdf", &base64(&pdf(2), STANDARD))
+            .await
+            .unwrap();
+        let handed_over = handed(folder, &design).unwrap();
+        assert_eq!(handed_over.media_type, None);
+        assert_eq!(handed_over.pages, Some(2));
+        // Two pages that look the same are the same picture, kept once.
+        assert_eq!(handed_over.pictures.len(), 2);
+        for picture in &handed_over.pictures {
+            assert_eq!(picture.media_type, "image/png");
+            assert!(is_kept(folder, &picture.path.display().to_string()));
+            assert!(
+                std::fs::read(&picture.path)
+                    .unwrap()
+                    .starts_with(b"\x89PNG")
+            );
+        }
+        assert_eq!(
+            shown(std::slice::from_ref(&handed_over)),
+            handed_over.pictures
+        );
+        let said = told(std::slice::from_ref(&handed_over));
+        assert!(
+            said.contains(
+                "The 2 pages of design.pdf are also kept as pictures, a page each and in order, \
+                 since reading it as text leaves out what it looks like. They are shown to you \
+                 with this message, after any image attached. A sub-agent sees none of this \
+                 unless you point it there:\n"
+            ),
+            "{said}"
+        );
+        assert!(said.ends_with(&format!("{}]", handed_over.pictures[1].path.display())));
+
+        let report = keep(folder, "report.docx", &base64(&document(), STANDARD))
+            .await
+            .unwrap();
+        let handed_over = handed(folder, &report).unwrap();
+        assert_eq!(handed_over.pages, None);
+        let kinds: Vec<_> = handed_over
+            .pictures
+            .iter()
+            .map(|one| one.media_type)
+            .collect();
+        assert_eq!(kinds, ["image/png", "image/jpeg"]);
+        assert!(
+            told(&[handed_over])
+                .contains("The 2 pictures in report.docx are also kept on their own"),
+        );
+
+        // A file with no pictures in it has none, and nothing is written down for it.
+        let notes = keep(folder, "notes.txt", &base64(b"words", STANDARD))
+            .await
+            .unwrap();
+        assert!(handed(folder, &notes).unwrap().pictures.is_empty());
+        assert!(!folder.join(pictures_of(&notes.id)).exists());
+    }
+
+    #[test]
+    fn what_is_written_down_as_a_files_pictures_is_not_taken_at_its_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "0123456789abcdef0123456789abcdef.pdf";
+        let good = "11111111111111111111111111111111.png";
+        std::fs::write(
+            dir.path().join(pictures_of(id)),
+            format!(
+                r#"{{"pages":9,"pictures":["../../secret.png","{good}","{id}","/etc/passwd"]}}"#
+            ),
+        )
+        .unwrap();
+        let image = Image {
+            id: id.into(),
+            name: "plan.pdf".into(),
+        };
+        let handed_over = handed(dir.path(), &image).unwrap();
+        assert_eq!(
+            handed_over.pictures,
+            vec![attached(dir.path(), good).unwrap()]
+        );
+        assert!(
+            told(&[handed_over])
+                .contains("The first 1 of the 9 pages of plan.pdf are also kept as pictures"),
+        );
+    }
+
+    #[test]
+    fn only_so_many_pictures_are_shown_with_one_message_and_the_agent_is_told_which() {
+        let folder = Path::new("/kept");
+        let file = |at: usize, pictures: usize| Handed {
+            path: folder.join(format!("{at:032x}.pdf")),
+            name: format!("{at}.pdf"),
+            media_type: None,
+            pictures: (0..pictures)
+                .map(|page| attached(folder, &format!("{:032x}.png", at * 100 + page)).unwrap())
+                .collect(),
+            pages: Some(pictures),
+        };
+        let image = handed(
+            folder,
+            &Image {
+                id: format!("{:032x}.png", 7),
+                name: "shot.png".into(),
+            },
+        )
+        .unwrap();
+        let sent = [file(1, 15), image.clone(), file(2, 8), file(3, 1)];
+        let seen = shown(&sent);
+        assert_eq!(seen.len(), MOST_SHOWN);
+        // The image itself first, then pages in the order the files were sent.
+        assert_eq!(seen[0], image.shown().unwrap());
+        assert_eq!(seen[1], sent[0].pictures[0]);
+        assert_eq!(seen[16], sent[2].pictures[0]);
+        assert_eq!(seen[19], sent[2].pictures[3]);
+        let said = told(&sent);
+        assert!(said.contains("1.pdf are also kept as pictures, a page each and in order, since reading it as text leaves out what it looks like. They are shown to you"), "{said}");
+        assert!(said.contains("The first 4 are shown to you with this message, after any image attached: look at the rest where they are kept."), "{said}");
+        assert!(said.contains("The page of 3.pdf is also kept as a picture, since reading it as text leaves out what it looks like. It is not shown to you with this message: look at it where it is kept."), "{said}");
+    }
+
+    #[tokio::test]
+    async fn the_pictures_made_of_a_file_go_when_it_does_and_not_before() {
+        use crate::pictures::tests::{document, pdf};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let used = keep(folder, "used.pdf", &base64(&pdf(1), STANDARD))
+            .await
+            .unwrap();
+        let unused = keep(folder, "unused.docx", &base64(&document(), STANDARD))
+            .await
+            .unwrap();
+        // All of it was kept long ago.
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(entry.unwrap().path())
+                .unwrap();
+            file.set_modified(SystemTime::now() - UNUSED_FOR * 2)
+                .unwrap();
+        }
+        let page = handed(folder, &used).unwrap().pictures[0].path.clone();
+        let other = handed(folder, &unused).unwrap().pictures[0].path.clone();
+        // The file, what says which its pictures are, and its two pictures.
+        assert_eq!(sweep(folder, &[used.id.clone()].into()), 4);
+        assert!(page.exists() && folder.join(pictures_of(&used.id)).exists());
+        assert!(!other.exists() && !folder.join(pictures_of(&unused.id)).exists());
+        assert_eq!(handed(folder, &used).unwrap().pictures.len(), 1);
     }
 
     #[tokio::test]
