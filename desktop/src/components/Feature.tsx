@@ -395,18 +395,23 @@ function MoreMenu({ items }: { items: (MoreItem | false | null | undefined | 0 |
 }
 
 /**
- * What the feature shipped, newest first. A feature can ship dozens of commits, so the list keeps to one row,
- * however many fit the width, and opens on request, where it scrolls rather than push the page below off screen.
+ * What the feature shipped, newest first. A feature can ship dozens of commits, so the list keeps to one row
+ * of equal columns, as many as the width holds, and says how many more there are. Opened, it shows them all,
+ * and scrolls rather than push the page below off screen.
  */
 export function ShippedLinks({ shipped }: { shipped: Card['shipped'] }) {
   const list = useRef<HTMLUListElement>(null);
   const [open, setOpen] = useState(false);
-  const [overflows, setOverflows] = useState(false);
+  const [hidden, setHidden] = useState(0);
 
   useEffect(() => {
     const el = list.current;
     if (!el || open) return;
-    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1);
+    // The columns the row was laid out in are the links that show.
+    const measure = () => {
+      const columns = getComputedStyle(el).gridTemplateColumns.split(' ').filter(Boolean).length;
+      setHidden(Math.max(0, shipped.length - Math.max(1, columns)));
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
@@ -421,7 +426,7 @@ export function ShippedLinks({ shipped }: { shipped: Card['shipped'] }) {
           <li key={link.url}>
             <a
               href={link.url}
-              title={`${link.url}\nnoted ${ago(link.at_ms)}`}
+              title={`${link.label}\n${link.url}\nnoted ${ago(link.at_ms)}`}
               onClick={(event) => {
                 event.preventDefault();
                 openExternal(link.url);
@@ -433,9 +438,9 @@ export function ShippedLinks({ shipped }: { shipped: Card['shipped'] }) {
           </li>
         ))}
       </ul>
-      {(open || overflows) && (
+      {(open || hidden > 0) && (
         <button type="button" className="shipped-more" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? 'Show fewer' : `All ${shipped.length}`}
+          {open ? 'Show fewer' : `+${hidden} more`}
         </button>
       )}
     </section>
