@@ -261,6 +261,9 @@ body.is-resizing-side {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.nav-switch {
+  margin-left: auto;
+}
 .nav-count {
   flex: none;
   margin-left: auto;
@@ -2315,6 +2318,22 @@ body.is-resizing-rows .tree-splitter:active::after {
 }
 .switch.is-on::after {
   transform: translateX(14px);
+}
+/* The switch for every local model at once, above the models it switches. */
+.local-all {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  margin: 12px 0;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.local-all strong {
+  color: var(--text);
 }
 
 .presets {

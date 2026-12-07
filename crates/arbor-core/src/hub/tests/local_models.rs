@@ -704,6 +704,87 @@ async fn a_task_stops_with_the_turn_and_one_that_cannot_be_given_says_why() {
 }
 
 #[tokio::test]
+async fn local_models_switched_off_stop_what_they_do_and_are_given_nothing_until_back_on() {
+    let mut f = fixture();
+    let mut turns = tried_well();
+    turns.push(Turn::Hangs);
+    turns.extend([Turn::says("Done after all.")]);
+    let server = stand_in::serve(turns);
+    f.with_local("tiny", &server).await;
+    let card = f.finished("Add search").await;
+    let tools = f.tools_of(0);
+
+    // A task is under way when the person switches local models off: it stops, and the
+    // architect is told why and what to do instead.
+    let call = {
+        let tools = tools.clone();
+        tokio::spawn(async move {
+            call_tool(&tools, "local_task", json!({ "task": "Wait for ever." })).await
+        })
+    };
+    f.run_where(|run| {
+        run.nodes
+            .iter()
+            .any(|node| node.role.as_deref() == Some("tiny") && node.state == NodeState::Working)
+    })
+    .await;
+    f.hub.command(Command::SetLocalModelsOff { off: true });
+    let stopped = call.await.unwrap().unwrap_err();
+    assert!(
+        stopped.starts_with(
+            "The person has switched local models off for now, to keep their computer free. Do \
+             the task yourself, or give it to a worker that runs elsewhere. The task was stopped \
+             partway."
+        ),
+        "{stopped}"
+    );
+    let off = f.local(|local| local.off).await;
+    assert_eq!(off.brief, None, "no architect is told of one meanwhile");
+    assert!(off.models[0].model.enabled, "its own switch is as it was");
+
+    // Nothing is handed to one while they are off, and none is loaded to be tried.
+    let asked = server.asked().len();
+    let refused = call_tool(&tools, "local_task", json!({ "task": "x" }))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.starts_with("The person has switched local models off for now"),
+        "{refused}"
+    );
+    f.hub.command(Command::TryLocalModel {
+        id: off.models[0].model.id,
+    });
+    f.hub.command(Command::CreateCard {
+        draft: CardDraft {
+            team: TeamDesign {
+                provider: "local".into(),
+                architect_model: Some("tiny".into()),
+                ..TeamDesign::default()
+            },
+            ..draft("Led locally")
+        },
+        start: true,
+    });
+    let why = f.notice().await;
+    assert_eq!(
+        why,
+        "Cannot start \"Led locally\": it is led by a local model, and local models are \
+         switched off for now. Switch them back on to start it."
+    );
+    assert_eq!(server.asked().len(), asked, "the model was asked nothing");
+
+    // Back on, they are offered and given tasks as before.
+    f.hub.command(Command::SetLocalModelsOff { off: false });
+    let on = f.local(|local| !local.off).await;
+    assert!(on.brief.is_some());
+    let _ = card;
+    let done = call_tool(&tools, "local_task", json!({ "task": "Finish up." }))
+        .await
+        .unwrap();
+    assert!(done.contains("Done after all."), "{done}");
+}
+
+#[tokio::test]
 async fn an_agent_set_to_run_on_a_local_model_is_run_by_it_when_handed_a_task() {
     let mut f = fixture();
     let mut turns = tried_well();
@@ -1080,6 +1161,10 @@ fn what_is_sent_about_local_models_has_the_shape_the_interface_expects() {
             Command::CheckLocalModels,
         ),
         (
+            json!({ "type": "set_local_models_off", "off": true }),
+            Command::SetLocalModelsOff { off: true },
+        ),
+        (
             json!({ "type": "list_local_models", "request": 4, "url": "localhost:1234", "key": null, "id": null }),
             Command::ListLocalModels {
                 request: 4,
@@ -1120,6 +1205,7 @@ fn what_is_sent_about_local_models_has_the_shape_the_interface_expects() {
             }],
             finding: false,
             brief: None,
+            off: false,
         },
     };
     assert_eq!(
@@ -1139,6 +1225,7 @@ fn what_is_sent_about_local_models_has_the_shape_the_interface_expects() {
                             "models": [{ "id": "qwen3:4b", "note": "4.0B", "elsewhere": false }] }],
                 "finding": false,
                 "brief": null,
+                "off": false,
             },
         })
     );

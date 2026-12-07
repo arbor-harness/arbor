@@ -639,3 +639,74 @@ async fn library_agents_in_a_team_a_local_model_leads_are_its_workers() {
     let reviewer = &boss.asked()[4];
     assert_eq!(reviewer["messages"][1]["content"], "Review it.");
 }
+
+#[tokio::test]
+async fn a_session_a_local_model_leads_stops_while_local_models_are_switched_off() {
+    let mut f = fixture();
+    let mut boss = tried_well();
+    boss.extend([Turn::Hangs, Turn::says("Back at it.")]);
+    let boss = stand_in::serve(boss);
+    f.with_local("boss", &boss).await;
+    f.hub.command(Command::CreateCard {
+        draft: led_by("boss", None, "Add search"),
+        start: true,
+    });
+    // Its lead is in the middle of a turn, its model asked and not yet answering.
+    let id = f
+        .next(|change| match change {
+            Change::Run { card, run } if run.live && run.status == RunStatus::Working => {
+                Some(*card)
+            }
+            _ => None,
+        })
+        .await;
+    while boss.left() > 1 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Switched off, the turn stops where it was, and the person is told why.
+    f.hub.command(Command::SetLocalModelsOff { off: true });
+    f.idle(id).await;
+    let noticed = |entries: &[Entry], part: &str| {
+        entries
+            .iter()
+            .any(|entry| format!("{entry:?}").contains(part))
+    };
+    let entries = f.root_entries(id).await;
+    assert!(
+        noticed(&entries, "Local models were switched off"),
+        "{entries:?}"
+    );
+
+    // A message sent meanwhile is not given to the model.
+    f.hub.command(Command::SendMessage {
+        images: Vec::new(),
+        id,
+        text: "Carry on.".into(),
+    });
+    let waiting = async {
+        loop {
+            let entries = f.root_entries(id).await;
+            if noticed(&entries, "the message was not given to the model") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("it never said why the message went nowhere");
+    assert_eq!(boss.left(), 1, "the model was asked nothing");
+
+    // Back on, it goes on with the next message.
+    f.hub.command(Command::SetLocalModelsOff { off: false });
+    f.local(|local| !local.off).await;
+    f.hub.command(Command::SendMessage {
+        images: Vec::new(),
+        id,
+        text: "Carry on now.".into(),
+    });
+    f.answered(id, &boss, 0).await;
+    let entries = f.root_entries(id).await;
+    assert!(said(&entries, "Back at it."));
+}

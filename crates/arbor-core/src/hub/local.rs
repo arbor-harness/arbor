@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -36,6 +37,9 @@ pub(super) const TOOL: &str = "local_task";
 const MOST_WAITING: usize = 16;
 /// How long a task may wait its turn before the architect is told to do without.
 const LONGEST_WAIT: Duration = Duration::from_secs(30 * 60);
+/// What whoever wanted something of a local model is told while they are all switched off.
+pub(crate) const OFF: &str = "The person has switched local models off for now, to keep their \
+     computer free.";
 
 /// Everything about local models that an interface shows.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -48,6 +52,8 @@ pub struct LocalView {
     /// What every architect started from now on is told about the local models, word for word.
     /// `None` when there is none to tell of.
     pub brief: Option<String>,
+    /// The person switched every local model off for now: none is given work.
+    pub off: bool,
 }
 
 /// A local model as an interface is shown it. Its key, if it has one, is not here.
@@ -133,6 +139,9 @@ pub(super) struct Local {
     answers: Answers,
     /// Something an interface shows changed since the last flush.
     pub(super) dirty: bool,
+    /// The person switched every local model off for now, as [`crate::board::Board::local_off`]
+    /// has it. Kept here too for what runs apart from the hub: a task under way, and a lead.
+    pub(super) off: Arc<AtomicBool>,
 }
 
 impl Local {
@@ -147,6 +156,7 @@ impl Local {
             next_task: 0,
             answers: Answers::default(),
             dirty: false,
+            off: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -216,12 +226,14 @@ impl State {
     }
 
     /// The local models an architect is told of: switched on, and with nothing known to stand
-    /// in the way of giving them a task.
+    /// in the way of giving them a task. None while they are all switched off.
     pub(super) fn offered_local(&self) -> Vec<LocalModel> {
         self.board
             .local
             .iter()
-            .filter(|model| model.enabled && self.local_problem(model).is_none())
+            .filter(|model| {
+                !self.board.local_off && model.enabled && self.local_problem(model).is_none()
+            })
             .cloned()
             .collect()
     }
@@ -246,13 +258,24 @@ impl State {
             || Path::new("local-sessions").to_owned(),
             |folder| folder.join("local-sessions"),
         );
-        Some(Arc::new(lead::Lead::new(models, http, sessions)))
+        Some(Arc::new(lead::Lead::new(
+            models,
+            http,
+            sessions,
+            self.local.off.clone(),
+        )))
     }
 
     /// The name of the local model that is to lead `title`, given the one it is set to be led
     /// by, if any. Says why it cannot lead as things stand: it is not set up, switched off,
     /// not there, or none was named and there is not exactly one to choose.
     pub(super) fn lead_model(&self, title: &str, named: Option<&str>) -> Result<String, String> {
+        if self.board.local_off {
+            return Err(format!(
+                "Cannot start \"{title}\": it is led by a local model, and local models are \
+                 switched off for now. Switch them back on to start it."
+            ));
+        }
         let named = named.map(str::trim).filter(|named| !named.is_empty());
         let model = match (self.local_named(named), named) {
             (Some(model), _) => model,
@@ -339,6 +362,12 @@ impl State {
         permission: PermissionMode,
         task: String,
     ) -> Result<(reqwest::Client, Job, String), String> {
+        if self.board.local_off {
+            return Err(format!(
+                "{} runs on a local model, and local models are switched off for now.",
+                agent.name
+            ));
+        }
         let Some(model) = self.local_named(agent.model.as_deref()) else {
             return Err(match agent.model.as_deref() {
                 Some(named) => format!(
@@ -434,6 +463,7 @@ impl State {
             found: self.local.found.clone(),
             finding: self.local.finding,
             brief: self.local_brief(),
+            off: self.board.local_off,
         }
     }
 
@@ -537,6 +567,53 @@ impl State {
             self.local.dirty = true;
             if enabled {
                 self.check_local(id);
+            }
+        }
+    }
+
+    /// Switch every local model off for now, or back on. Off, what they are at work on stops:
+    /// the tasks architects handed them, the schedules' agents that run on one, and the turn
+    /// of any session one leads. Nothing is given to one until they are on again.
+    pub(super) fn set_local_off(&mut self, off: bool) {
+        if std::mem::replace(&mut self.board.local_off, off) == off {
+            return;
+        }
+        self.local.off.store(off, Ordering::Relaxed);
+        self.board_dirty = true;
+        self.local.dirty = true;
+        if !off {
+            // Whether they are still there, and what was never found out while they were off.
+            let untried: Vec<u64> = self
+                .board
+                .local
+                .iter()
+                .filter(|model| model.enabled && model.tools.is_none())
+                .map(|model| model.id)
+                .collect();
+            for id in untried {
+                self.try_local(id);
+            }
+            return self.check_local_models();
+        }
+        // At work or waiting their turn: each tells its architect why it stopped.
+        self.local.stop_all();
+        self.stop_local_jobs();
+        let led: Vec<u64> = self
+            .board
+            .cards
+            .iter()
+            .filter(|card| card.team.provider == local::PROVIDER)
+            .map(|card| card.id)
+            .collect();
+        for id in led {
+            if let Some(tracked) = self.runs.get_mut(&id).filter(|t| t.run.is_live()) {
+                tracked.run.interrupt();
+                tracked.run.notice(
+                    NoticeLevel::Warn,
+                    "Local models were switched off, and a local model leads this work, so it \
+                     has stopped where it was. Switch them back on and send a message to go on.",
+                );
+                tracked.dirty = true;
             }
         }
     }
@@ -658,6 +735,11 @@ impl State {
     /// Have the local model `id` answer something, to find out whether it uses tools and how
     /// fast it is. Its server loads it for this, which can take a while.
     pub(super) fn try_local(&mut self, id: u64) {
+        // Not while they are all switched off: loading one is what the person wants none of.
+        // Whether it is there is asked instead, and it is tried when they are on again.
+        if self.board.local_off {
+            return self.check_local(id);
+        }
         let (Some(http), Some(model)) = (self.local.http.clone(), self.board.local_model(id))
         else {
             return;
@@ -879,6 +961,12 @@ impl State {
                     .to_owned(),
             );
         }
+        if self.board.local_off {
+            return refuse(
+                reply,
+                format!("{OFF} Do the task yourself, or give it to a worker that runs elsewhere."),
+            );
+        }
         let usable: Vec<&LocalModel> = self
             .board
             .local
@@ -1065,8 +1153,18 @@ impl State {
             }
         });
         let messages = self.messages.clone();
+        let off = self.local.off.clone();
         tokio::spawn(async move {
             let mut reply = reply;
+            // Stopped because the person switched local models off, the architect is told so:
+            // it is to do without them, not to hand the task over again.
+            let switched_off = || {
+                off.load(Ordering::Relaxed).then(|| {
+                    format!(
+                        "{OFF} Do the task yourself, or give it to a worker that runs elsewhere."
+                    )
+                })
+            };
             let over = || {
                 if let Some(messages) = messages.upgrade() {
                     let _ = messages.send(Message::Local(News::TaskOver { task: number }));
@@ -1084,10 +1182,12 @@ impl State {
                     ),
                 };
                 if let Some(why_not) = why_not {
-                    let _ = reply.send(ToolReply::error(format!(
-                        "The local model `{name}` ({called}) was busy with other tasks, and this \
-                         one was not started. {why_not}"
-                    )));
+                    let _ = reply.send(ToolReply::error(switched_off().unwrap_or_else(|| {
+                        format!(
+                            "The local model `{name}` ({called}) was busy with other tasks, and \
+                             this one was not started. {why_not}"
+                        )
+                    })));
                     return over();
                 }
             }
@@ -1110,7 +1210,12 @@ impl State {
             }
             let _ = reply.send(match done.outcome {
                 SubagentOutcome::Completed => ToolReply::ok(told),
-                SubagentOutcome::Failed | SubagentOutcome::Stopped => ToolReply::error(told),
+                SubagentOutcome::Failed | SubagentOutcome::Stopped => {
+                    ToolReply::error(match switched_off() {
+                        Some(why) => format!("{why} The task was stopped partway.\n\n{told}"),
+                        None => told,
+                    })
+                }
             });
             over();
         });

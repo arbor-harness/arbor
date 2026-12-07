@@ -517,6 +517,10 @@ pub struct Board {
     /// key of one whose server wants a key is kept apart, with the tool servers' secrets.
     #[serde(default)]
     pub local: Vec<LocalModel>,
+    /// The person switched every local model off for now: none is given work until they
+    /// switch them back on. Each stays set up as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_off: bool,
     /// The ways of laying work out the person set up to follow in any feature: see
     /// [`crate::workflow`].
     #[serde(default)]

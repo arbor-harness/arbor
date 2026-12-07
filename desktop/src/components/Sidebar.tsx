@@ -1,5 +1,5 @@
 import { useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
-import { Archive, Bot, CalendarClock, Coins, Folder, MessagesSquare, Plus, Settings, SquareKanban, Workflow } from 'lucide-react';
+import { Archive, Bot, CalendarClock, Coins, Cpu, Folder, MessagesSquare, Plus, Settings, SquareKanban, Workflow } from 'lucide-react';
 import { isShown, limitsOf, type Limit } from '../limits';
 import { projectsOf } from '../projects';
 import { useStore } from '../store';
@@ -39,6 +39,10 @@ export function Sidebar() {
   const library = useStore((s) => s.agents.length);
   const workflows = useStore((s) => s.workflows.length);
   const archivedCount = useStore((s) => s.archived.length);
+  // The switch for every local model at once shows once there is one to switch.
+  const localModels = useStore((s) => s.local.models.length);
+  const localOff = useStore((s) => s.local.off === true);
+  const send = useStore((s) => s.send);
   const chatCount = useStore((s) => s.chats.length);
   const unreadChats = useStore((s) => s.unreadChats.length);
 
@@ -167,6 +171,24 @@ export function Sidebar() {
           <span>Settings</span>
           {attention && <span className="nav-unread is-alert" title="Something here needs you" />}
         </button>
+        {localModels > 0 && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={!localOff}
+            className={`nav-item ${localOff ? 'is-quiet' : ''}`}
+            title={
+              localOff
+                ? 'Local models are off: none is given work, so they leave this computer alone. Click to switch them back on.'
+                : 'Local models are on. Click to switch them all off for now: what they are doing stops, and none is given work until you switch them back on.'
+            }
+            onClick={() => send({ type: 'set_local_models_off', off: !localOff })}
+          >
+            <Cpu size={16} />
+            <span className="nav-name">{localOff ? 'Local models off' : 'Local models'}</span>
+            <span className={`switch nav-switch ${localOff ? '' : 'is-on'}`} aria-hidden />
+          </button>
+        )}
       </nav>
 
       <Splitter drag={projectsHeight} label="Drag to make the list of projects taller or shorter. Double-click to fit it again." />

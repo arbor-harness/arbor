@@ -667,6 +667,17 @@ impl State {
         Ok(())
     }
 
+    /// Stop every schedule's agent that runs on a local model, as local models are switched
+    /// off.
+    pub(super) fn stop_local_jobs(&mut self) {
+        for job in self.jobs.values_mut() {
+            if let Running::Local(stop) = &job.control {
+                job.stopped = true;
+                stop.notify_one();
+            }
+        }
+    }
+
     /// Stop a schedule's agent, as the person asked. How far it got is kept when it has gone.
     pub(super) fn stop_job(&mut self, schedule: u64) {
         let Some(job) = self.jobs.get_mut(&schedule) else {

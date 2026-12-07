@@ -15,7 +15,8 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use reqwest::Client;
@@ -80,14 +81,17 @@ pub struct Lead {
     http: Client,
     /// The folder its conversations are kept in, one file each.
     sessions: PathBuf,
+    /// The person switched every local model off for now: no turn is taken while it is set.
+    off: Arc<AtomicBool>,
 }
 
 impl Lead {
-    pub fn new(models: Vec<Model>, http: Client, sessions: PathBuf) -> Self {
+    pub fn new(models: Vec<Model>, http: Client, sessions: PathBuf, off: Arc<AtomicBool>) -> Self {
         Self {
             models,
             http,
             sessions,
+            off,
         }
     }
 
@@ -843,7 +847,18 @@ async fn session(
         let began = Instant::now();
         let (read, written) = (conversation.hands.tokens_in, conversation.hands.tokens_out);
         let ended = {
-            let turn = conversation.turn(prompt.text);
+            // Nothing is asked of the model while the person has local models switched off.
+            let off = lead.off.load(Ordering::Relaxed);
+            let turn = async {
+                match off {
+                    true => TurnOutcome::Failed(
+                        "Local models are switched off for now, so the message was not given \
+                         to the model. Switch them back on and send it again."
+                            .to_owned(),
+                    ),
+                    false => conversation.turn(prompt.text).await,
+                }
+            };
             tokio::pin!(turn);
             loop {
                 tokio::select! {
@@ -1011,7 +1026,12 @@ mod tests {
             effort: None,
         };
         let http = super::super::chat::client().unwrap();
-        let one = Lead::new(vec![model("qwen")], http.clone(), PathBuf::new());
+        let one = Lead::new(
+            vec![model("qwen")],
+            http.clone(),
+            PathBuf::new(),
+            Arc::default(),
+        );
         assert_eq!(one.chosen(None).unwrap().name, "qwen");
         assert_eq!(one.chosen(Some("QWEN:7b")).unwrap().name, "qwen");
         assert!(one.chosen(Some("llama")).unwrap_err().contains("\"llama\""));
@@ -1019,12 +1039,13 @@ mod tests {
             vec![model("qwen"), model("llama")],
             http.clone(),
             PathBuf::new(),
+            Arc::default(),
         );
         assert_eq!(
             two.chosen(None).unwrap_err(),
             "This work is to be led by a local model, but not which. Choose one of: qwen, llama."
         );
-        let none = Lead::new(Vec::new(), http, PathBuf::new());
+        let none = Lead::new(Vec::new(), http, PathBuf::new(), Arc::default());
         assert!(none.chosen(None).is_err());
         assert_eq!(model("qwen").limits().steps, 60);
     }

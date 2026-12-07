@@ -51,6 +51,7 @@ export function useSettings(): { arbor: Setting[]; accounts: Setting[] } {
   });
 
   const models = useStore((s) => s.local.models);
+  const allOff = useStore((s) => s.local.off === true);
   const localOpen = useStore((s) => s.setLocalOpen);
   const local = models.filter((model) => model.enabled);
   // One that is switched on and cannot be given tasks as things stand is worth a look.
@@ -60,8 +61,8 @@ export function useSettings(): { arbor: Setting[]; accounts: Setting[] } {
     icon: <Cpu size={16} />,
     name: 'Local models',
     about: 'Models running on this computer, which take a feature’s small tasks at no cost to your subscriptions.',
-    detail: models.length === 0 ? 'none' : stuck ? 'needs a look' : local.length === models.length ? `${local.length} on` : `${local.length} of ${models.length} on`,
-    alert: stuck,
+    detail: models.length === 0 ? 'none' : allOff ? 'off for now' : stuck ? 'needs a look' : local.length === models.length ? `${local.length} on` : `${local.length} of ${models.length} on`,
+    alert: stuck && !allOff,
     open: () => localOpen(true),
   });
 

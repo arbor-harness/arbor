@@ -661,6 +661,8 @@ export interface LocalView {
   finding: boolean;
   /** What every architect started from now on is told about them, word for word. */
   brief: string | null;
+  /** Every one of them is switched off for now: none is given work until they are back on. */
+  off?: boolean;
 }
 
 export interface Snapshot {
@@ -816,7 +818,9 @@ export type Command =
   /** Have a local model answer something, to see whether it uses tools and how fast it is. */
   | { type: 'try_local_model'; id: number }
   /** Ask whether each local model that is switched on is there. */
-  | { type: 'check_local_models' };
+  | { type: 'check_local_models' }
+  /** Switch every local model off for now, stopping what they are at work on, or back on. */
+  | { type: 'set_local_models_off'; off: boolean };
 
 /** A speech model dictation can use. */
 export interface VoiceModel {

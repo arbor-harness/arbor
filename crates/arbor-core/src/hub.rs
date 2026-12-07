@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
@@ -414,6 +415,11 @@ pub enum Command {
     },
     /// Ask whether each local model that is switched on is there, which costs next to nothing.
     CheckLocalModels,
+    /// Switch every local model off for now, stopping what they are at work on, or back on.
+    /// Each stays set up as it is, and its own switch as it was.
+    SetLocalModelsOff {
+        off: bool,
+    },
 }
 
 /// One change to what an interface shows. `seq` orders updates and lets an interface that
@@ -1028,6 +1034,10 @@ impl Hub {
         // Nothing changed: an interface learns of it from its first snapshot.
         state.own_server_dirty = false;
         state.check_providers();
+        state
+            .local
+            .off
+            .store(state.board.local_off, Ordering::Relaxed);
         // Whether the local models are there today, before a feature is told of them.
         state.check_local_models();
         tokio::spawn(state.run(inbox, tool_inbox));
@@ -2233,6 +2243,7 @@ impl State {
             } => self.list_local(request, &url, key, id),
             Command::TryLocalModel { id } => self.try_local(id),
             Command::CheckLocalModels => self.check_local_models(),
+            Command::SetLocalModelsOff { off } => self.set_local_off(off),
         }
     }
 

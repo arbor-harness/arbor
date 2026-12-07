@@ -62,6 +62,30 @@ function LocalModels() {
           runs on. A local model can also lead a team or a workflow, which then costs nothing but electricity. Anything that serves the OpenAI chat API works: Ollama, LM Studio, llama.cpp, vLLM, SGLang, Jan.
         </p>
 
+        {local.models.length > 0 && (
+          <div className="local-all">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={!local.off}
+              aria-label={local.off ? 'Switch local models back on' : 'Switch all local models off for now'}
+              className={`switch ${local.off ? '' : 'is-on'}`}
+              onClick={() => send({ type: 'set_local_models_off', off: !local.off })}
+            />
+            {local.off ? (
+              <span>
+                <strong>Local models are off for now.</strong> None is given work, so they leave this computer alone: architects do those tasks themselves. Each stays set up as
+                it is. Switch them back on whenever you like.
+              </span>
+            ) : (
+              <span>
+                <strong>Local models are on.</strong> Switch them all off for a while when you need this computer to stay quick, in a meeting say: what they are doing stops, and
+                none is given work until you switch them back on. The same switch is in the sidebar.
+              </span>
+            )}
+          </div>
+        )}
+
         <div className="accounts">
           {local.models.length === 0 && (
             <div className="servers-empty">
@@ -158,6 +182,7 @@ const STRENGTHS: Record<Strength, string> = {
 
 function ModelRow({ model, onEdit }: { model: LocalModel; onEdit(): void }) {
   const send = useStore((s) => s.send);
+  const allOff = useStore((s) => s.local.off === true);
   const ask = useStore((s) => s.ask);
   const remove = () =>
     ask({
@@ -189,7 +214,7 @@ function ModelRow({ model, onEdit }: { model: LocalModel; onEdit(): void }) {
           className="icon-btn"
           aria-label={`Try ${model.name}`}
           title="Try it: have it use a tool, and time it. Its server loads it for this, which can take a while."
-          disabled={model.trying}
+          disabled={model.trying || allOff}
           onClick={() => send({ type: 'try_local_model', id: model.id })}
         >
           <RefreshCw size={14} />
@@ -210,6 +235,8 @@ function ModelRow({ model, onEdit }: { model: LocalModel; onEdit(): void }) {
           <span className="dot dot-failed" />
           <span>Architects are not told of it. {model.problem}</span>
         </p>
+      ) : allOff && model.enabled ? (
+        <p className="account-line">Off with the rest for now: no architect is told of it, and it is given no work.</p>
       ) : model.checking ? (
         <p className="account-line">
           <Spinner size={12} /> Looking for it…
