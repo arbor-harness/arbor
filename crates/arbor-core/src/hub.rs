@@ -796,6 +796,8 @@ pub struct Hub {
     updates: broadcast::Sender<Update>,
     /// Where the images the person puts in are kept.
     images: Arc<PathBuf>,
+    /// The database the sessions' history is kept in.
+    kept: Arc<PathBuf>,
 }
 
 impl Hub {
@@ -875,6 +877,7 @@ impl Hub {
 
         // What the sessions did before the application was last closed, beside the board.
         let kept = config.store.with_file_name("arbor.db");
+        let kept_at = Arc::new(kept.clone());
         let mut history = match History::open(&kept) {
             Ok(history) => Some(history),
             Err(error) => {
@@ -1028,6 +1031,7 @@ impl Hub {
             messages,
             updates,
             images: kept_images,
+            kept: kept_at,
         }
     }
 
@@ -1062,6 +1066,18 @@ impl Hub {
             return Vec::new();
         }
         answer.await.unwrap_or_default()
+    }
+
+    /// What a feature's agents used, split by agent and by model: the feature named, or every
+    /// one there is a history of.
+    pub async fn read_spend(
+        &self,
+        card: Option<u64>,
+    ) -> Result<Vec<crate::spend::FeatureSpend>, String> {
+        let kept = self.kept.clone();
+        tokio::task::spawn_blocking(move || crate::spend::read(&kept, card))
+            .await
+            .map_err(|error| error.to_string())?
     }
 
     /// Changes from now on. A receiver that falls too far behind gets `Lagged`; it should then

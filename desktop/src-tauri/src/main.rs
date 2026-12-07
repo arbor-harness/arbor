@@ -72,6 +72,15 @@ async fn read_story(
     Ok(hub.read_story(card).await)
 }
 
+/// What a feature's agents used, split by agent and by model; every feature's with no `card`.
+#[tauri::command]
+async fn read_spend(
+    hub: tauri::State<'_, Hub>,
+    card: Option<u64>,
+) -> Result<Vec<arbor_core::spend::FeatureSpend>, String> {
+    hub.read_spend(card).await
+}
+
 /// What changed in the repository `folder` is in, to be reviewed.
 #[tauri::command]
 async fn read_changes(
@@ -292,6 +301,7 @@ fn main() {
             brought::clipboard_image,
             brought::clipboard_files,
             read_story,
+            read_spend,
             voice_status,
             voice,
             phone_status,

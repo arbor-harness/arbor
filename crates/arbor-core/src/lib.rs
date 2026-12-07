@@ -23,6 +23,7 @@
 //! - `relay`: how agents reach a tool server the person signed in to.
 //! - [`suggest`]: having the architect propose its own team for a feature.
 //! - [`shipped`]: the commits and pull requests a feature's agents shipped, as links.
+//! - [`spend`]: what a feature's agents used, split by agent and by model.
 //! - [`history`]: what every session's agents did, kept on disk as it happens.
 //! - [`hub`]: all of the above as one running application that interfaces send commands to
 //!   and receive updates from.
@@ -56,6 +57,7 @@ pub mod schedule;
 pub mod servers;
 pub mod shipped;
 mod signin;
+pub mod spend;
 pub mod suggest;
 mod tools;
 pub mod transcript;

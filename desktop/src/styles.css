@@ -4686,3 +4686,182 @@ select:focus {
     margin-top: 4vh;
   }
 }
+
+/* What agents used: a feature's in its tab, and every feature's on a page. */
+.spend-tab,
+.spend-all {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font-size: 13px;
+}
+.spend-all {
+  padding: 0 22px 24px;
+}
+.spend-column {
+  max-width: 1040px;
+  padding: 20px 24px;
+}
+.spend-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.spend-about,
+.spend-empty {
+  margin: 0;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+.spend-empty {
+  margin-top: 16px;
+}
+.spend-figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 36px;
+  margin: 18px 0 6px;
+}
+.spend-figures > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.spend-figure {
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.spend-label {
+  color: var(--text-3);
+  font-size: 12px;
+}
+.spend-head {
+  margin: 22px 0 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.spend-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.spend-features {
+  margin-top: 16px;
+}
+.spend-table th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 12px;
+  color: var(--text-3);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.spend-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.spend-table .num {
+  text-align: right;
+}
+.spend-table .mono {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.spend-table td.spend-models {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.spend-table td.spend-name {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.spend-table td.spend-total {
+  text-align: center;
+  color: var(--text-3);
+}
+.spend-table tr.is-link {
+  cursor: pointer;
+}
+.spend-table tr.is-link:hover td {
+  background: var(--bg-hover);
+}
+.spend-where {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.spend-bar-cell {
+  width: 22%;
+  min-width: 120px;
+}
+.spend-bar {
+  display: flex;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--bg-raised);
+}
+.spend-read {
+  background: #3d4a66;
+}
+.spend-write {
+  background: var(--purple);
+}
+.spend-fresh {
+  background: var(--yellow);
+}
+.spend-out {
+  background: var(--accent);
+}
+.spend-unsplit {
+  background: var(--border-strong);
+}
+.spend-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 0;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.spend-key {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  margin-left: 10px;
+}
+.spend-key:first-child {
+  margin-left: 0;
+}
+.spend-title {
+  display: flex;
+  align-items: baseline;
+  max-width: 320px;
+}
+.spend-title > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.spend-where {
+  flex: none;
+}
+/* In a page that scrolls as a whole, as a put-away feature's does, it is one more part. */
+section > .spend-tab {
+  overflow: visible;
+}
+section > .spend-tab > .spend-column {
+  padding: 0;
+}

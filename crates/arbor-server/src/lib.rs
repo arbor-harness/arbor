@@ -350,6 +350,8 @@ fn voice_command(served: &Served, command: Value) -> Result<Value, String> {
 /// An image goes in with `{"id": n, "method": "keep_image", "name": …, "data": …}`, in base64,
 /// and is read back with `{"id": n, "method": "read_image", "image": …}`.
 /// `{"id": n, "method": "read_story", "card": …}` reads a feature's conversation as a story.
+/// `{"id": n, "method": "read_spend", "card": …}` reads what a feature's agents used, and every
+/// feature's when no card is named.
 /// `{"id": n, "method": "computers"}` asks which computers a phone can switch between.
 async fn request(served: &Served, text: &str) -> Option<Value> {
     let hub = &served.hub;
@@ -398,6 +400,10 @@ async fn request(served: &Served, text: &str) -> Option<Value> {
                 .unwrap_or_default();
             Ok(serde_json::to_value(hub.read_story(card).await).unwrap_or(Value::Null))
         }
+        Some("read_spend") => hub
+            .read_spend(request.get("card").and_then(Value::as_u64))
+            .await
+            .map(|spend| serde_json::to_value(spend).unwrap_or(Value::Null)),
         Some("read_image") => hub.read_image(field("image")).await.map(Value::String),
         Some("read_changes") => {
             let scope = request.get("scope").cloned().unwrap_or(Value::Null);

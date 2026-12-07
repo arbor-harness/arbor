@@ -190,6 +190,30 @@ export interface Archived {
 }
 
 /** One line of a feature's conversation, read back as a story. */
+/** What one agent used on one model, over a whole feature. */
+export interface SpendLine {
+  /** The worker's id; null for the architect. */
+  agent: string | null;
+  name: string;
+  model: string | null;
+  /** 0 when not known. */
+  requests: number;
+  /** Tokens read that were not in the cache. */
+  input: number;
+  cache_write: number;
+  cache_read: number;
+  output: number;
+  /** Tokens known only as a total, counted in none of the others. */
+  unsplit: number;
+  /** At API list prices, where the model's are known. */
+  cost_usd: number | null;
+}
+
+export interface FeatureSpend {
+  card: number;
+  lines: SpendLine[];
+}
+
 export interface StoryLine {
   teller: 'person' | 'architect' | 'worker' | 'note' | 'changed' | 'arbor';
   /** Which worker, or which other session. */

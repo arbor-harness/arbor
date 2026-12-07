@@ -12,6 +12,8 @@ export type View =
   | { kind: 'schedules' }
   | { kind: 'agents' }
   | { kind: 'workflows' }
+  /** What every feature's agents used. */
+  | { kind: 'spend' }
   /** One workflow being changed, or with no id a new one being made: from `from` if a team is given, such as a feature's. */
   | { kind: 'workflow'; id: number | null; from?: TeamDesign }
   | { kind: 'feature'; card: number }

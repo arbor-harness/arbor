@@ -18,11 +18,12 @@ import { SpeechArea, useAfterSpeech } from './Dictation';
 import { EffortPicker, LocalPicker, ModelPicker } from './Models';
 import { ModelSwitch, modelOf } from './ModelSwitch';
 import { NotesTab } from './Notes';
+import { SpendTab } from './Spend';
 import { SessionToldDialog } from './SystemPrompt';
 import { Terminal } from './Terminal';
 import { Button, Chip, Field, NodeMark, Spinner, ToneDot, busyAgents, runTone, toneLabel, useNarrow } from './ui';
 
-type Tab = 'activity' | 'changes' | 'notes' | 'design';
+type Tab = 'activity' | 'changes' | 'notes' | 'spend' | 'design';
 
 /**
  * The part of a team being edited: the architect, a worker by position, a stage by position,
@@ -66,7 +67,7 @@ export function Feature({ card }: { card: Card }) {
 
   // The moment agents start, show what they are doing; someone reading the notes stays on them.
   const hasRun = run !== undefined;
-  useEffect(() => setTab((t) => (t === 'notes' ? t : hasRun ? 'activity' : isRun ? 'changes' : 'design')), [hasRun, isRun]);
+  useEffect(() => setTab((t) => (t === 'notes' || t === 'spend' ? t : hasRun ? 'activity' : isRun ? 'changes' : 'design')), [hasRun, isRun]);
 
   // Pressed while the brief is still being talked into, it starts once the last words are in.
   const [start, starting] = useAfterSpeech(() => {
@@ -290,6 +291,9 @@ export function Feature({ card }: { card: Card }) {
           Notes
           {noteCount > 0 && <span className="tabs-count">{noteCount}</span>}
         </button>
+        <button type="button" role="tab" aria-selected={tab === 'spend'} className={tab === 'spend' ? 'is-active' : ''} onClick={() => setTab('spend')}>
+          Spend
+        </button>
         {/* Set once and seldom gone back to: kept to one side, out of the way of the work. */}
         {!isRun && <button type="button" role="tab" aria-selected={tab === 'design'} className={`tab-quiet ${tab === 'design' ? 'is-active' : ''}`} onClick={() => setTab('design')}>
           Brief and team
@@ -311,6 +315,8 @@ export function Feature({ card }: { card: Card }) {
             adopt((draft) => ({ team: change(draft.team) }));
           }}
         />
+      ) : tab === 'spend' ? (
+        <SpendTab card={card} />
       ) : tab === 'notes' || isRun ? (
         <NotesTab card={card} />
       ) : (

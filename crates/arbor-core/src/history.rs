@@ -526,6 +526,7 @@ impl History {
         let _ = self
             .db
             .execute("DELETE FROM folds WHERE card = ?1", params![card as i64]);
+        crate::spend::forget(&self.db, card);
     }
 
     /// How much is kept for `card`, in bytes.

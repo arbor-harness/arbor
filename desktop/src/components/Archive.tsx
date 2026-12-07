@@ -11,6 +11,7 @@ import { useStore } from '../store';
 import type { Card, StoryLine } from '../types';
 import { ShippedLinks } from './Feature';
 import { NotesTab } from './Notes';
+import { SpendTab } from './Spend';
 import { Prose } from './Prose';
 import { Button, Chip, Spinner } from './ui';
 
@@ -295,6 +296,10 @@ function Archived({ card }: { card: Card }) {
             </ul>
           </section>
         )}
+        <section>
+          <h2>Spend</h2>
+          <SpendTab card={card} />
+        </section>
         <section>
           <h2>The conversation</h2>
           {story === null ? (

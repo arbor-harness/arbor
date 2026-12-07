@@ -1,5 +1,5 @@
 import { Fragment, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
-import { Archive, ArrowLeft, Bot, CalendarClock, Cpu, Folder, MessagesSquare, Mic, Plug, Plus, ScrollText, Settings, SquareKanban, Workflow } from 'lucide-react';
+import { Archive, ArrowLeft, Bot, CalendarClock, Coins, Cpu, Folder, MessagesSquare, Mic, Plug, Plus, ScrollText, Settings, SquareKanban, Workflow } from 'lucide-react';
 import { DICTATION_HERE, chosenModel, dictationProblem, useDictation } from '../dictation';
 import { isShown, limitsOf } from '../limits';
 import { projectsOf } from '../projects';
@@ -152,6 +152,10 @@ export function Sidebar() {
           <Archive size={16} />
           <span>Archive</span>
           {archivedCount > 0 && <span className="nav-count">{archivedCount}</span>}
+        </button>
+        <button type="button" className={`nav-item ${view.kind === 'spend' ? 'is-active' : ''}`} title="What every feature’s agents used: how much, on which models, and how much the workers took" onClick={() => open({ kind: 'spend' })}>
+          <Coins size={16} />
+          <span>Spend</span>
         </button>
       </nav>
 

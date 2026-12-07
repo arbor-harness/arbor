@@ -1,7 +1,7 @@
 // How the interface reaches the Rust side. In the desktop app that is Tauri's own channel; in a
 // browser tab (the `arbor-server` binary) it is a WebSocket. Both carry the same messages.
 
-import type { ChangeScope, Changes, Command, DocumentFile, Image, Snapshot, StoryLine, Update, VoiceCommand, VoiceStatus, VoiceUpdate } from './types';
+import type { ChangeScope, Changes, Command, DocumentFile, FeatureSpend, Image, Snapshot, StoryLine, Update, VoiceCommand, VoiceStatus, VoiceUpdate } from './types';
 
 /** Whether a phone may reach Arbor over the home network, and how it does. */
 export interface PhoneStatus {
@@ -42,6 +42,8 @@ export interface Backend {
   readImage(image: string): Promise<string>;
   /** A feature's conversation as a story: who said what, the reports, the notes. */
   readStory(card: number): Promise<StoryLine[]>;
+  /** What a feature's agents used, by agent and by model; every feature's with no card. */
+  readSpend(card: number | null): Promise<FeatureSpend[]>;
   /**
    * Images from outside the window, which the desktop's window is not always handed itself:
    * the image file at a path, the image on the clipboard (empty if there is none), the paths
@@ -86,6 +88,7 @@ async function desktop(): Promise<Backend> {
     keepImage: (name, data) => invoke<Image>('keep_image', { name, data }),
     readImage: (image) => invoke<string>('read_image', { image }),
     readStory: (card) => invoke<StoryLine[]>('read_story', { card }),
+    readSpend: (card) => invoke<FeatureSpend[]>('read_spend', { card }),
     outside: {
       imageFile: (path) => invoke<ArrayBuffer>('read_image_file', { path }),
       clipboardImage: () => invoke<ArrayBuffer>('clipboard_image'),
@@ -223,6 +226,7 @@ function browser(): Promise<Backend> {
     keepImage: (name, data) => call<Image>('keep_image', { name, data }),
     readImage: (image) => call<string>('read_image', { image }),
     readStory: (card) => call<StoryLine[]>('read_story', { card }),
+    readSpend: (card) => call<FeatureSpend[]>('read_spend', card === null ? {} : { card }),
     subscribe(onUpdate, onResync) {
       const listener = { onUpdate, onResync };
       listeners.add(listener);
