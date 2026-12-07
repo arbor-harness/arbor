@@ -775,6 +775,13 @@ impl Run {
         }
     }
 
+    /// Whether the person asked for these agents to be stopped, and they have not been
+    /// continued since. Agents that are gone for any other reason, such as the application
+    /// having been closed after they finished, left their work where they meant to.
+    pub fn stop_asked(&self) -> bool {
+        self.stop_asked
+    }
+
     /// The person asked for the agents to be stopped. What was under way was stopped on
     /// purpose, so it is not picked up again unasked.
     pub fn stop(&mut self) {

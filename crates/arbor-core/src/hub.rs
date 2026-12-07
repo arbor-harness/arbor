@@ -640,6 +640,10 @@ pub struct RunView {
     /// The agents were stopped in the middle of work without the person having asked: the
     /// application was closed, or died. Continuing picks the work up where it stopped.
     pub interrupted: bool,
+    /// The agents are gone because the person stopped them. When they are gone for another
+    /// reason, such as the application having been closed after they finished, what they
+    /// handed over is still waiting for the person.
+    pub stopped: bool,
     /// What the architect was told from its start, word for word, on top of its CLI's own
     /// system prompt. `None` when nothing was added, or for a session started before this
     /// was kept.
@@ -6462,6 +6466,7 @@ fn run_view(tracked: &Tracked) -> RunView {
             .collect(),
         plan: run.plan.view(),
         interrupted: !run.is_live() && run.cut.is_some(),
+        stopped: !run.is_live() && run.stop_asked(),
         prompt: run.prompt.clone(),
         switching: tracked.switch != Switch::No,
     }
@@ -8966,6 +8971,8 @@ mod tests {
         let snapshot = f.hub.snapshot().await.unwrap();
         let run = &snapshot.runs[0].run;
         assert!(!run.interrupted && !run.live);
+        // Nobody stopped them, so what they handed over is still waiting for the person.
+        assert!(!run.stopped && run.last_turn.is_some());
         assert_eq!(
             snapshot.runs[0].transcripts[0].len(),
             said.len() + 1,
@@ -8984,10 +8991,11 @@ mod tests {
         f.run_where(|run| run.nodes.len() == 3).await;
         f.hub.command(Command::StopCard { id });
         let stopped = f.run_where(|run| !run.live).await;
-        assert!(!stopped.interrupted);
+        assert!(!stopped.interrupted && stopped.stopped);
         f.hub.shutdown().await;
         let mut f = reopened(f);
-        assert!(!f.hub.snapshot().await.unwrap().runs[0].run.interrupted);
+        let run = f.hub.snapshot().await.unwrap().runs[0].run.clone();
+        assert!(!run.interrupted && run.stopped);
 
         // Begun again from nothing, it has a new record and no old note; a deleted feature
         // leaves no record at all.

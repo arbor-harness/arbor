@@ -385,6 +385,8 @@ export interface RunView {
   plan: PlanView | null;
   /** Stopped in the middle of work without being asked to: Arbor was closed, or died. */
   interrupted: boolean;
+  /** The agents are gone because the person stopped them, not because Arbor was closed. */
+  stopped: boolean;
   /** A change of model or effort is waiting for the agents to have nothing under way. */
   switching: boolean;
   /**

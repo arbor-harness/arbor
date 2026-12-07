@@ -61,9 +61,12 @@ export function runTone(run: RunView | undefined): Tone {
   if (run.status === 'working' || busyAgents(run) > 0) return 'working';
   // Cut off in the middle of work: worth telling apart from agents that were stopped.
   if (run.interrupted) return 'interrupted';
-  if (run.status === 'ended') return 'ended';
+  // Stopped by the person. Agents that are gone for another reason, such as Arbor having been
+  // closed after they finished, left what they handed over waiting just the same.
+  if (run.status === 'ended' && run.stopped) return 'ended';
   if (run.last_turn?.outcome.status === 'failed') return 'failed';
-  return run.last_turn ? 'waiting' : 'none';
+  if (run.last_turn) return 'waiting';
+  return run.status === 'ended' ? 'ended' : 'none';
 }
 
 export function toneLabel(tone: Tone): string {
