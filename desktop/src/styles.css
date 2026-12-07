@@ -4763,6 +4763,34 @@ select:focus {
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
+.spend-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.spend-sort:hover,
+.spend-sort.is-on {
+  color: var(--text);
+}
+.spend-sort svg {
+  flex: none;
+  opacity: 0;
+}
+.spend-sort:hover svg {
+  opacity: 0.5;
+}
+.spend-sort.is-on svg {
+  opacity: 1;
+}
+.spend-table th.num .spend-sort {
+  flex-direction: row-reverse;
+}
 .spend-table td {
   padding: 7px 10px;
   border-bottom: 1px solid var(--border);

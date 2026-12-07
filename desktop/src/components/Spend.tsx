@@ -5,8 +5,8 @@
 // cache, read back from it and written out. Where there is no log, only a total is known, and
 // it is shown as one.
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { ArrowDown, ArrowUp, RefreshCw } from 'lucide-react';
 import { count, shortModel } from '../format';
 import { useStore } from '../store';
 import type { Card, FeatureSpend, SpendCosts, SpendLine } from '../types';
@@ -89,6 +89,86 @@ function byModel(lines: SpendLine[]): { model: string; of: Sum }[] {
   return [...by.entries()].map(([model, of]) => ({ model, of: sum(of) })).sort((a, b) => (b.of.cost ?? 0) - (a.of.cost ?? 0) || all(b.of) - all(a.of));
 }
 
+/** Whether a sum's reading is told apart: fresh, written to the cache, read back from it. */
+function isSplit(of: Sum): boolean {
+  return of.input + of.cache_write + of.cache_read > 0 || of.unsplit === 0;
+}
+
+/** What a column sorts by. Nothing where the table shows a dash, and those go last. */
+type Value = number | string | null;
+
+/** A sum's figure under each heading that shows one, as a number to sort by. */
+const FIGURES: Record<string, (of: Sum) => number | null> = {
+  requests: (of) => (of.requests > 0 ? of.requests : null),
+  input: (of) => (isSplit(of) ? of.input : null),
+  cache_write: (of) => (isSplit(of) ? of.cache_write : null),
+  cache_read: (of) => (isSplit(of) ? of.cache_read : null),
+  output: (of) => of.output,
+  cost: (of) => of.cost,
+  from_cache: (of) => {
+    const read = of.input + of.cache_write + of.cache_read;
+    return read > 0 ? of.cache_read / read : null;
+  },
+  reading_cost: (of) => of.costs?.cache_read ?? null,
+  reading_saved: (of) => of.costs?.saved_reading ?? null,
+  writing_cost: (of) => of.costs?.cache_write ?? null,
+  writing_added: (of) => of.costs?.extra_writing ?? null,
+  saved: (of) => saved(of),
+  without: (of) => (of.costs ? (of.cost ?? 0) + (saved(of) ?? 0) : null),
+};
+
+function figure(of: Sum, key: string): number | null {
+  return FIGURES[key]?.(of) ?? null;
+}
+
+/** The column a table is sorted by, and which way. */
+interface Sorted {
+  key: string;
+  down: boolean;
+}
+
+/** The rows in the order asked for, or as they came where none is. Rows with nothing to sort by go last either way. */
+function order<R>(rows: R[], at: Sorted | null, value: (row: R, key: string) => Value): R[] {
+  if (!at) return rows;
+  return rows
+    .map((row, was) => ({ row, was, by: value(row, at.key) }))
+    .sort((a, b) => {
+      if (a.by === null || b.by === null) return Number(a.by === null) - Number(b.by === null) || a.was - b.was;
+      const up = typeof a.by === 'string' || typeof b.by === 'string' ? String(a.by).localeCompare(String(b.by), undefined, { sensitivity: 'base', numeric: true }) : a.by - b.by;
+      return (at.down ? -up : up) || a.was - b.was;
+    })
+    .map(({ row }) => row);
+}
+
+interface Sorting {
+  at: Sorted | null;
+  /** Sort by this column: the largest first for numbers and A first for names, then the other way, then as it was. */
+  by: (key: string, text: boolean) => void;
+}
+
+function useSorting(): Sorting {
+  const [at, setAt] = useState<Sorted | null>(null);
+  const by = useCallback((key: string, text: boolean) => setAt((was) => (was?.key !== key ? { key, down: !text } : was.down === !text ? { key, down: text } : null)), []);
+  return { at, by };
+}
+
+/** A heading that sorts its table by its column when pressed. */
+function Th({ sort, by, text = false, title, children }: { sort?: Sorting; by: string; text?: boolean; title?: string; children: ReactNode }) {
+  const on = sort?.at?.key === by ? sort.at : null;
+  return (
+    <th className={text ? undefined : 'num'} title={title} aria-sort={on ? (on.down ? 'descending' : 'ascending') : undefined}>
+      {sort ? (
+        <button type="button" className={`spend-sort ${on ? 'is-on' : ''}`} onClick={() => sort.by(by, text)}>
+          {children}
+          {(on ? on.down : !text) ? <ArrowDown size={11} /> : <ArrowUp size={11} />}
+        </button>
+      ) : (
+        children
+      )}
+    </th>
+  );
+}
+
 /** What was used, read now and again every little while, and at once when asked. */
 function useSpend(card: number | null): { spend: FeatureSpend[] | null; failed: string | null; reading: boolean; again: () => void } {
   const backend = useStore((s) => s.backend);
@@ -144,7 +224,7 @@ function Bar({ of, whole }: { of: Sum; whole: number }) {
 
 function Numbers({ of }: { of: Sum }) {
   // A line that is only a total has nothing to put under the four headings.
-  const split = of.input + of.cache_write + of.cache_read > 0 || of.unsplit === 0;
+  const split = isSplit(of);
   return (
     <>
       <td className="num">{of.requests > 0 ? of.requests.toLocaleString() : '–'}</td>
@@ -167,29 +247,46 @@ function Numbers({ of }: { of: Sum }) {
   );
 }
 
-function Heads({ first }: { first: string }) {
+function Heads({ first, sort }: { first: string; sort?: Sorting }) {
   return (
     <thead>
       <tr>
-        <th>{first}</th>
-        <th>Model</th>
-        <th className="num">Requests</th>
-        <th className="num" title="Tokens read that were not in the cache">
+        {first ? (
+          <Th sort={sort} by="name" text>
+            {first}
+          </Th>
+        ) : (
+          <th />
+        )}
+        <Th sort={sort} by="model" text>
+          Model
+        </Th>
+        <Th sort={sort} by="requests">
+          Requests
+        </Th>
+        <Th sort={sort} by="input" title="Tokens read that were not in the cache">
           Fresh input
-        </th>
-        <th className="num" title="Tokens read and written to the cache, which costs more than reading fresh">
+        </Th>
+        <Th sort={sort} by="cache_write" title="Tokens read and written to the cache, which costs more than reading fresh">
           Cache write
-        </th>
-        <th className="num" title="Tokens read back from the cache, at a fraction of the price of fresh ones. The whole conversation is read again on every request, so this is most of a long session.">
+        </Th>
+        <Th sort={sort} by="cache_read" title="Tokens read back from the cache, at a fraction of the price of fresh ones. The whole conversation is read again on every request, so this is most of a long session.">
           Cache read
-        </th>
-        <th className="num">Output</th>
-        <th className="num" title={AT_LIST}>
+        </Th>
+        <Th sort={sort} by="output">
+          Output
+        </Th>
+        <Th sort={sort} by="cost" title={AT_LIST}>
           Cost
-        </th>
+        </Th>
       </tr>
     </thead>
   );
+}
+
+/** What a line by model sorts by: its name, or one of its figures. */
+function ofModel({ model, of }: { model: string; of: Sum }, key: string): Value {
+  return key === 'model' ? shortModel(model) ?? null : figure(of, key);
 }
 
 function Legend() {
@@ -219,13 +316,14 @@ function SavedFigure({ of }: { of: Sum }) {
 
 function ByModel({ models }: { models: { model: string; of: Sum }[] }) {
   const whole = Math.max(...models.map(({ of }) => all(of)), 0);
+  const sort = useSorting();
   return (
     <>
       <h3 className="spend-head">By model</h3>
       <table className="spend-table">
-        <Heads first="" />
+        <Heads first="" sort={sort} />
         <tbody>
-          {models.map(({ model, of }) => (
+          {order(models, sort.at, ofModel).map(({ model, of }) => (
             <tr key={model}>
               <td className="spend-bar-cell">
                 <Bar of={of} whole={whole} />
@@ -262,6 +360,7 @@ function CacheCells({ of }: { of: Sum }) {
 
 /** What the cache did, model by model: how much came from it, what that cost and saved. */
 function Cache({ models, total }: { models: { model: string; of: Sum }[]; total: Sum }) {
+  const sort = useSorting();
   if (total.cache_read + total.cache_write === 0) return null;
   // A model whose provider says nothing of its cache has nothing to show here.
   models = models.filter(({ of }) => of.cache_read + of.cache_write > 0);
@@ -271,34 +370,40 @@ function Cache({ models, total }: { models: { model: string; of: Sum }[]; total:
       <table className="spend-table">
         <thead>
           <tr>
-            <th>Model</th>
-            <th className="num" title="Of everything read, how much was read back from the cache. The rest was read fresh or written to the cache at full price or more.">
+            <Th sort={sort} by="model" text>
+              Model
+            </Th>
+            <Th sort={sort} by="from_cache" title="Of everything read, how much was read back from the cache. The rest was read fresh or written to the cache at full price or more.">
               From the cache
-            </th>
-            <th className="num">Read back</th>
-            <th className="num" title="What reading those tokens back from the cache cost">
+            </Th>
+            <Th sort={sort} by="cache_read">
+              Read back
+            </Th>
+            <Th sort={sort} by="reading_cost" title="What reading those tokens back from the cache cost">
               Reading cost
-            </th>
-            <th className="num" title="How much less that was than reading the same tokens fresh">
+            </Th>
+            <Th sort={sort} by="reading_saved" title="How much less that was than reading the same tokens fresh">
               Reading saved
-            </th>
-            <th className="num">Written</th>
-            <th className="num" title="What writing those tokens to the cache cost">
+            </Th>
+            <Th sort={sort} by="cache_write">
+              Written
+            </Th>
+            <Th sort={sort} by="writing_cost" title="What writing those tokens to the cache cost">
               Writing cost
-            </th>
-            <th className="num" title="How much more that was than reading the same tokens fresh: a quarter more to keep them five minutes, twice as much to keep them an hour">
+            </Th>
+            <Th sort={sort} by="writing_added" title="How much more that was than reading the same tokens fresh: a quarter more to keep them five minutes, twice as much to keep them an hour">
               Writing added
-            </th>
-            <th className="num" title={SAVED}>
+            </Th>
+            <Th sort={sort} by="saved" title={SAVED}>
               Saved in all
-            </th>
-            <th className="num" title="What the same work would have cost with everything read fresh">
+            </Th>
+            <Th sort={sort} by="without" title="What the same work would have cost with everything read fresh">
               Without the cache
-            </th>
+            </Th>
           </tr>
         </thead>
         <tbody>
-          {models.map(({ model, of }) => (
+          {order(models, sort.at, ofModel).map(({ model, of }) => (
             <tr key={model}>
               <td className="mono">{shortModel(model) ?? 'not known'}</td>
               <CacheCells of={of} />
@@ -325,7 +430,15 @@ function Lines({ lines }: { lines: SpendLine[] }) {
   const architect = sum(lines.filter((line) => line.agent === null));
   const workers = sum(lines.filter((line) => line.agent !== null));
   const workerCount = new Set(lines.filter((line) => line.agent !== null).map((line) => line.agent)).size;
-  const sorted = [...lines].sort((a, b) => Number(a.agent !== null) - Number(b.agent !== null) || (b.cost_usd ?? 0) - (a.cost_usd ?? 0) || tokens(b) - tokens(a));
+  const sort = useSorting();
+  const agents = useMemo(
+    () =>
+      [...lines]
+        .sort((a, b) => Number(a.agent !== null) - Number(b.agent !== null) || (b.cost_usd ?? 0) - (a.cost_usd ?? 0) || tokens(b) - tokens(a))
+        .map((line, at) => ({ line, at, of: sum([line]) })),
+    [lines],
+  );
+  const sorted = order(agents, sort.at, ({ line, of }, key) => (key === 'name' ? line.name || 'Worker' : key === 'model' ? shortModel(line.model) ?? null : figure(of, key)));
   const sides = Math.max(all(architect), all(workers));
   return (
     <>
@@ -379,15 +492,15 @@ function Lines({ lines }: { lines: SpendLine[] }) {
 
       <h3 className="spend-head">Every agent</h3>
       <table className="spend-table">
-        <Heads first="Agent" />
+        <Heads first="Agent" sort={sort} />
         <tbody>
-          {sorted.map((line, at) => (
+          {sorted.map(({ line, at, of }) => (
             <tr key={`${line.agent ?? ''}-${line.model ?? ''}-${at}`}>
               <td className="spend-name" title={line.name}>
                 {line.name || 'Worker'}
               </td>
               <td className="mono">{shortModel(line.model) ?? 'not known'}</td>
-              <Numbers of={sum([line])} />
+              <Numbers of={of} />
             </tr>
           ))}
         </tbody>
@@ -451,6 +564,10 @@ export function Spend() {
   const models = useMemo(() => byModel((spend ?? []).flatMap((feature) => feature.lines)), [spend]);
   const workers = useMemo(() => sum((spend ?? []).flatMap((feature) => feature.lines).filter((line) => line.agent !== null)), [spend]);
   const whole = Math.max(...rows.map((row) => all(row.total)), 0);
+  const sort = useSorting();
+  // The models under a feature go the way the features do, where it is a figure they are sorted by.
+  const sorted = order(rows, sort.at, (row, key) => (key === 'name' ? row.of?.card.title ?? null : key === 'workers' ? row.workerCount || null : figure(row.total, key)));
+  const modelsOf = (row: (typeof rows)[number]) => (sort.at && sort.at.key in FIGURES ? order(row.models, sort.at, ofModel) : row.models);
   return (
     <div className="page">
       <header className="page-head">
@@ -495,29 +612,39 @@ export function Spend() {
             <table className="spend-table spend-features">
               <thead>
                 <tr>
-                  <th>Feature</th>
+                  <Th sort={sort} by="name" text>
+                    Feature
+                  </Th>
                   <th />
                   <th>Models</th>
-                  <th className="num" title="How many workers the architect handed work to, and their share of the cost">
+                  <Th sort={sort} by="workers" title="How many workers the architect handed work to, and their share of the cost">
                     Workers
-                  </th>
-                  <th className="num">Fresh input</th>
-                  <th className="num">Cache write</th>
-                  <th className="num">Cache read</th>
-                  <th className="num">Output</th>
-                  <th className="num" title="Of everything read, how much was read back from the cache">
+                  </Th>
+                  <Th sort={sort} by="input">
+                    Fresh input
+                  </Th>
+                  <Th sort={sort} by="cache_write">
+                    Cache write
+                  </Th>
+                  <Th sort={sort} by="cache_read">
+                    Cache read
+                  </Th>
+                  <Th sort={sort} by="output">
+                    Output
+                  </Th>
+                  <Th sort={sort} by="from_cache" title="Of everything read, how much was read back from the cache">
                     From the cache
-                  </th>
-                  <th className="num" title={SAVED}>
+                  </Th>
+                  <Th sort={sort} by="saved" title={SAVED}>
                     Cache saved
-                  </th>
-                  <th className="num" title={AT_LIST}>
+                  </Th>
+                  <Th sort={sort} by="cost" title={AT_LIST}>
                     Cost
-                  </th>
+                  </Th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row) => {
+                {sorted.map((row) => {
                   const where = row.of?.where;
                   const go = where === 'board' ? () => open({ kind: 'feature', card: row.id }) : where === 'archive' ? () => open({ kind: 'archive', card: row.id }) : where === 'chat' ? () => open({ kind: 'chat', card: row.id }) : undefined;
                   // A line for the feature, and under it one for each model where it used several.
@@ -562,7 +689,7 @@ export function Spend() {
                         {cells(row.total)}
                       </tr>
                       {several &&
-                        row.models.map(({ model, of }, at) => (
+                        modelsOf(row).map(({ model, of }, at) => (
                           <tr key={model} className={`spend-of-model ${at === row.models.length - 1 ? 'is-last' : ''}`}>
                             <td />
                             <td className="spend-bar-cell">
