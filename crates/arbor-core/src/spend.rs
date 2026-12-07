@@ -230,13 +230,12 @@ fn read_with(db: &Path, card: Option<u64>, kept: &Kept) -> Result<Vec<FeatureSpe
             let mut select = db
                 .prepare("SELECT DISTINCT card FROM records ORDER BY card")
                 .map_err(text)?;
-            let cards = select
+            select
                 .query_map([], |row| row.get::<_, i64>(0))
                 .map_err(text)?
                 .filter_map(Result::ok)
                 .map(|card| card as u64)
-                .collect();
-            cards
+                .collect()
         }
     };
     let index = sessions_logged(&kept.claude);
