@@ -104,7 +104,7 @@ export function starterTeam(provider: string, kind: string = provider): TeamDesi
         description:
           'Read-only research: finds where things live and how they work, and reports paths and facts. Use it before changing code you have not read.',
         instructions:
-          'You investigate the codebase and report what you find: file paths, line numbers, and the facts asked for. Be brief and exact. You never create, edit or delete files.',
+          'You investigate the codebase and report what you find as a map the next worker can work from without looking again: file paths, line numbers, how the parts connect, and the facts asked for. Be brief and exact. You never create, edit or delete files.',
       },
       {
         name: 'implementer',

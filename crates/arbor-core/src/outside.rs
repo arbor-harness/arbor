@@ -138,8 +138,10 @@ pub fn on_your_own(
          substantial finished change. Keep the thinking yourself: understand the request, plan \
          the work, decide, and check what comes back. Run pieces that do not depend on each \
          other at once, but do not split work up to have more helpers. A helper sees nothing \
-         but the brief you write, so make it complete.\n\nWhat there is, cheapest first:\n",
+         but the brief you write, so make it complete. ",
     );
+    brief.push_str(crate::forward::ALONE);
+    brief.push_str("\n\nWhat there is, cheapest first:\n");
     if local {
         brief.push_str(
             "- A local model, which costs nothing, for the chores described further down.\n",

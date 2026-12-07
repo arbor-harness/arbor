@@ -27,9 +27,15 @@ const BY_STEPS: &str = "Go up a step at a time, effort before model, and put in 
 /// A worker's standing `instructions` with [`WORKER`] after them, for a CLI that hands a
 /// worker its instructions itself.
 pub fn standing(instructions: &str) -> String {
-    format!("{}\n\n{WORKER}", instructions.trim())
+    format!("{}\n\n{}", instructions.trim(), closing())
         .trim()
         .to_owned()
+}
+
+/// Everything a worker is told after its own standing instructions, as one paragraph: when to
+/// ask for more, and to work from what earlier workers found ([`crate::forward`]).
+pub fn closing() -> String {
+    format!("{WORKER} {}", crate::forward::WORKER)
 }
 
 /// What the architect is told about workers that ask for more. `how` is the way to give one
@@ -127,7 +133,8 @@ mod tests {
         );
         assert!(told.contains("\"Needs more:\""));
         // One with no instructions of its own is told just this.
-        assert_eq!(standing(" "), WORKER);
+        assert_eq!(standing(" "), closing());
+        assert!(told.ends_with(crate::forward::WORKER), "{told}");
     }
 
     #[test]

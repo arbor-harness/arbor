@@ -177,7 +177,7 @@ fn brief(
         );
         brief.push_str(&format!(
             "The paragraph every such message ends with, word for word: \"{}\"\n\n",
-            crate::raise::WORKER.replace('"', "'")
+            crate::raise::closing().replace('"', "'")
         ));
         brief.push_str(&crate::raise::brief(Some(
             "To give a worker more for one task, start it again with a higher \

@@ -2896,10 +2896,18 @@ impl State {
             String::new()
         };
         let copied = card.copy.as_ref().map(own_copy::brief).unwrap_or_default();
+        // An architect with a team carries what one worker found into the briefs of the
+        // next. A local model that leads is told so in its own, shorter words.
+        let forward = if !alone && lead_model.is_none() {
+            crate::forward::ARCHITECT
+        } else {
+            ""
+        };
         let told = [
             standing,
             copied.as_str(),
             elsewhere.as_str(),
+            forward,
             help.as_str(),
             local.as_str(),
             own.as_str(),
@@ -8333,6 +8341,10 @@ mod tests {
         // It is told what there is besides itself, and how to use it.
         assert!(told.contains("Help you can bring in."), "{told}");
         assert!(told.contains("- A worker on Fake (`codex`)"), "{told}");
+        // Of passing findings on it is told in a line, with what it is told of briefs: the
+        // longer words are for an architect with a team.
+        assert!(told.contains(crate::forward::ALONE), "{told}");
+        assert!(!told.contains(crate::forward::ARCHITECT), "{told}");
         assert!(
             told.contains("call the hand_to_worker tool of the arbor tools"),
             "{told}"
@@ -8423,6 +8435,8 @@ mod tests {
             told.contains("- reviewer (runs on Fake): Checks things."),
             "{told}"
         );
+        // With a team, it is told to carry what one worker found into the next one's brief.
+        assert!(told.contains(crate::forward::ARCHITECT), "{told}");
         assert!(server.call_timeout_secs > 600, "a task is one long call");
 
         // The architect hands the reviewer a task, and gets its report back.

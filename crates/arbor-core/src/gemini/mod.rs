@@ -155,7 +155,7 @@ pub fn architect_brief(workers: &[Role], stages: &[Stage], extra: Option<&str>) 
         );
         brief.push_str(&format!(
             "The paragraph every such brief ends with, word for word: \"{}\"\n\n",
-            crate::raise::WORKER.replace('"', "'")
+            crate::raise::closing().replace('"', "'")
         ));
         brief.push_str(&crate::raise::brief(None));
         brief.push_str("\nYour workers:\n");

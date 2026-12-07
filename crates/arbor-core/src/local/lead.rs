@@ -262,6 +262,9 @@ fn standing(cwd: &Path, offered: &[&str], theirs: Option<&str>) -> String {
              `worker`, and in `task` a brief that is complete in itself, since the worker sees \
              nothing else. Say what to do, in which files, and what to report back. The call \
              returns the worker's report when the worker is done.\n\
+             - Pass on what a worker found. When a worker reports which files and lines matter \
+             and how they connect, copy that into the `task` of each worker after it, and \
+             tell that worker to work from it and not to look it all up again.\n\
              - Check what comes back with your own tools before you rely on it: read the files, \
              run the tests. A worker sometimes says a thing is done when it is not.\n\
              - Do small things yourself, such as a look at a file or a one-line fix.\n",
