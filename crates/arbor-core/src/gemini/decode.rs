@@ -518,6 +518,7 @@ impl Decoder {
             session_cost_usd: self.session_cost_usd,
             input_tokens: tokens(["inputTokens", "input_tokens"]),
             output_tokens: tokens(["outputTokens", "output_tokens"]),
+            cache_read_tokens: 0,
         }));
     }
 

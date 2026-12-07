@@ -7,13 +7,16 @@
 //! read back from it, and written out. Antigravity, which Gemini runs through, writes every
 //! conversation down a step to a line, a sub-agent's as a conversation of its own, each of the
 //! model's steps with its model and its tokens read fresh, read back from the cache, and
-//! written out. [`read`] adds those up for a feature's sessions.
+//! written out. Codex writes a session down as a file of its own, with what every request
+//! used: read in all, how much of that came back from the cache, and written out. [`read`]
+//! adds those up for a feature's sessions, and for the sessions of its workers on another
+//! provider than the architect's, each of which is a session of its own there.
 //!
 //! The CLIs clear their logs away after a while, so what was added up is kept in Arbor's own
 //! database, beside the records, and read from there once a log is gone. A log is read again
 //! only when it has grown.
 //!
-//! Where there is no log (Codex's sessions, a local model's, or one whose log went before it
+//! Where there is no log (a local model's sessions, or one whose log went before it
 //! was ever read) all that is known is what the records say: a total per turn, and a total
 //! per worker. Those are given as they are, marked as not split.
 
@@ -103,6 +106,7 @@ pub fn read(db: &Path, card: Option<u64>) -> Result<Vec<FeatureSpend>, String> {
         card,
         &Kept {
             claude: claude_logs(),
+            codex: codex_sessions(),
             gemini: gemini_notes(),
         },
     )
@@ -112,13 +116,15 @@ pub fn read(db: &Path, card: Option<u64>) -> Result<Vec<FeatureSpend>, String> {
 struct Kept {
     /// Claude Code's logs, a folder for each folder worked in.
     claude: PathBuf,
+    /// Codex's sessions, a file each, in folders by the day.
+    codex: PathBuf,
     /// Antigravity's conversations, a folder each.
     gemini: Option<PathBuf>,
 }
 
 /// How what is kept was added up. One more whenever that changes, such as a price, so that
 /// the logs still there are read again.
-const READING: i64 = 3;
+const READING: i64 = 4;
 
 /// The columns the cost is kept in by its kinds, in the order [`Costs`] has them.
 const SPLIT: [&str; 6] = [
@@ -152,6 +158,20 @@ fn claude_logs() -> PathBuf {
             PathBuf::from(home).join(".claude")
         });
     config.join("projects")
+}
+
+/// Where Codex keeps its sessions.
+fn codex_sessions() -> PathBuf {
+    std::env::var_os("CODEX_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .unwrap_or_default();
+            PathBuf::from(home).join(".codex")
+        })
+        .join("sessions")
 }
 
 /// Where Antigravity keeps its conversations unless told otherwise.
@@ -238,11 +258,47 @@ fn read_with(db: &Path, card: Option<u64>, kept: &Kept) -> Result<Vec<FeatureSpe
                 .collect()
         }
     };
-    let index = sessions_logged(&kept.claude);
+    let index = Logged {
+        claude: sessions_logged(&kept.claude),
+        codex: codex_logged(&kept.codex),
+    };
     cards
         .into_iter()
         .map(|card| of_card(&db, card, &index, kept.gemini.as_deref()).map_err(text))
         .collect()
+}
+
+/// The sessions there is a log of, each with where the log is.
+struct Logged {
+    claude: HashMap<String, PathBuf>,
+    codex: HashMap<String, PathBuf>,
+}
+
+/// Every session Codex has a file of. A file is named for when it began and for its session,
+/// and is in a folder for the day, in one for the month, in one for the year.
+fn codex_logged(sessions: &Path) -> HashMap<String, PathBuf> {
+    let mut index = HashMap::new();
+    let mut folders = vec![(sessions.to_owned(), 0)];
+    while let Some((folder, depth)) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if depth < 3 {
+                    folders.push((path, depth + 1));
+                }
+                continue;
+            }
+            // The session's id is the end of the name, as long as such ids are.
+            if path.extension().is_some_and(|ext| ext == "jsonl")
+                && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+                && stem.starts_with("rollout-")
+                && let Some(session) = stem.len().checked_sub(36).and_then(|at| stem.get(at..))
+            {
+                index.insert(session.to_owned(), path);
+            }
+        }
+    }
+    index
 }
 
 /// Every session Claude Code has a log of, with where the log is.
@@ -284,6 +340,20 @@ struct Worker {
     task: String,
     model: Option<String>,
     tokens: u64,
+    /// Its own session with its provider, for a worker outside the architect's CLI.
+    session: Option<String>,
+    /// What it said its turns used, where it has a session of its own.
+    used: Option<Turns>,
+}
+
+/// What a worker's turns used, as it said when each ended.
+#[derive(Debug, Default)]
+struct Turns {
+    input: u64,
+    cache_read: u64,
+    output: u64,
+    /// What its CLI said that cost, where it says.
+    cost: Option<f64>,
 }
 
 fn told(records: impl Iterator<Item = Record>) -> (Vec<Told>, Vec<(String, Worker)>) {
@@ -345,8 +415,32 @@ fn told(records: impl Iterator<Item = Record>) -> (Vec<Told>, Vec<(String, Worke
                             task: task.unwrap_or_default(),
                             model,
                             tokens: 0,
+                            session: None,
+                            used: None,
                         },
                     ));
+                }
+            }
+            AgentEvent::SubagentSession { id, session } => {
+                if let Some((_, worker)) = workers.iter_mut().find(|(known, _)| *known == id) {
+                    worker.session = Some(session);
+                }
+            }
+            AgentEvent::SubagentUsed {
+                id,
+                input,
+                cache_read,
+                output,
+                cost_usd,
+            } => {
+                if let Some((_, worker)) = workers.iter_mut().find(|(known, _)| *known == id) {
+                    let used = worker.used.get_or_insert_with(Turns::default);
+                    used.input += input;
+                    used.cache_read += cache_read;
+                    used.output += output;
+                    if let Some(cost) = cost_usd {
+                        *used.cost.get_or_insert(0.0) += cost;
+                    }
                 }
             }
             AgentEvent::SubagentProgress {
@@ -371,6 +465,7 @@ fn told(records: impl Iterator<Item = Record>) -> (Vec<Told>, Vec<(String, Worke
 #[derive(Clone, Copy, PartialEq)]
 enum By {
     Claude,
+    Codex,
     Gemini,
 }
 
@@ -424,6 +519,14 @@ fn claude_log(main: &Path) -> Log {
         by: By::Claude,
         bytes: files.iter().map(|(file, ..)| size(file)).sum(),
         files,
+    }
+}
+
+fn codex_log(file: &Path) -> Log {
+    Log {
+        by: By::Codex,
+        files: vec![(file.to_owned(), String::new(), String::new())],
+        bytes: size(file),
     }
 }
 
@@ -524,10 +627,15 @@ struct Price {
     input: f64,
     cache_read: f64,
     output: f64,
+    /// Where a long prompt costs more: one of more than so many tokens, counting what is read
+    /// from the cache and written to it, with how many times as much reading then costs, and
+    /// how many times as much writing out.
+    long: Option<(u64, f64, f64)>,
 }
 
-/// Anthropic's list prices, as its pricing page had them on 6 December 2026. The first name
-/// a model's id starts with is its family; the more exact names come first.
+/// List prices, as Anthropic's, OpenAI's and Google's pricing pages had them on 6 December
+/// 2026. The first name a model's id starts with is its family; the more exact names come
+/// first.
 const PRICES: &[(&str, Price)] = &[
     ("claude-fable-5-2", price(8.0, 0.20, 40.0)),
     ("claude-mythos-5-2", price(8.0, 0.20, 40.0)),
@@ -543,13 +651,48 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-sonnet-5-5", price(2.0, 0.10, 10.0)),
     ("claude-sonnet-5", price(2.0, 0.20, 10.0)),
     ("claude-sonnet-4", price(3.0, 0.30, 15.0)),
-    ("claude-haiku-5-5", price(0.10, 0.01, 0.50)),
+    // Five times as much for a prompt of more than a hundred thousand tokens.
+    (
+        "claude-haiku-5-5",
+        long(price(0.10, 0.01, 0.50), 100_000, 5.0, 5.0),
+    ),
     ("claude-haiku-4-5", price(1.0, 0.10, 5.0)),
+    // OpenAI's, which Codex runs. Where the page gives no price for reading from the cache,
+    // it is the price of reading fresh.
+    ("gpt-6.2-astra", openai_long(price(8.0, 0.40, 40.0))),
+    ("gpt-6.2-sol", openai_long(price(2.0, 0.10, 10.0))),
+    ("gpt-6.1-sol", openai_long(price(2.0, 0.10, 10.0))),
+    ("gpt-6.1-terra", openai_long(price(1.0, 0.05, 5.0))),
+    ("gpt-6-astra", openai_long(price(10.0, 1.0, 50.0))),
+    ("gpt-6-sol", openai_long(price(2.0, 0.20, 10.0))),
+    ("gpt-6-luna", openai_long(price(0.10, 0.01, 0.50))),
+    ("gpt-5.6-sol", openai_long(price(5.0, 0.50, 30.0))),
+    ("gpt-5.6-terra", openai_long(price(2.0, 0.20, 12.0))),
+    ("gpt-5.6-luna", openai_long(price(0.20, 0.02, 1.20))),
+    ("gpt-5.5-pro", openai_long(price(30.0, 30.0, 180.0))),
+    ("gpt-5.5", openai_long(price(5.0, 0.50, 30.0))),
+    ("gpt-5.4-pro", openai_long(price(30.0, 30.0, 180.0))),
+    ("gpt-5.4-mini", price(0.75, 0.075, 4.50)),
+    ("gpt-5.4-nano", price(0.20, 0.02, 1.25)),
+    ("gpt-5.4", openai_long(price(2.50, 0.25, 15.0))),
+    ("gpt-5.3-codex", price(1.75, 0.175, 14.0)),
+    ("gpt-5.2-pro", price(21.0, 21.0, 168.0)),
+    ("gpt-5.2", price(1.75, 0.175, 14.0)),
+    ("gpt-5.1", price(1.25, 0.125, 10.0)),
+    ("gpt-5-mini", price(0.25, 0.025, 2.0)),
+    ("gpt-5-nano", price(0.05, 0.005, 0.40)),
+    ("gpt-5-pro", price(15.0, 15.0, 120.0)),
+    ("gpt-5", price(1.25, 0.125, 10.0)),
+    // Google's, which Antigravity runs. The two Flash models cost twice as much from
+    // 1 January 2027.
+    ("gemini-4-carbon", price(4.0, 0.20, 20.0)),
+    ("gemini-4-argon", price(4.0, 0.20, 20.0)),
+    ("gemini-4-neon", price(3.0, 0.15, 15.0)),
+    ("gemini-4-hydrogen", price(1.50, 0.075, 7.50)),
+    ("gemini-3.8-flash", price(0.75, 0.075, 3.75)),
+    ("gemini-3.6-flash", price(0.75, 0.075, 3.75)),
+    ("gemini-3.5-flash-lite", price(0.30, 0.03, 2.50)),
 ];
-
-/// The one family that costs more for a long prompt: five times as much for one of more than
-/// this many tokens, counting what is read from the cache and written to it.
-const TIERED: (&str, u64) = ("claude-haiku-5-5", 100_000);
 
 /// The families that can be asked to answer faster, at twice the price.
 const FAST: &[&str] = &[
@@ -564,35 +707,75 @@ const fn price(input: f64, cache_read: f64, output: f64) -> Price {
         input,
         cache_read,
         output,
+        long: None,
     }
 }
 
-/// What one request cost. Writing to the cache costs more than reading fresh: a quarter more
-/// to keep it five minutes, twice as much to keep it an hour.
+const fn long(price: Price, above: u64, reading: f64, output: f64) -> Price {
+    Price {
+        input: price.input,
+        cache_read: price.cache_read,
+        output: price.output,
+        long: Some((above, reading, output)),
+    }
+}
+
+/// OpenAI's larger models cost twice as much to read and half as much again to write out,
+/// for a prompt of more than 272,000 tokens.
+const fn openai_long(price: Price) -> Price {
+    long(price, 272_000, 2.0, 1.5)
+}
+
+/// Whether `model` is of the family `name`: named so, with or without more after it, but not
+/// a later version whose number only begins the same, as 5.6 begins with 5.
+fn is_of(model: &str, name: &str) -> bool {
+    model
+        .strip_prefix(name)
+        .is_some_and(|rest| !rest.starts_with(|next: char| next == '.' || next.is_ascii_digit()))
+}
+
+/// What one request cost. Writing to Anthropic's cache costs more than reading fresh: a
+/// quarter more to keep it five minutes, twice as much to keep it an hour. The others ask
+/// nothing more for it.
 fn cost(model: &str, usage: &Value) -> Option<Costs> {
-    let (_, price) = PRICES.iter().find(|(name, _)| model.starts_with(name))?;
+    cost_of(model, usage, true)
+}
+
+/// What `usage` cost: of one request, or of several added up, of which none is taken for a
+/// long one, as how long each was is not known.
+fn cost_of(model: &str, usage: &Value, one_request: bool) -> Option<Costs> {
+    let (name, price) = PRICES.iter().find(|(name, _)| is_of(model, name))?;
     let count = |value: &Value| value.as_u64().unwrap_or(0) as f64;
     let fresh = count(&usage["input_tokens"]);
     let written = count(&usage["cache_creation_input_tokens"]);
     let read = count(&usage["cache_read_input_tokens"]);
     let hour = count(&usage["cache_creation"]["ephemeral_1h_input_tokens"]).min(written);
-    let mut times = 1.0;
-    if model.starts_with(TIERED.0) && fresh + written + read > TIERED.1 as f64 {
-        times *= 5.0;
+    let (mut reading, mut writing_out) = (1.0, 1.0);
+    if let Some((above, more_in, more_out)) = price.long
+        && one_request
+        && fresh + written + read > above as f64
+    {
+        (reading, writing_out) = (more_in, more_out);
     }
     if usage["speed"] == "fast" && FAST.iter().any(|name| model.starts_with(name)) {
-        times *= 2.0;
+        reading *= 2.0;
+        writing_out *= 2.0;
     }
-    let each = times / 1_000_000.0;
-    let cache_write = ((written - hour) * 1.25 + hour * 2.0) * price.input * each;
-    let cache_read = read * price.cache_read * each;
+    let fresh_each = price.input * reading / 1_000_000.0;
+    let kept = if name.starts_with("claude-") {
+        (written - hour) * 1.25 + hour * 2.0
+    } else {
+        written
+    };
+    let cache_write = kept * fresh_each;
+    let cache_read = read * price.cache_read * reading / 1_000_000.0;
     Some(Costs {
-        input: fresh * price.input * each,
+        input: fresh * fresh_each,
         cache_write,
         cache_read,
-        output: count(&usage["output_tokens"]) * price.output * each,
-        saved_reading: read * price.input * each - cache_read,
-        extra_writing: cache_write - written * price.input * each,
+        output: count(&usage["output_tokens"]) * price.output * writing_out / 1_000_000.0,
+        saved_reading: read * fresh_each - cache_read,
+        extra_writing: cache_write - written * fresh_each,
     })
 }
 
@@ -600,8 +783,10 @@ fn cost(model: &str, usage: &Value) -> Option<Costs> {
 /// for each block of its reply, and again in a session that carried on from this one, so one
 /// already in `seen` is not counted twice.
 fn add_up(by: By, file: &Path, seen: &mut HashSet<String>, used: &mut HashMap<String, Used>) {
-    if by == By::Gemini {
-        return add_up_steps(file, seen, used);
+    match by {
+        By::Claude => {}
+        By::Codex => return add_up_requests(file, seen, used),
+        By::Gemini => return add_up_steps(file, seen, used),
     }
     let Ok(file) = std::fs::File::open(file) else {
         return;
@@ -655,6 +840,98 @@ fn add_up(by: By, file: &Path, seen: &mut HashSet<String>, used: &mut HashMap<St
     }
 }
 
+/// Add what the requests of a Codex session used to `used`, by model. Each request is written
+/// down with what it used, under the turn it was made in, which says the model. An older
+/// Codex wrote only a running count after each, which is read where there is nothing else.
+fn add_up_requests(path: &Path, seen: &mut HashSet<String>, used: &mut HashMap<String, Used>) {
+    let Ok(file) = std::fs::File::open(path) else {
+        return;
+    };
+    let mut model = String::new();
+    // Each with something to know it by, its model, and what it used.
+    let mut requests: Vec<(String, String, Value)> = Vec::new();
+    let mut counted: Vec<(String, String, Value)> = Vec::new();
+    let mut total = None;
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        // Most of a session's file is what was said and what tools printed.
+        if ![
+            "\"turn_context\"",
+            "\"token_usage_record\"",
+            "\"token_count\"",
+        ]
+        .iter()
+        .any(|kind| line.contains(kind))
+        {
+            continue;
+        }
+        let Ok(mut entry) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let kind = entry["type"].as_str().unwrap_or_default().to_owned();
+        let said = &mut entry["payload"];
+        match kind.as_str() {
+            "turn_context" => {
+                if let Some(now) = said["model"].as_str() {
+                    model = now.to_owned();
+                }
+            }
+            "token_usage_record" if said["usage"].is_object() => {
+                let id = match said["response_id"].as_str() {
+                    Some(id) => id.to_owned(),
+                    None => format!("{}#{}", path.display(), requests.len()),
+                };
+                requests.push((id, model.clone(), said["usage"].take()));
+            }
+            "event_msg" if said["type"] == "token_count" => {
+                let info = &mut said["info"];
+                let so_far = info["total_token_usage"]["total_tokens"].as_u64();
+                // The count is given again when only the limits have changed.
+                if !info["last_token_usage"].is_object() || so_far == total {
+                    continue;
+                }
+                total = so_far;
+                let id = format!("{}#{}", path.display(), counted.len());
+                counted.push((id, model.clone(), info["last_token_usage"].take()));
+            }
+            _ => {}
+        }
+    }
+    if requests.is_empty() {
+        requests = counted;
+    }
+    for (id, model, usage) in requests {
+        if !seen.insert(id) {
+            continue;
+        }
+        let count = |key: &str| usage[key].as_u64().unwrap_or(0);
+        // What was read is given whole, with what the cache had of it counted in.
+        let (cache_read, cache_write) = (
+            count("cached_input_tokens"),
+            count("cache_write_input_tokens"),
+        );
+        let input = count("input_tokens").saturating_sub(cache_read + cache_write);
+        let output = count("output_tokens");
+        let dollars = cost(
+            &model,
+            &serde_json::json!({
+                "input_tokens": input,
+                "cache_creation_input_tokens": cache_write,
+                "cache_read_input_tokens": cache_read,
+                "output_tokens": output,
+            }),
+        );
+        let sum = used.entry(model).or_default();
+        sum.requests += 1;
+        sum.input += input;
+        sum.cache_write += cache_write;
+        sum.cache_read += cache_read;
+        sum.output += output;
+        if let Some(dollars) = dollars {
+            sum.costs.get_or_insert_with(Costs::default).add(&dollars);
+        }
+    }
+}
+
 /// Add what the model's steps in an Antigravity conversation used to `used`, by model. A step
 /// that was written down again is counted as it was last written.
 fn add_up_steps(path: &Path, seen: &mut HashSet<String>, used: &mut HashMap<String, Used>) {
@@ -694,7 +971,6 @@ fn add_up_steps(path: &Path, seen: &mut HashSet<String>, used: &mut HashMap<Stri
             count("cache_read_tokens"),
             count("output_tokens"),
         );
-        // Antigravity runs Claude's models too, whose prices are known.
         let dollars = cost(
             &model,
             &serde_json::json!({
@@ -717,7 +993,7 @@ fn add_up_steps(path: &Path, seen: &mut HashSet<String>, used: &mut HashMap<Stri
 fn of_card(
     db: &Connection,
     card: u64,
-    index: &HashMap<String, PathBuf>,
+    index: &Logged,
     gemini: Option<&Path>,
 ) -> rusqlite::Result<FeatureSpend> {
     // Only the few kinds of record that say what was used, of the many there are.
@@ -727,7 +1003,9 @@ fn of_card(
                  record LIKE '{\"event\":{\"SessionStarted\"%'
                  OR record LIKE '{\"event\":{\"TurnFinished\"%'
                  OR record LIKE '{\"event\":{\"SubagentStarted\"%'
-                 OR record LIKE '{\"event\":{\"SubagentProgress\"%')
+                 OR record LIKE '{\"event\":{\"SubagentProgress\"%'
+                 OR record LIKE '{\"event\":{\"SubagentSession\"%'
+                 OR record LIKE '{\"event\":{\"SubagentUsed\"%')
              ORDER BY seq",
         )?;
         let rows = select.query_map(params![card as i64], |row| row.get::<_, String>(0))?;
@@ -737,16 +1015,35 @@ fn of_card(
     };
     let (sessions, workers) = told(records.into_iter());
 
-    let logs: Vec<(&str, Log)> = sessions
+    let log_of = |session: &str| {
+        if let Some(main) = index.claude.get(session) {
+            Some(claude_log(main))
+        } else if let Some(file) = index.codex.get(session) {
+            Some(codex_log(file))
+        } else {
+            gemini_log(gemini?, session, &workers)
+        }
+    };
+    let mut logs: Vec<(&str, Log)> = sessions
         .iter()
-        .filter_map(|told| {
-            let log = match index.get(&told.session) {
-                Some(main) => claude_log(main),
-                None => gemini_log(gemini?, &told.session, &workers)?,
-            };
-            Some((told.session.as_str(), log))
-        })
+        .filter_map(|told| Some((told.session.as_str(), log_of(&told.session)?)))
         .collect();
+    // A worker outside the architect's CLI has a session of its own with its provider, and
+    // all that was used in it, by it and by any helper of its own, is the worker's.
+    for (id, worker) in &workers {
+        let Some(session) = worker.session.as_deref() else {
+            continue;
+        };
+        if logs.iter().any(|(known, _)| *known == session) {
+            continue;
+        }
+        if let Some(mut log) = log_of(session) {
+            for (_, whose, name) in &mut log.files {
+                (*whose, *name) = (id.clone(), worker.name.clone());
+            }
+            logs.push((session, log));
+        }
+    }
     let read_before: HashMap<String, u64> = {
         let mut select =
             db.prepare_cached("SELECT session, bytes FROM spend_logs WHERE card = ?1")?;
@@ -917,7 +1214,34 @@ fn of_card(
             }
             continue;
         }
-        if worker.tokens > 0 {
+        if let Some(used) = worker.used.filter(|used| used.input + used.output > 0) {
+            // Priced here unless its CLI priced it, which knows more of what it read.
+            let costs = match (used.cost, &worker.model) {
+                (None, Some(model)) => cost_of(
+                    model,
+                    &serde_json::json!({
+                        "input_tokens": used.input,
+                        "cache_read_input_tokens": used.cache_read,
+                        "output_tokens": used.output,
+                    }),
+                    false,
+                ),
+                _ => None,
+            };
+            lines.push(Line {
+                agent: Some(id),
+                name: worker.name,
+                model: worker.model,
+                requests: 0,
+                input: used.input,
+                cache_write: 0,
+                cache_read: used.cache_read,
+                output: used.output,
+                unsplit: 0,
+                cost_usd: used.cost.or(costs.map(|costs| costs.total())),
+                costs,
+            });
+        } else if worker.tokens > 0 {
             lines.push(Line {
                 agent: Some(id),
                 name: worker.name,
@@ -961,6 +1285,7 @@ mod tests {
             session_cost_usd: cost,
             input_tokens: input,
             output_tokens: output,
+            cache_read_tokens: 0,
         }))
     }
 
@@ -980,6 +1305,7 @@ mod tests {
     fn kept(claude: &Path) -> Kept {
         Kept {
             claude: claude.to_owned(),
+            codex: claude.with_file_name("codex-sessions"),
             gemini: None,
         }
     }
@@ -1231,6 +1557,7 @@ mod tests {
         );
         let kept = Kept {
             claude: dir.path().join("none"),
+            codex: dir.path().join("none"),
             gemini: Some(brain),
         };
         let spend = read_with(&db, Some(5), &kept).unwrap();
@@ -1247,7 +1574,7 @@ mod tests {
                 lines[0].unsplit,
                 lines[0].cost_usd
             ),
-            (2, 1300, 900, 140, 0, None)
+            (2, 1300, 900, 140, 0, Some(0.0030675))
         );
         assert_eq!(lines[1].agent.as_deref(), Some("call-9"));
         assert_eq!(lines[1].name, "explorer");
@@ -1288,7 +1615,195 @@ mod tests {
             cost("claude-fable-5-1", &usage(1_000_000, "fast")),
             0.25
         ));
-        assert_eq!(cost("gemini-4-hydrogen", &usage(1, "standard")), None);
+        // OpenAI's long prompts cost twice as much to read, and its cache nothing to write to.
+        assert!(near(
+            cost("gpt-6-luna", &usage(1_000_000, "standard")),
+            0.02
+        ));
+        assert!(near(
+            cost(
+                "gpt-6-luna",
+                &json!({ "input_tokens": 0, "cache_creation_input_tokens": 100_000 })
+            ),
+            0.01
+        ));
+        assert!(near(
+            cost("gemini-4-hydrogen-high", &usage(1_000_000, "standard")),
+            0.075
+        ));
+        // A model is not of a family whose number its own only begins with.
+        assert_eq!(cost("gpt-5.9-sol", &usage(1, "standard")), None);
+        assert_eq!(cost("gpt-reserve", &usage(1, "standard")), None);
+        assert!(cost("gpt-5-2026-01-01", &usage(1, "standard")).is_some());
+        assert!(cost("claude-fable-5-2[1m]", &usage(1, "standard")).is_some());
+    }
+
+    #[test]
+    fn an_outside_worker_whose_session_is_not_kept_is_split_and_priced_by_what_it_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("arbor.db");
+        let mut history = History::open(&db).unwrap();
+        let worker = |id: &str, model: &str| {
+            Record::Event(AgentEvent::SubagentStarted {
+                id: id.into(),
+                parent: None,
+                role: None,
+                title: id.into(),
+                task: None,
+                model: Some(model.into()),
+            })
+        };
+        let used = |id: &str, cost_usd: Option<f64>| {
+            Record::Event(AgentEvent::SubagentUsed {
+                id: id.into(),
+                input: 400_000,
+                cache_read: 600_000,
+                output: 10_000,
+                cost_usd,
+            })
+        };
+        history
+            .append(
+                4,
+                &[
+                    worker("outside-1", "gpt-6-luna"),
+                    used("outside-1", None),
+                    used("outside-1", None),
+                    worker("outside-2", "claude-sonnet-5-5"),
+                    used("outside-2", Some(1.5)),
+                    worker("outside-3", "gpt-reserve"),
+                    used("outside-3", None),
+                ],
+                0,
+            )
+            .unwrap();
+        let spend = read_with(&db, Some(4), &kept(&dir.path().join("none"))).unwrap();
+        let lines = &spend[0].lines;
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        // 800k fresh at $0.10, 1.2M from the cache at $0.01, 20k out at $0.50, and none of
+        // it at the price of a long prompt, as the turns were of many requests.
+        assert_eq!(
+            (lines[0].input, lines[0].cache_read, lines[0].output),
+            (800_000, 1_200_000, 20_000)
+        );
+        assert!(
+            (lines[0].cost_usd.unwrap() - 0.102).abs() < 1e-9,
+            "{lines:?}"
+        );
+        assert!((lines[0].costs.unwrap().saved_reading - 0.108).abs() < 1e-9);
+        // Its CLI's own price stands, and is not split.
+        assert_eq!((lines[1].cost_usd, lines[1].costs), (Some(1.5), None));
+        assert_eq!((lines[2].input, lines[2].cost_usd), (400_000, None));
+    }
+
+    fn request(id: &str, usage: [u64; 3]) -> String {
+        json!({
+            "type": "token_usage_record",
+            "payload": { "response_id": id, "usage": {
+                "input_tokens": usage[0],
+                "cached_input_tokens": usage[1],
+                "output_tokens": usage[2],
+            }},
+        })
+        .to_string()
+    }
+
+    fn turn_on(model: &str) -> String {
+        json!({ "type": "turn_context", "payload": { "model": model } }).to_string()
+    }
+
+    #[test]
+    fn codex_sessions_are_split_and_priced_the_architects_and_an_outside_workers() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("arbor.db");
+        let kept = kept(&dir.path().join("projects"));
+        let day = kept.codex.join("2026").join("12").join("03");
+        let lead = "01a23e1c-1cdd-7c70-82fd-25d2fdcb7574";
+        let helper = "01a23e1c-0000-7c70-82fd-25d2fdcb7574";
+        write(
+            &day.join(format!("rollout-2026-12-03T14-52-39-{lead}.jsonl")),
+            &[
+                turn_on("gpt-6-luna"),
+                request("r1", [1_000_000, 0, 100_000]),
+                // Said again, as a session picked up again says what it had.
+                request("r1", [1_000_000, 0, 100_000]),
+                turn_on("gpt-6-sol"),
+                request("r2", [200_000, 150_000, 1_000]),
+            ],
+        );
+        // An older Codex, which kept only a running count.
+        let count = |last: u64, total: u64| {
+            json!({ "type": "event_msg", "payload": { "type": "token_count", "info": {
+                "total_token_usage": { "total_tokens": total },
+                "last_token_usage": { "input_tokens": last, "cached_input_tokens": 0,
+                                      "output_tokens": 0 },
+            }}})
+            .to_string()
+        };
+        write(
+            &day.join(format!("rollout-2026-12-03T14-53-00-{helper}.jsonl")),
+            &[
+                turn_on("gpt-6-luna"),
+                count(1_000_000, 1_000_000),
+                count(1_000_000, 1_000_000),
+                count(2_000_000, 3_000_000),
+            ],
+        );
+        let mut history = History::open(&db).unwrap();
+        history
+            .append(
+                9,
+                &[
+                    started(lead, "gpt-6-luna"),
+                    turn(1_200_000, 101_000, None),
+                    Record::Event(AgentEvent::SubagentStarted {
+                        id: "outside-1".into(),
+                        parent: None,
+                        role: None,
+                        title: "reviewer".into(),
+                        task: None,
+                        model: Some("gpt-6-luna".into()),
+                    }),
+                    Record::Event(AgentEvent::SubagentSession {
+                        id: "outside-1".into(),
+                        session: helper.into(),
+                    }),
+                ],
+                0,
+            )
+            .unwrap();
+        let spend = read_with(&db, Some(9), &kept).unwrap();
+        let lines = &spend[0].lines;
+        let line = |agent: Option<&str>, model: &str| {
+            let line = lines
+                .iter()
+                .find(|line| line.agent.as_deref() == agent && line.model.as_deref() == Some(model))
+                .unwrap_or_else(|| panic!("{lines:?}"));
+            (
+                line.name.as_str(),
+                line.requests,
+                line.input,
+                line.cache_read,
+                line.output,
+                (line.cost_usd.unwrap() * 1e6).round() as u64,
+            )
+        };
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        // A long prompt: 1M read at twice $0.10, 100k written out at half again $0.50.
+        assert_eq!(
+            line(None, "gpt-6-luna"),
+            ("Architect", 1, 1_000_000, 0, 100_000, 275_000)
+        );
+        // 50k fresh at $2, 150k from the cache at $0.20, 1k out at $10.
+        assert_eq!(
+            line(None, "gpt-6-sol"),
+            ("Architect", 1, 50_000, 150_000, 1_000, 140_000)
+        );
+        // 1M at twice $0.10, and 2M at twice $0.10.
+        assert_eq!(
+            line(Some("outside-1"), "gpt-6-luna"),
+            ("reviewer", 2, 3_000_000, 0, 0, 600_000)
+        );
     }
 
     #[test]

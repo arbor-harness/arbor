@@ -637,6 +637,7 @@ impl Decoder {
                 + tokens("cache_creation_input_tokens")
                 + tokens("cache_read_input_tokens"),
             output_tokens: tokens("output_tokens"),
+            cache_read_tokens: tokens("cache_read_input_tokens"),
         }));
     }
 
@@ -1248,6 +1249,7 @@ mod tests {
                 session_cost_usd: Some(0.21176480000000003),
                 input_tokens: 4 + 12174 + 65744,
                 output_tokens: 95,
+                cache_read_tokens: 65744,
             }),
             AgentEvent::Activity(None),
         ];

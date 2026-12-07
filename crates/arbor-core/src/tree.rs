@@ -276,9 +276,11 @@ impl AgentTree {
                 self.stop();
                 self.nodes[ROOT].transcript.apply(event);
             }
-            AgentEvent::Notice { .. } | AgentEvent::Headline { .. } | AgentEvent::RateLimit(_) => {
-                self.nodes[ROOT].transcript.apply(event)
-            }
+            AgentEvent::Notice { .. }
+            | AgentEvent::Headline { .. }
+            | AgentEvent::SubagentSession { .. }
+            | AgentEvent::SubagentUsed { .. }
+            | AgentEvent::RateLimit(_) => self.nodes[ROOT].transcript.apply(event),
         }
     }
 

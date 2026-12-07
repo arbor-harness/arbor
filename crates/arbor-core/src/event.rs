@@ -77,6 +77,18 @@ pub enum AgentEvent {
         tokens: Option<u64>,
         tool_uses: Option<u64>,
     },
+    /// The session a worker runs in with its own provider, where it has one: a worker
+    /// outside the architect's CLI. Its provider's log of what it used is found by this.
+    SubagentSession { id: String, session: String },
+    /// What a worker with a session of its own used in a turn of it: read fresh, read back
+    /// from the cache and written out, and what its CLI says that cost, where it says.
+    SubagentUsed {
+        id: String,
+        input: u64,
+        cache_read: u64,
+        output: u64,
+        cost_usd: Option<f64>,
+    },
     SubagentFinished {
         id: String,
         outcome: SubagentOutcome,
@@ -200,6 +212,9 @@ pub struct TurnSummary {
     pub session_cost_usd: Option<f64>,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// How much of what was read came back from the provider's cache, where it says.
+    #[serde(default)]
+    pub cache_read_tokens: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

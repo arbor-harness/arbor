@@ -873,6 +873,7 @@ async fn session(
             session_cost_usd: None,
             input_tokens: conversation.hands.tokens_in - read,
             output_tokens: conversation.hands.tokens_out - written,
+            cache_read_tokens: 0,
         }));
         if matches!(ended, Ended::Shutdown) {
             break 'session;

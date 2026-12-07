@@ -17,7 +17,7 @@ const EVERY = 20_000;
 
 const NOT_SPLIT = 'Only a total is known for this one: its provider keeps no log that tells fresh from cached.';
 const SAVED = 'What reading back from the cache saved over reading the same tokens fresh, less what writing them to the cache added. At API list prices, for the requests whose logs were read.';
-const AT_LIST = 'At Anthropic’s API list prices. On a subscription nothing is billed per token: this is how fast the work uses the limits up. A dash where a model’s prices are not known, as for Gemini’s own models.';
+const AT_LIST = 'At API list prices: Anthropic’s, OpenAI’s and Google’s. On a subscription nothing is billed per token: this is how fast the work uses the limits up. A dash where a model’s prices are not known.';
 
 function tokens(line: SpendLine): number {
   return line.input + line.cache_write + line.cache_read + line.output + line.unsplit;

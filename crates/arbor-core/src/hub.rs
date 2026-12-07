@@ -5186,11 +5186,22 @@ impl State {
                     Ok(None) | Ok(Some(AgentEvent::Exited { .. })) => {
                         break Err("its agent stopped before it finished".to_owned());
                     }
-                    Ok(Some(AgentEvent::TurnFinished(turn))) => match turn.outcome {
-                        TurnOutcome::Completed => break Ok(turn.input_tokens + turn.output_tokens),
-                        TurnOutcome::Interrupted => break Err("it was stopped".to_owned()),
-                        TurnOutcome::Failed(why) => break Err(why),
-                    },
+                    Ok(Some(AgentEvent::TurnFinished(turn))) => {
+                        // What it used counts however the turn ended.
+                        tell(Message::Outside {
+                            card: card_id,
+                            generation,
+                            worker: worker.clone(),
+                            event: AgentEvent::TurnFinished(turn.clone()),
+                        });
+                        match turn.outcome {
+                            TurnOutcome::Completed => {
+                                break Ok(turn.input_tokens + turn.output_tokens);
+                            }
+                            TurnOutcome::Interrupted => break Err("it was stopped".to_owned()),
+                            TurnOutcome::Failed(why) => break Err(why),
+                        }
+                    }
                     Ok(Some(event)) => {
                         if let AgentEvent::Text {
                             kind: TextKind::Assistant,
@@ -5242,7 +5253,13 @@ impl State {
         let known = self.runs.get(&card).is_some_and(|tracked| {
             tracked.generation == generation && tracked.outside.contains_key(worker)
         });
-        if known && let Some(event) = outside::seen_as(worker, event) {
+        if !known {
+            return;
+        }
+        if let Some(session) = outside::session_of(worker, &event) {
+            self.agent_event(card, generation, session);
+        }
+        if let Some(event) = outside::seen_as(worker, event) {
             self.agent_event(card, generation, event);
         }
     }
@@ -6644,6 +6661,7 @@ mod tests {
                         session_cost_usd: None,
                         input_tokens: 1,
                         output_tokens: 1,
+                        cache_read_tokens: 0,
                     }));
                 };
                 let mut turn = 0;
@@ -8502,6 +8520,31 @@ mod tests {
         assert!(
             matches!(&said[0], Entry::User { text, .. } if text == "Check the change.\nAll of it.")
         );
+        // What it used is kept as the worker's, with the session it ran in: nothing else
+        // will say, as its CLI keeps nothing of it.
+        let history = History::open(&f.dir.path().join("arbor.db")).unwrap();
+        let kept: Vec<Record> = history
+            .cards()
+            .into_iter()
+            .flat_map(|card| history.of(card))
+            .collect();
+        let its = |wanted: fn(&AgentEvent) -> Option<&String>| {
+            kept.iter().any(|record| {
+                matches!(record, Record::Event(event)
+                    if wanted(event).is_some_and(|id| id.starts_with("outside-")))
+            })
+        };
+        assert!(
+            its(|event| match event {
+                AgentEvent::SubagentUsed { id, .. } => Some(id),
+                _ => None,
+            }),
+            "{kept:#?}"
+        );
+        assert!(its(|event| match event {
+            AgentEvent::SubagentSession { id, .. } => Some(id),
+            _ => None,
+        }));
         assert!(
             said.iter().any(|entry| matches!(entry, Entry::Text { text, .. } if text == "Done: Check the change.")),
             "{said:#?}"

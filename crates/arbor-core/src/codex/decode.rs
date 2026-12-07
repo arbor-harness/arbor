@@ -210,6 +210,9 @@ struct Thread {
     /// What those were when the current turn began.
     input_before: u64,
     output_before: u64,
+    /// How much of what was read came back from the cache, and how much had by the turn's start.
+    cached: u64,
+    cached_before: u64,
     tool_uses: u64,
     /// The latest call to a tool server, which an approval that follows is about.
     last_tool_server_call: Option<String>,
@@ -497,6 +500,7 @@ impl Decoder {
                             session_cost_usd: None,
                             input_tokens: 0,
                             output_tokens: 0,
+                            cache_read_tokens: 0,
                         }));
                     }
                 }
@@ -698,6 +702,7 @@ impl Decoder {
                 let state = self.threads.entry(thread.clone()).or_default();
                 state.input = total["inputTokens"].as_u64().unwrap_or(state.input);
                 state.output = total["outputTokens"].as_u64().unwrap_or(state.output);
+                state.cached = total["cachedInputTokens"].as_u64().unwrap_or(state.cached);
                 if state.sub.is_some() {
                     out.events.push(AgentEvent::SubagentProgress {
                         id: thread,
@@ -811,6 +816,7 @@ impl Decoder {
         state.turn = Some(turn.clone());
         state.input_before = state.input;
         state.output_before = state.output;
+        state.cached_before = state.cached;
         if is_root {
             // Codex also begins turns by itself, as when a sub-agent reports back.
             if !self.running {
@@ -907,6 +913,7 @@ impl Decoder {
                 session_cost_usd: None,
                 input_tokens: state.input.saturating_sub(state.input_before),
                 output_tokens: state.output.saturating_sub(state.output_before),
+                cache_read_tokens: state.cached.saturating_sub(state.cached_before),
             }));
             return;
         }

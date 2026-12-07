@@ -248,6 +248,8 @@ impl Transcript {
             | AgentEvent::SubagentStarted { .. }
             | AgentEvent::SubagentProgress { .. }
             | AgentEvent::SubagentFinished { .. }
+            | AgentEvent::SubagentSession { .. }
+            | AgentEvent::SubagentUsed { .. }
             | AgentEvent::RateLimit(_) => {}
         }
     }
@@ -338,6 +340,7 @@ mod tests {
             session_cost_usd: None,
             input_tokens: 1,
             output_tokens: 1,
+            cache_read_tokens: 0,
         })
     }
 

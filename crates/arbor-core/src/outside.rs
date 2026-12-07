@@ -292,6 +292,32 @@ pub fn seen_as(worker: &str, event: AgentEvent) -> Option<AgentEvent> {
             id: own(&id),
             outcome,
         },
+        AgentEvent::SubagentSession { id, session } => AgentEvent::SubagentSession {
+            id: own(&id),
+            session,
+        },
+        AgentEvent::SubagentUsed {
+            id,
+            input,
+            cache_read,
+            output,
+            cost_usd,
+        } => AgentEvent::SubagentUsed {
+            id: own(&id),
+            input,
+            cache_read,
+            output,
+            cost_usd,
+        },
+        // What its turn used is what the worker used. An outside worker's sessions are not
+        // kept by its CLI, so this is all that will be known of it.
+        AgentEvent::TurnFinished(turn) => AgentEvent::SubagentUsed {
+            id: worker.to_owned(),
+            input: turn.input_tokens.saturating_sub(turn.cache_read_tokens),
+            cache_read: turn.cache_read_tokens.min(turn.input_tokens),
+            output: turn.output_tokens,
+            cost_usd: turn.session_cost_usd.filter(|cost| *cost > 0.0),
+        },
         AgentEvent::Notice { level, text } => AgentEvent::Notice {
             level,
             text: format!("{worker}: {text}"),
@@ -300,11 +326,24 @@ pub fn seen_as(worker: &str, event: AgentEvent) -> Option<AgentEvent> {
         // session's: the session has one architect, and it is not this agent.
         AgentEvent::Activity(None)
         | AgentEvent::TurnStarted
-        | AgentEvent::TurnFinished(_)
         | AgentEvent::Exited { .. }
         | AgentEvent::RateLimit(_)
         | AgentEvent::Headline { .. } => return None,
     })
+}
+
+/// The session the outside worker `worker` runs in with its own provider, where `event` is
+/// its agent saying so. What it used is read from that provider's log of the session.
+pub fn session_of(worker: &str, event: &AgentEvent) -> Option<AgentEvent> {
+    match event {
+        AgentEvent::SessionStarted(info) if !info.session_id.is_empty() => {
+            Some(AgentEvent::SubagentSession {
+                id: worker.to_owned(),
+                session: info.session_id.clone(),
+            })
+        }
+        _ => None,
+    }
 }
 
 /// The request `id` as the worker's own agent knows it, from how the session knows it.

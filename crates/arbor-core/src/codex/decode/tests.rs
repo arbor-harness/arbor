@@ -220,6 +220,7 @@ fn a_captured_session_decodes_to_the_expected_events() {
             session_cost_usd: None,
             input_tokens: 3840,
             output_tokens: 186,
+            cache_read_tokens: 3000,
         }),
     ];
     for (at, (got, want)) in out.events.iter().zip(&expected).enumerate() {
@@ -872,6 +873,7 @@ fn a_failed_turn_carries_the_reason() {
             session_cost_usd: None,
             input_tokens: 0,
             output_tokens: 0,
+            cache_read_tokens: 0,
         }))
     );
 }

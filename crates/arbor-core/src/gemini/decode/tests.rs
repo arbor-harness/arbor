@@ -376,6 +376,7 @@ fn a_turn_streams_text_runs_a_tool_and_ends_with_the_answer_to_its_prompt() {
                 session_cost_usd: Some(0.25),
                 input_tokens: 40,
                 output_tokens: 7,
+                cache_read_tokens: 0,
             }),
         ]
     );
@@ -922,6 +923,7 @@ fn stopping_a_turn_withdraws_what_was_asked_and_ends_it_as_interrupted() {
                 session_cost_usd: None,
                 input_tokens: 0,
                 output_tokens: 0,
+                cache_read_tokens: 0,
             }),
         ]
     );
