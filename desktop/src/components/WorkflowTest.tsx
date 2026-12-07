@@ -1,8 +1,9 @@
 // Testing a workflow: run it once, asking nothing, to see how it performs. A test is kept
 // by Arbor as a schedule in hiding that belongs to the workflow, so it is shown and stopped the
-// way a schedule's run is, and what it reported is read the same way.
+// way a schedule's run is, and what it reported is read the same way: every test it has had
+// is there to read under Reports, whether or not one is run now.
 
-import { ExternalLink, Square } from 'lucide-react';
+import { ChevronDown, ChevronRight, ExternalLink, Square } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { useStore } from '../store';
 import { rememberedMode } from '../team';
@@ -36,6 +37,35 @@ export function TestStatus({ workflow }: { workflow: number }) {
   );
 }
 
+/** How many tests of a workflow there are to read of. */
+function testRuns(test: Schedule | undefined): number {
+  return test ? (test.last_run ? 1 : 0) + test.earlier_runs.length : 0;
+}
+
+/**
+ * The button that opens what a workflow's tests reported, as a schedule's Reports does. There
+ * is none until it has been tested, or while nothing of it is to be seen.
+ */
+export function TestReports({ workflow, showing, setShowing, small }: { workflow: number; showing: boolean; setShowing: (showing: boolean) => void; small?: boolean }) {
+  const test = useTest(workflow);
+  if (testRuns(test) === 0 && !test?.running) return null;
+  return (
+    <Button
+      small={small}
+      icon={showing ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+      aria-expanded={showing}
+      title="What it reported, each time it was tested"
+      onClick={(event) => {
+        // In a row that opens on a click: this is not opening it.
+        event.stopPropagation();
+        setShowing(!showing);
+      }}
+    >
+      Reports
+    </Button>
+  );
+}
+
 /** A function that starts a test of `workflow`: in the project's folder, as a new feature starts, asking nothing. */
 export function useRunTest(workflow: Pick<Workflow, 'id'>): () => void {
   const send = useStore((s) => s.send);
@@ -49,7 +79,7 @@ export function useRunTest(workflow: Pick<Workflow, 'id'>): () => void {
     });
 }
 
-/** What is said of a test of `workflow` while it runs, and what it reported. */
+/** What is said of a test of `workflow` while it runs, and what each test of it reported. */
 export function WorkflowTest({ workflow }: { workflow: Workflow }) {
   const test = useTest(workflow.id);
   const send = useStore((s) => s.send);
@@ -62,7 +92,7 @@ export function WorkflowTest({ workflow }: { workflow: Workflow }) {
   useEffect(() => panel.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), []);
   return (
     <section className="workflow-test" ref={panel}>
-      <h2>Test</h2>
+      <h2>Tests</h2>
       {running && (
         <div className="row">
           <span className="schedule-next schedule-running" title={running.doing ?? undefined}>
@@ -80,8 +110,8 @@ export function WorkflowTest({ workflow }: { workflow: Workflow }) {
         </div>
       )}
       <p className="field-hint">A test runs the workflow once as last saved, in the project’s folder, with nobody to ask. It takes real usage.</p>
-      {running && test?.last_run && <p className="field-hint">The test before this one</p>}
-      {test && test.job && (test.last_run || test.earlier_runs.length > 0) && <Runs schedule={test} folder={test.job.cwd} />}
+      {running && testRuns(test) > 0 && <p className="field-hint">{testRuns(test) === 1 ? 'The test before this one' : 'The tests before this one'}</p>}
+      {test && test.job && testRuns(test) > 0 && <Runs schedule={test} folder={test.job.cwd} />}
     </section>
   );
 }

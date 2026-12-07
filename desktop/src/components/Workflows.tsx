@@ -10,7 +10,7 @@ import type { TeamDesign, Workflow, WorkflowDraft } from '../types';
 import { SpeechArea, useAfterSpeech, useKept } from './Dictation';
 import { TeamDesigner, type Part } from './Feature';
 import { Button, Field, Spinner } from './ui';
-import { TestStatus, WorkflowTest, useRunTest, useTest } from './WorkflowTest';
+import { TestReports, TestStatus, WorkflowTest, useRunTest, useTest } from './WorkflowTest';
 
 export function Workflows() {
   const workflows = useStore((s) => s.workflows);
@@ -87,6 +87,7 @@ function WorkflowRow({ workflow }: { workflow: Workflow }) {
           <span>{users === 0 ? 'Not followed by any feature yet' : users === 1 ? 'Followed by 1 feature' : `Followed by ${users} features`}</span>
         </div>
         <div className="schedule-actions">
+          <TestReports small workflow={workflow.id} showing={testing} setShowing={setTesting} />
           <Button
             small
             icon={<Play size={11} fill="currentColor" />}
@@ -143,7 +144,7 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
   });
   const change = (patch: Partial<WorkflowDraft>) => setDraft((was) => ({ ...was, ...patch }));
   const [designing, setDesigning] = useState<Part>('architect');
-  // The test panel, which is out of the way until asked for.
+  // The tests panel, which is out of the way until asked for: by Reports, or by running a test.
   const [testing, setTesting] = useState(false);
   const test = useTest(existing?.id ?? -1);
   const runTest = useRunTest({ id: existing?.id ?? -1 });
@@ -219,6 +220,7 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
           >
             Cancel
           </Button>
+          {existing && <TestReports workflow={existing.id} showing={testing} setShowing={setTesting} />}
           {existing && (
             <Button
               icon={<Play size={11} fill="currentColor" />}
