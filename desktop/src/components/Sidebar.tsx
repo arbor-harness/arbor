@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { Archive, Bot, CalendarClock, Coins, Folder, MessagesSquare, Plus, Settings, SquareKanban, Workflow } from 'lucide-react';
 import { isShown, limitsOf, type Limit } from '../limits';
 import { projectsOf } from '../projects';
@@ -229,28 +229,15 @@ export function Sidebar() {
       </div>
       </div>
 
-      {/* The foot is the usage limits alone, a small dial for each. Everything that is set up is
+      {/* The foot is the usage limits alone, a small dial for each, side by side across its width. Everything that is set up is
           behind Settings above. */}
       {metered.length > 0 && (
         <>
           <Splitter drag={footHeight} label="Drag to make this part taller or shorter. Double-click to fit it again." />
           <div className="side-foot" ref={footRef} style={footHeight.style}>
-            {metered.map(({ provider, limits }) => (
-              <div key={provider.id} className="dials">
-                <div className="dials-row">
-                  <button type="button" className="dials-name" title={`${provider.account ?? provider.label}\nClick for your accounts, and which limits are shown here.`} onClick={() => account(provider.id)}>
-                    {provider.label}
-                  </button>
-                  {limits.map((limit, at) => (
-                    <Fragment key={limit.name}>
-                      {/* Limits on other makers' models are under the name of their group. */}
-                      {limit.group && limit.group !== limits[at - 1]?.group && <div className="dials-group">{limit.group}</div>}
-                      <Dial limit={limit} />
-                    </Fragment>
-                  ))}
-                </div>
-              </div>
-            ))}
+            {metered.flatMap(({ provider, limits }) =>
+              limits.map((limit) => <Dial key={`${provider.id}/${limit.name}`} limit={limit} account={provider.account ?? provider.label} of={limit.group ?? provider.label.split(' ')[0]} open={() => account(provider.id)} />),
+            )}
           </div>
         </>
       )}
@@ -261,7 +248,7 @@ export function Sidebar() {
 /** The least height the list of projects can be dragged to: one row. */
 const PROJECTS_MIN = 30;
 /** The least height the foot can be dragged to. */
-const FOOT_MIN = 30;
+const FOOT_MIN = 37;
 /** The least the sessions are left with when something beside them is dragged taller. */
 const SESSIONS_MIN = 132;
 
@@ -365,13 +352,22 @@ function resets(at: number | null): string {
 // over the top to lower right.
 const ARC = 'M 9.2 42 A 24 24 0 1 1 50.8 42';
 
-/** How much of one limit is used, as a small dial with a needle and the percent beside it. */
-function Dial({ limit }: { limit: Limit }) {
+/**
+ * How much of one limit is used: a small dial with a needle, the percent, and under it whose
+ * limit it is. `of` is the account, or the maker of the models a limit of theirs is on.
+ */
+function Dial({ limit, account, of, open }: { limit: Limit; account: string; of: string; open: () => void }) {
   const used = Math.max(0, Math.min(limit.used, 100));
   const tone = limit.used >= 90 ? 'red' : limit.used >= 70 ? 'yellow' : 'accent';
+  const name = limit.label.replace(/ limit$/, '');
   return (
-    <div className={`dial dial-${tone}`} title={`${limit.used}% of your ${limit.group ? `${limit.group} ` : ''}${limit.label} is used${resets(limit.resets_at)}`}>
-      <svg viewBox="0 0 60 48" width="20" height="16" role="img" aria-label={`${limit.label}: ${limit.used}% used`}>
+    <button
+      type="button"
+      className={`dial dial-${tone}`}
+      title={`${limit.used}% of your ${limit.group ? `${limit.group} ` : ''}${limit.label} is used${resets(limit.resets_at)}\n${account}\nClick for your accounts, and which limits are shown here.`}
+      onClick={open}
+    >
+      <svg viewBox="0 0 60 48" width="24" height="19" aria-hidden="true">
         <path className="dial-track" d={ARC} />
         {/* The path is a hundred long by decree, so that the part drawn is the percent itself. */}
         {used > 0 && <path className="dial-fill" d={ARC} pathLength={100} strokeDasharray={`${used} 100`} />}
@@ -379,11 +375,15 @@ function Dial({ limit }: { limit: Limit }) {
         <g className="dial-needle" style={{ transform: `rotate(${(used - 50) * 2.4}deg)` }}>
           <line x1="30" y1="30" x2="30" y2="13" />
         </g>
-        <circle className="dial-hub" cx="30" cy="30" r="4.5" />
+        <circle className="dial-hub" cx="30" cy="30" r="4" />
       </svg>
-      <span className="dial-value">{limit.used}%</span>
-      <span className="dial-label">{limit.label.replace(/ limit$/, '')}</span>
-    </div>
+      <span className="dial-text">
+        <span className="dial-value">{limit.used}%</span>
+        <span className="dial-label">
+          {of} {name}
+        </span>
+      </span>
+    </button>
   );
 }
 
