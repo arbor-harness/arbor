@@ -129,7 +129,7 @@ export function Feature({ card }: { card: Card }) {
           <div className="feature-chips">
             {isRun ? (
               <Chip title={startedAt != null ? new Date(startedAt).toLocaleString() : undefined}>
-                <CalendarClock size={11} />{testOf !== null ? 'A test of a workflow' : 'A run of a schedule'}{startedAt != null && `, started ${when(startedAt)}`}
+                <CalendarClock size={11} />{testOf !== null ? 'A run of a workflow' : 'A run of a schedule'}{startedAt != null && `, started ${when(startedAt)}`}
               </Chip>
             ) : (
               <Chip tone={card.column} title={doneAt !== null ? new Date(doneAt).toLocaleString() : undefined}>

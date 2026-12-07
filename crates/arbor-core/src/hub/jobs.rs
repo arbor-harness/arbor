@@ -127,7 +127,7 @@ impl State {
         if let Err(why) = self.start_job(schedule) {
             let note = format!("Not started: {why}");
             let what = match schedule.job.as_ref().and_then(|job| job.workflow) {
-                _ if schedule.trial => "The test of the workflow was not run.",
+                _ if schedule.trial => "The workflow was not run.",
                 Some(_) => "A scheduled workflow was not run.",
                 None => "A scheduled agent was not run.",
             };
@@ -509,7 +509,7 @@ impl State {
             .iter()
             .find(|saved| saved.id == schedule);
         let how = match saved.is_some_and(|saved| saved.trial) {
-            true => "run as a test",
+            true => "run by hand",
             false => "run by a schedule",
         };
         let who = saved

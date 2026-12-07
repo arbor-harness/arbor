@@ -5986,7 +5986,7 @@ impl State {
         if self.jobs.contains_key(&schedule) {
             self.notify(
                 NoticeLevel::Info,
-                &format!("The test of {name} is still at work from the last time."),
+                &format!("{name} is still at work from the last time it was run."),
             );
             return;
         }

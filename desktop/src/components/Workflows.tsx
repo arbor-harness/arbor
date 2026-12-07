@@ -98,7 +98,7 @@ function WorkflowRow({ workflow }: { workflow: Workflow }) {
               setTesting(true);
             }}
           >
-            Test
+            Run now
           </Button>
           <button
             type="button"
@@ -225,13 +225,13 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
             <Button
               icon={<Play size={11} fill="currentColor" />}
               disabled={changed}
-              title={changed ? 'Save the changes first, then test' : 'Run it once now, to see how it performs. It takes real usage.'}
+              title={changed ? 'Save the changes first, then run it' : 'Run it once now, to see how it performs. It takes real usage.'}
               onClick={() => {
                 if (!test?.running) runTest();
                 setTesting(true);
               }}
             >
-              Test
+              Run now
             </Button>
           )}
           <Button variant="primary" disabled={problem !== null || busy} title={problem ?? undefined} icon={busy ? <Spinner size={13} /> : undefined} aria-busy={busy} onClick={save}>

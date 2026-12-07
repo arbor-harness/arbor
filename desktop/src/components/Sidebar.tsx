@@ -180,14 +180,14 @@ export function Sidebar() {
             type="button"
             key={`schedule-${schedule.id}`}
             className={`session ${view.kind === 'schedules' ? 'is-active' : ''}`}
-            title={schedule.trial ? 'A workflow’s test at work. Open the workflow.' : 'A schedule’s agent at work. Open the schedules.'}
+            title={schedule.trial ? 'A workflow run from its page, at work. Open the workflow.' : 'A schedule’s agent at work. Open the schedules.'}
             onClick={() => open(schedule.trial && schedule.job?.workflow != null ? { kind: 'workflow', id: schedule.job.workflow } : { kind: 'schedules' })}
           >
             <span className="session-mark">
               <ToneDot tone="working" />
             </span>
             <span className="session-text">
-              <span className="session-title">{schedule.trial ? `Test of ${flows.find((w) => w.id === schedule.job?.workflow)?.name ?? 'a workflow'}` : (agents.find((agent) => agent.id === schedule.job?.agent)?.name ?? schedule.question)}</span>
+              <span className="session-title">{schedule.trial ? `Run of ${flows.find((w) => w.id === schedule.job?.workflow)?.name ?? 'a workflow'}` : (agents.find((agent) => agent.id === schedule.job?.agent)?.name ?? schedule.question)}</span>
               <span className="session-detail">{schedule.running?.doing ?? schedule.question}</span>
             </span>
             <CalendarClock size={12} className="session-kind" />

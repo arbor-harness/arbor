@@ -25,14 +25,14 @@ export function TestStatus({ workflow }: { workflow: number }) {
   if (test.running) {
     return (
       <span className="schedule-running" title={test.running.doing ?? undefined}>
-        <Spinner size={11} /> Test running for {lasted(now - test.running.since_ms)}
+        <Spinner size={11} /> Running for {lasted(now - test.running.since_ms)}
       </span>
     );
   }
   if (!last) return null;
   return (
     <span className={last.delivered ? '' : 'tone-red'} title={new Date(last.at_ms).toLocaleString()}>
-      Tested {ago(last.at_ms, now).toLowerCase()}: {last.note}
+      Ran {ago(last.at_ms, now).toLowerCase()}: {last.note}
     </span>
   );
 }
@@ -54,7 +54,7 @@ export function TestReports({ workflow, showing, setShowing, small }: { workflow
       small={small}
       icon={showing ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
       aria-expanded={showing}
-      title="What it reported, each time it was tested"
+      title="What it reported, each time it was run from here"
       onClick={(event) => {
         // In a row that opens on a click: this is not opening it.
         event.stopPropagation();
@@ -92,7 +92,7 @@ export function WorkflowTest({ workflow }: { workflow: Workflow }) {
   useEffect(() => panel.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), []);
   return (
     <section className="workflow-test" ref={panel}>
-      <h2>Tests</h2>
+      <h2>Runs</h2>
       {running && (
         <div className="row">
           <span className="schedule-next schedule-running" title={running.doing ?? undefined}>
@@ -104,13 +104,13 @@ export function WorkflowTest({ workflow }: { workflow: Workflow }) {
               Watch
             </Button>
           )}
-          <Button small icon={<Square size={10} fill="currentColor" />} onClick={() => test && send({ type: 'stop_schedule', id: test.id })} title="Stop this test">
+          <Button small icon={<Square size={10} fill="currentColor" />} onClick={() => test && send({ type: 'stop_schedule', id: test.id })} title="Stop this run">
             Stop
           </Button>
         </div>
       )}
-      <p className="field-hint">A test runs the workflow once as last saved, in the project’s folder, with nobody to ask. It takes real usage.</p>
-      {running && testRuns(test) > 0 && <p className="field-hint">{testRuns(test) === 1 ? 'The test before this one' : 'The tests before this one'}</p>}
+      <p className="field-hint">Run now runs the workflow once as last saved, in the project’s folder, with no task typed and nobody to ask. It takes real usage.</p>
+      {running && testRuns(test) > 0 && <p className="field-hint">{testRuns(test) === 1 ? 'The run before this one' : 'The runs before this one'}</p>}
       {test && test.job && testRuns(test) > 0 && <Runs schedule={test} folder={test.job.cwd} />}
     </section>
   );
