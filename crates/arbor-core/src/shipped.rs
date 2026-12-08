@@ -20,6 +20,24 @@ pub struct Shipped {
     pub at_ms: u64,
 }
 
+/// What was shipped in the order to read it: pull requests first, then the commits and anything
+/// else, each with the latest at the top. `shipped` is as it is kept, oldest first.
+pub fn latest_first(shipped: &[Shipped]) -> Vec<&Shipped> {
+    let (mut requests, others): (Vec<&Shipped>, Vec<&Shipped>) =
+        shipped.iter().rev().partition(|link| is_request(&link.url));
+    requests.extend(others);
+    requests
+}
+
+/// Whether a web address is a pull request's, or a merge request's.
+fn is_request(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').collect();
+    parts.windows(2).any(
+        |pair| matches!(pair, ["pull" | "pulls" | "merge_requests", number] if is_number(number)),
+    )
+}
+
 /// Turn what an agent said it shipped into links, checking each against the repository in
 /// `cwd`. Web addresses are taken as they are; commits must exist there and have been pushed.
 /// Returns the links made, and why each of the others could not be.
@@ -231,6 +249,38 @@ mod tests {
         assert_eq!(
             label_of_url("https://example.com/release/"),
             "example.com/release"
+        );
+    }
+
+    #[test]
+    fn requests_come_first_and_the_latest_of_each() {
+        let link = |url: &str| Shipped {
+            url: url.to_owned(),
+            label: String::new(),
+            at_ms: 0,
+        };
+        let kept = [
+            link("https://github.com/jo/arbor/commit/aaaaaaa"),
+            link("https://github.com/jo/arbor/pull/1"),
+            link("https://github.com/jo/arbor/commit/bbbbbbb"),
+            link("https://gitlab.com/g/p/-/merge_requests/3"),
+            link("https://example.com/release"),
+            link("https://github.com/jo/arbor/pull/2/files#diff"),
+        ];
+        let read: Vec<&str> = latest_first(&kept)
+            .into_iter()
+            .map(|link| link.url.as_str())
+            .collect();
+        assert_eq!(
+            read,
+            [
+                "https://github.com/jo/arbor/pull/2/files#diff",
+                "https://gitlab.com/g/p/-/merge_requests/3",
+                "https://github.com/jo/arbor/pull/1",
+                "https://example.com/release",
+                "https://github.com/jo/arbor/commit/bbbbbbb",
+                "https://github.com/jo/arbor/commit/aaaaaaa",
+            ]
         );
     }
 

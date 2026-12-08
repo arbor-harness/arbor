@@ -13,7 +13,7 @@ import {
 } from '@dnd-kit/core';
 import { Clock, ExternalLink, Folder, Play, Plus, Ticket, Timer, Users, Workflow, X } from 'lucide-react';
 import { useRef, useState } from 'react';
-import { ago, count, folderName, shortModel, ticketName } from '../format';
+import { ago, count, folderName, latestShipped, shortModel, ticketName } from '../format';
 import { moveVerb, movesTitle, newestFirst, takenLabel, takenTitle, timeTaken, useNow } from '../moves';
 import { projectOf, projectsOf } from '../projects';
 import { LOCAL, planLine, shortLead } from '../team';
@@ -252,7 +252,7 @@ function CardFace({ card, run, now, lifted }: { card: Card; run: RunView | undef
           </span>
         )}
         {card.shipped.length > 0 && (
-          <span className="card-meta card-shipped" title={`Shipped:\n${card.shipped.map((link) => link.label).join('\n')}`}>
+          <span className="card-meta card-shipped" title={`Shipped:\n${latestShipped(card.shipped).map((link) => link.label).join('\n')}`}>
             <ExternalLink size={12} />
             {card.shipped.length} shipped
           </span>

@@ -4699,7 +4699,10 @@ impl State {
                     feature["left"] = json!(note.left);
                 }
                 if !card.shipped.is_empty() {
-                    let links: Vec<&str> = card.shipped.iter().map(|s| s.url.as_str()).collect();
+                    let links: Vec<&str> = shipped::latest_first(&card.shipped)
+                        .into_iter()
+                        .map(|s| s.url.as_str())
+                        .collect();
                     feature["shipped"] = json!(links);
                 }
                 feature
@@ -4717,9 +4720,8 @@ impl State {
             Err(reply) => return reply,
         };
         let (status, doing) = self.standing(card);
-        let shipped: Vec<Value> = card
-            .shipped
-            .iter()
+        let shipped: Vec<Value> = shipped::latest_first(&card.shipped)
+            .into_iter()
             .map(|shipped| json!({ "url": shipped.url, "what": shipped.label }))
             .collect();
         let feature = json!({

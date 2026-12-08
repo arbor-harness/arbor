@@ -6,7 +6,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { Archive as ArchiveIcon, ArchiveRestore, ArrowLeft, Folder, GitCommitHorizontal, Search, Trash2 } from 'lucide-react';
-import { folderName, span, ticketName } from '../format';
+import { folderName, latestShipped, span, ticketName } from '../format';
 import { useStore } from '../store';
 import type { Card, StoryLine } from '../types';
 import { ShippedLinks } from './Feature';
@@ -184,7 +184,7 @@ function ArchiveList() {
                 </span>
                 <span className="archive-row-facts">
                   {card.shipped.length > 0 && (
-                    <span title={card.shipped.map((shipped) => shipped.label).join('\n')}>
+                    <span title={latestShipped(card.shipped).map((shipped) => shipped.label).join('\n')}>
                       <GitCommitHorizontal size={12} />
                       {card.shipped.length} shipped
                     </span>

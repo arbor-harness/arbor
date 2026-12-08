@@ -66,3 +66,11 @@ export function ago(ms: number): string {
   const days = Math.floor(hours / 24);
   return `${days} day${days === 1 ? '' : 's'} ago`;
 }
+
+/** What was shipped in the order to read it: pull requests first, then the commits and anything
+ * else, each with the latest at the top. It is kept oldest first. */
+export function latestShipped<T extends { url: string }>(shipped: T[]): T[] {
+  const request = (link: T) => /\/(?:pulls?|merge_requests)\/\d+(?:[/?#]|$)/.test(link.url);
+  const latest = [...shipped].reverse();
+  return [...latest.filter(request), ...latest.filter((link) => !request(link))];
+}

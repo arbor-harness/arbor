@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::{Card, State, ToolReply, id_in};
 use crate::history;
+use crate::shipped;
 
 /// How much of a feature's story an agent is handed at once, in characters: the newest of it.
 const STORY_KEPT: usize = 24_000;
@@ -67,7 +68,10 @@ impl State {
             .into_iter()
             .take(50)
             .map(|card| {
-                let links: Vec<&str> = card.shipped.iter().map(|s| s.url.as_str()).collect();
+                let links: Vec<&str> = shipped::latest_first(&card.shipped)
+                    .into_iter()
+                    .map(|s| s.url.as_str())
+                    .collect();
                 json!({
                     "feature": card.id.to_string(),
                     "title": card.title,
@@ -106,9 +110,8 @@ impl State {
             .notes()
             .map(|note| json!({ "when": when(note.at_ms), "done": note.done, "left": note.left }))
             .collect();
-        let shipped: Vec<Value> = card
-            .shipped
-            .iter()
+        let shipped: Vec<Value> = shipped::latest_first(&card.shipped)
+            .into_iter()
             .map(|shipped| json!({ "url": shipped.url, "what": shipped.label }))
             .collect();
         let records = self.history.as_ref().map(|kept| kept.of(card.id));

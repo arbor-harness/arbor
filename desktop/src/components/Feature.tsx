@@ -3,7 +3,7 @@
 
 import { ArrowDown, ArrowLeft, ArrowUp, Bot, CalendarClock, CircleCheck, Ellipsis, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, RotateCcw, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus, Workflow, Archive as ArchiveIcon } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ago, count, duration, ticketName, when } from '../format';
+import { ago, count, duration, latestShipped, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
 import { projectOf } from '../projects';
 import { insertSpoken } from '../dictation';
@@ -341,7 +341,6 @@ export function Feature({ card }: { card: Card }) {
   );
 }
 
-/** Links to what the feature's agents shipped: the pull requests and pushed commits, newest first. */
 type MoreItem = { label: string; icon: ReactNode; run(): void; danger?: boolean };
 
 /** What can be done with a feature besides starting it, behind one button: a phone's header has no room to lay it out. */
@@ -395,9 +394,9 @@ function MoreMenu({ items }: { items: (MoreItem | false | null | undefined | 0 |
 }
 
 /**
- * What the feature shipped, newest first. A feature can ship dozens of commits, so the list keeps to one row
- * of equal columns, as many as the width holds, and says how many more there are. Opened, it shows them all,
- * and scrolls rather than push the page below off screen.
+ * What the feature shipped: the pull requests, then the pushed commits, the latest of each first. A feature
+ * can ship dozens of commits, so the list keeps to one row of equal columns, as many as the width holds, and
+ * says how many more there are. Opened, it shows them all, and scrolls rather than push the page below off screen.
  */
 export function ShippedLinks({ shipped }: { shipped: Card['shipped'] }) {
   const list = useRef<HTMLUListElement>(null);
@@ -422,7 +421,7 @@ export function ShippedLinks({ shipped }: { shipped: Card['shipped'] }) {
     <section className={`shipped${open ? ' is-open' : ''}`} aria-label="Shipped">
       <span className="shipped-title">Shipped</span>
       <ul ref={list}>
-        {[...shipped].reverse().map((link) => (
+        {latestShipped(shipped).map((link) => (
           <li key={link.url}>
             <a
               href={link.url}

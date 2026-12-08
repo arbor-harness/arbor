@@ -159,7 +159,7 @@ export interface Card extends CardDraft {
   progress: ProgressNote | null;
   /** The notes before the current one, oldest first. */
   earlier_notes: ProgressNote[];
-  /** The commits and pull requests its agents shipped, oldest first, checked by Arbor. */
+  /** The commits and pull requests its agents shipped, checked by Arbor. Kept oldest first; `latestShipped` gives the order to show them in. */
   shipped: Shipped[];
   /** When it was made and each time it changed column since, oldest first. Empty for cards
    * made before this was kept. */
