@@ -73,6 +73,8 @@ async fn a_chat_is_a_conversation_with_a_model_that_is_given_nothing_to_build_wi
     let told = spawned[0].instructions.clone().unwrap_or_default();
     assert!(told.contains("This is a chat with the person"), "{told}");
     assert!(!told.contains("note_progress"), "{told}");
+    // It is told to spend few words, and nothing of reading, building or helpers.
+    assert!(told.ends_with(crate::terse::REPLIES), "{told}");
 }
 
 #[tokio::test(start_paused = true)]

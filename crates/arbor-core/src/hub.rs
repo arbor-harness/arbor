@@ -2983,6 +2983,15 @@ impl State {
         } else {
             ""
         };
+        // Every session is told to spend few tokens on its words, its reading and its code,
+        // whichever CLI it runs in. A local model costs nothing, and is not told to.
+        let terse = match lead_model {
+            Some(_) => String::new(),
+            None => crate::terse::brief(
+                !card.chat,
+                !card.chat && (reaches_arbor || !spec.team.is_empty()),
+            ),
+        };
         let told = [
             standing,
             copied.as_str(),
@@ -2990,6 +2999,7 @@ impl State {
             forward,
             help.as_str(),
             local.as_str(),
+            terse.as_str(),
             own.as_str(),
         ]
         .iter()
@@ -8495,6 +8505,9 @@ mod tests {
         // longer words are for an architect with a team.
         assert!(told.contains(crate::forward::ALONE), "{told}");
         assert!(!told.contains(crate::forward::ARCHITECT), "{told}");
+        // And to spend few tokens: on its words, on what it reads and changes, and on the
+        // reports it asks for.
+        assert!(told.ends_with(&crate::terse::brief(true, true)), "{told}");
         assert!(
             told.contains("call the hand_to_worker tool of the arbor tools"),
             "{told}"

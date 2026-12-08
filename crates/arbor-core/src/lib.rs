@@ -62,6 +62,7 @@ pub mod shipped;
 mod signin;
 pub mod spend;
 pub mod suggest;
+pub mod terse;
 mod tools;
 pub mod transcript;
 pub mod tree;

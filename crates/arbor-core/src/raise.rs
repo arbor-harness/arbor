@@ -33,9 +33,14 @@ pub fn standing(instructions: &str) -> String {
 }
 
 /// Everything a worker is told after its own standing instructions, as one paragraph: when to
-/// ask for more, and to work from what earlier workers found ([`crate::forward`]).
+/// ask for more, to keep its report and its reading short ([`crate::terse`]), and to work from
+/// what earlier workers found ([`crate::forward`]).
 pub fn closing() -> String {
-    format!("{WORKER} {}", crate::forward::WORKER)
+    format!(
+        "{WORKER} {} {}",
+        crate::terse::WORKER,
+        crate::forward::WORKER
+    )
 }
 
 /// What the architect is told about workers that ask for more. `how` is the way to give one
@@ -135,6 +140,7 @@ mod tests {
         // One with no instructions of its own is told just this.
         assert_eq!(standing(" "), closing());
         assert!(told.ends_with(crate::forward::WORKER), "{told}");
+        assert!(told.contains(crate::terse::WORKER), "{told}");
     }
 
     #[test]
