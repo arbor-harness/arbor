@@ -261,9 +261,6 @@ body.is-resizing-side {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.nav-switch {
-  margin-left: auto;
-}
 .nav-count {
   flex: none;
   margin-left: auto;

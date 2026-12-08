@@ -80,7 +80,7 @@ function LocalModels() {
             ) : (
               <span>
                 <strong>Local models are on.</strong> Switch them all off for a while when you need this computer to stay quick, in a meeting say: what they are doing stops, and
-                none is given work until you switch them back on. The same switch is in the sidebar.
+                none is given work until you switch them back on.
               </span>
             )}
           </div>

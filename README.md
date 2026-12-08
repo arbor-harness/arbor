@@ -215,7 +215,7 @@ and `--provider gemini` on Gemini.
   are set up for your agents: an issue tracker, a database, a script of your own. Set one up
   once and Claude Code and Codex agents are both given it. See
   [Tool servers](#tool-servers-mcp).
-- **Local models.** *Local models* at the foot of the sidebar is where a model running on this
+- **Local models.** *Local models* under *Settings* is where a model running on this
   computer is set up to take small tasks, at no cost to any subscription. See
   [Local models](#local-models).
 - **Providers.** The foot of the sidebar shows each CLI, whether it is set up, and how much of
@@ -664,7 +664,7 @@ A good deal of what a team does needs no such model: committing what was built, 
 tests and saying which failed, finding where a name is used. A model running on your own
 computer can do that, and what it does there costs nothing. Arbor hands it those tasks.
 
-- **Setting one up.** *Local models* at the foot of the sidebar. Arbor looks where each
+- **Setting one up.** *Local models* under *Settings*. Arbor looks where each
   runtime listens unless told otherwise (Ollama, LM Studio, llama.cpp, vLLM, SGLang, Jan,
   Docker Model Runner, KoboldCpp, text-generation-webui) and lists the models it finds: *Add*
   beside one is all it takes. A server on another port, or on another computer, is added by
