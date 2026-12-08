@@ -2,7 +2,7 @@
 // changed in its folder, or its brief and team design.
 
 import { ArrowDown, ArrowLeft, ArrowUp, Bot, CalendarClock, CircleCheck, Ellipsis, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, RotateCcw, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus, Workflow, Archive as ArchiveIcon } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { ago, count, duration, latestShipped, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
 import { projectOf } from '../projects';
@@ -734,6 +734,30 @@ export function Composer({ card, run, viewingWorker, chat = false }: { card: num
     write({ ...held, text: held.text === before ? value : insertSpoken(held.text, spoken, held.text.length, held.text.length).value });
   };
 
+  // Up and down go through what the person sent here before, as a shell does, so that it can be
+  // sent again. Only from an empty box or a message just called back: arrows in a message being
+  // written move within it, and nothing typed is lost. Down past the newest gives back what was there.
+  const recalled = useRef<{ at: number; text: string; before: Unsent } | null>(null);
+  const recall = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return false;
+    const up = event.key === 'ArrowUp';
+    if (!up && event.key !== 'ArrowDown') return false;
+    const browsing = recalled.current !== null && recalled.current.text === text ? recalled.current : null;
+    if (!browsing && (!up || text !== '')) return false;
+    const sent = (useStore.getState().transcripts[card]?.[0] ?? []).flatMap((entry) => (entry.type === 'user' && entry.from === 'person' && entry.text.trim() ? [entry] : []));
+    const at = browsing ? browsing.at + (up ? -1 : 1) : sent.length - 1;
+    if (at < 0) return browsing !== null;
+    const before = browsing?.before ?? now.current;
+    if (at >= sent.length) {
+      recalled.current = null;
+      write(before);
+    } else {
+      recalled.current = { at, text: sent[at].text, before };
+      write({ text: sent[at].text, images: sent[at].images ?? [] });
+    }
+    return true;
+  };
+
   if (!chat && !run?.live) {
     return <div className="composer composer-off">These agents have stopped. Continue to pick the conversation back up.</div>;
   }
@@ -768,6 +792,10 @@ export function Composer({ card, run, viewingWorker, chat = false }: { card: num
         onAttaching={setAttaching}
         onSaidAway={saidAway}
         onKeyDown={(event) => {
+          if (recall(event)) {
+            event.preventDefault();
+            return;
+          }
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
             submit();
