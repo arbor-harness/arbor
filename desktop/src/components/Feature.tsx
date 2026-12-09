@@ -23,7 +23,7 @@ import { SpendTab } from './Spend';
 import { SessionToldDialog } from './SystemPrompt';
 import { Terminal } from './Terminal';
 import { TreeSplitter, useTreeSplit } from './TreeSplit';
-import { Button, Chip, Field, NodeMark, Spinner, ToneDot, busyAgents, runTone, toneLabel, useNarrow } from './ui';
+import { Button, Chip, Field, NodeMark, Rename, Spinner, ToneDot, busyAgents, runTone, toneLabel, useNarrow } from './ui';
 
 type Tab = 'activity' | 'changes' | 'notes' | 'spend' | 'goal' | 'design';
 
@@ -45,6 +45,7 @@ export function Feature({ card }: { card: Card }) {
   const toast = useStore((s) => s.toast);
   const moveCard = useStore((s) => s.moveCard);
   const { draft, change, flush, adopt } = useDraft(card);
+  const [renaming, setRenaming] = useState(false);
   /** A run of a schedule's agent: kept off the board, with no brief or team to design. */
   const isRun = card.schedule != null;
   /** The workflow whose test this run is, if it is one. */
@@ -127,7 +128,20 @@ export function Feature({ card }: { card: Card }) {
           <ArrowLeft size={17} />
         </button>
         <div className="feature-title">
-          <h1>{draft.title || 'Untitled feature'}</h1>
+          {renaming ? (
+            <Rename
+              value={draft.title}
+              className="feature-rename"
+              done={(title) => {
+                setRenaming(false);
+                if (title !== null) change({ title });
+              }}
+            />
+          ) : (
+            <h1 title="Double-click to rename" onDoubleClick={() => setRenaming(true)}>
+              {draft.title || 'Untitled feature'}
+            </h1>
+          )}
           <div className="feature-chips">
             {isRun ? (
               <Chip title={startedAt != null ? new Date(startedAt).toLocaleString() : undefined}>

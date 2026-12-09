@@ -3,11 +3,11 @@ import { Archive, Bot, CalendarClock, Coins, Folder, MessagesSquare, Plus, Setti
 import { isShown, limitsOf, type Limit } from '../limits';
 import { projectsOf } from '../projects';
 import { useStore } from '../store';
-import type { Column } from '../types';
+import type { Card, Column } from '../types';
 import { inOrder } from '../team';
 import { Computers } from './Phone';
 import { useSettings } from './Settings';
-import { ToneDot, runTone, workingLine } from './ui';
+import { Rename, ToneDot, renameCard, runTone, workingLine } from './ui';
 
 // Where a session sits in the list, by the column its card is in. A card moves to Review by
 // itself once its agents hand the work back.
@@ -50,6 +50,13 @@ export function Sidebar() {
   // A chat is listed only while its model is answering or waiting to be allowed something:
   // the chats themselves are kept under Chat, and would fill this list otherwise.
   const chats = useStore((s) => s.chats);
+  const send = useStore((s) => s.send);
+  // The session whose name is being typed over, if any.
+  const [renaming, setRenaming] = useState<number | null>(null);
+  const rename = (card: Card, title: string | null) => {
+    setRenaming(null);
+    if (title !== null) send(renameCard(card, title));
+  };
   const busy = (id: number) => runs[id]?.live && (runs[id].status === 'working' || runs[id].approvals.length > 0);
   const sessions = [...cards, ...runCards.filter((card) => runs[card.id]?.live), ...chats.filter((card) => busy(card.id))]
     .filter((card) => runs[card.id])
@@ -205,13 +212,27 @@ export function Sidebar() {
                   ? 'Cut off when Arbor closed. Continue?'
                   : (run.headline ?? (tone === 'ended' ? 'Stopped' : 'Waiting for you'));
           const active = (view.kind === 'chat' || view.kind === 'feature') && view.kind === (card.chat ? 'chat' : 'feature') && view.card === card.id;
+          if (renaming === card.id)
+            return (
+              <div key={card.id} className={`session ${active ? 'is-active' : ''}`}>
+                <span className="session-mark">
+                  <ToneDot tone={tone} />
+                </span>
+                <span className="session-text">
+                  <Rename value={card.title} className="session-title" done={(title) => rename(card, title)} />
+                  <span className={`session-detail ${tone === 'approval' ? 'tone-purple' : ''}`}>{detail}</span>
+                </span>
+              </div>
+            );
           return (
             <button
               type="button"
               key={card.id}
               className={`session ${active ? 'is-active' : ''}`}
-              title={card.chat ? 'A chat being answered. Open the chat.' : undefined}
+              title={card.chat ? 'A chat being answered. Open the chat. Double-click to rename it.' : 'Double-click to rename'}
               onClick={() => open({ kind: card.chat ? 'chat' : 'feature', card: card.id })}
+              onDoubleClick={() => setRenaming(card.id)}
+              onKeyDown={(e) => e.key === 'F2' && setRenaming(card.id)}
             >
               <span className="session-mark">
                 <ToneDot tone={tone} />

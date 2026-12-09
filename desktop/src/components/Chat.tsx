@@ -14,7 +14,7 @@ import { Approval, Composer } from './Feature';
 import { EffortPicker, LocalPicker, ModelPicker } from './Models';
 import { ModelSwitch } from './ModelSwitch';
 import { Terminal } from './Terminal';
-import { Button, Chip, Spinner, ToneDot, runTone } from './ui';
+import { Button, Chip, Rename, Spinner, ToneDot, renameCard, runTone } from './ui';
 
 const EMPTY: never[] = [];
 
@@ -119,6 +119,7 @@ function Conversation({ chat }: { chat: Card }) {
   const use = useCallback((text: string) => makeFeature({ description: text.trim(), cwd }), [makeFeature, cwd]);
   const said = useRef<HTMLDivElement>(null);
   const picked = usePicked(said);
+  const [renaming, setRenaming] = useState(false);
 
   const remove = () =>
     ask({
@@ -132,9 +133,20 @@ function Conversation({ chat }: { chat: Card }) {
   return (
     <section className="chat-talk terminal-pane" aria-label={`Chat: ${chat.title}`}>
       <header className="terminal-head chat-head">
-        <span className="terminal-title" title={chat.title}>
-          {chat.title}
-        </span>
+        {renaming ? (
+          <Rename
+            value={chat.title}
+            className="terminal-title"
+            done={(title) => {
+              setRenaming(false);
+              if (title !== null) send(renameCard(chat, title));
+            }}
+          />
+        ) : (
+          <span className="terminal-title" title={`${chat.title}\nDouble-click to rename`} onDoubleClick={() => setRenaming(true)}>
+            {chat.title}
+          </span>
+        )}
         {run && node && <ModelSwitch card={chat} run={run} node={node} onSwitch={() => {}} />}
         <Chip title={`It can look around in ${chat.cwd}. It is told to change nothing there.`}>
           <Folder size={11} />

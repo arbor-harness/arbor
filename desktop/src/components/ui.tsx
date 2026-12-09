@@ -1,8 +1,8 @@
 // Small pieces used all over.
 
 import { Check, CircleDashed, Square, X } from 'lucide-react';
-import { useSyncExternalStore, type ButtonHTMLAttributes, type ReactNode } from 'react';
-import type { NodeState, RunView } from '../types';
+import { useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import type { Card, Command, NodeState, RunView } from '../types';
 
 export function Spinner({ size = 14 }: { size?: number }) {
   return <span className="spinner" style={{ width: size, height: size }} aria-label="Working" />;
@@ -129,4 +129,39 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
       {hint && <span className="field-hint">{hint}</span>}
     </label>
   );
+}
+
+/** A name being typed over in place. Enter or leaving it keeps the new name, Escape keeps the old one. */
+export function Rename({ value, className, done }: { value: string; className?: string; done(name: string | null): void }) {
+  const [name, setName] = useState(value);
+  // Escape ends it before the input goes, and its blur must not then keep the name after all.
+  const over = useRef(false);
+  const finish = (keep: boolean) => {
+    if (over.current) return;
+    over.current = true;
+    done(keep && name.trim() && name.trim() !== value ? name.trim() : null);
+  };
+  return (
+    <input
+      className={`rename ${className ?? ''}`}
+      aria-label="New name"
+      value={name}
+      autoFocus
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => setName(e.target.value)}
+      onBlur={() => finish(true)}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') e.currentTarget.blur();
+        if (e.key === 'Escape') finish(false);
+      }}
+    />
+  );
+}
+
+/** What gives a feature or a chat a new name, and leaves the rest of it as it is. */
+export function renameCard(card: Card, title: string): Command {
+  const { description, images, cwd, team, permission_mode, ticket } = card;
+  return { type: 'edit_card', id: card.id, draft: { title, description, images, cwd, team, permission_mode, ticket } };
 }

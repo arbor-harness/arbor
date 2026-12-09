@@ -5167,3 +5167,21 @@ section > .spend-tab {
 section > .spend-tab > .spend-column {
   padding: 0;
 }
+
+/* A name being typed over in place, the size of the name it replaces. */
+.rename {
+  font: inherit;
+  min-width: 0;
+  width: 100%;
+  padding: 0 4px;
+  margin: 0 -4px;
+}
+.feature-rename {
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 28px;
+}
+.chat-head .rename {
+  flex: 1;
+}
