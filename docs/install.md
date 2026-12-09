@@ -25,11 +25,13 @@ You still need at least one of the CLIs below, installed and on your `PATH`.
 
 Releases are made by `.github/workflows/release.yml`. Run it by hand, from the Actions tab or
 with `gh workflow run release.yml`, and it does the rest from the newest `main`: raises the
-version (the last number, unless you ask for `minor` or `major`), commits that, tags it, builds
-every platform, and attaches the installers to a draft release for you to publish, or
-publishes it itself if asked. Nothing has to be pushed first. Pushing a tag such as `v0.3.0`
-yourself still works, and builds that tag as it is. To have Mac builds signed, add the
-`APPLE_…` secrets the workflow names to the repository.
+version (the last number, unless you ask for `minor` or `major`), commits that to a branch
+named `release/v…`, tags it, builds every platform, and attaches the installers to a draft
+release for you to publish, or publishes it itself if asked. Nothing has to be pushed first.
+`main` only takes pull requests, so the run ends with a link to open one from that branch:
+merge it before the next release, so `main` says the version that was released. Pushing a tag
+such as `v0.3.0` yourself still works, and builds that tag as it is. To have Mac builds signed,
+add the `APPLE_…` secrets the workflow names to the repository.
 
 ## Run it from source
 
