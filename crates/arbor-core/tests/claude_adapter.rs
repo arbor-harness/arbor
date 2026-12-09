@@ -2,7 +2,6 @@
 //! handling (spawning, stdin/stdout plumbing, shutdown) without the real CLI or a network.
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -109,14 +108,26 @@ async fn describe(script: &str, status: &str) -> arbor_core::ProviderInfo {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let binary = dir.path().join("claude");
-    std::fs::write(&binary, script).unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&binary, script);
     let claude = ClaudeCode {
         binary,
         env: vec![("FAKE_STATUS".to_owned(), status.to_owned())],
         ..ClaudeCode::default()
     };
     claude.describe().await
+}
+
+/// Has a child write the stand-in. Were this process to hold the file open for writing, a fork
+/// made by another test at that moment would carry the open file along, and running the
+/// stand-in would fail with "text file busy".
+fn write_executable(path: &std::path::Path, script: &str) {
+    let written = std::process::Command::new("sh")
+        .args(["-c", r#"printf %s "$2" > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .arg(script)
+        .status()
+        .unwrap();
+    assert!(written.success());
 }
 
 /// Writing an executable and running it must not overlap with another test's fork, or the exec
@@ -131,8 +142,7 @@ fn start(script: &str) -> (TempDir, AgentHandle) {
 
     let dir = tempfile::tempdir().unwrap();
     let binary = dir.path().join("claude");
-    std::fs::write(&binary, script).unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&binary, script);
     let claude = ClaudeCode {
         binary,
         ..ClaudeCode::default()
@@ -318,8 +328,7 @@ async fn the_effort_each_model_runs_at_by_default_is_asked_of_the_cli() {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let binary = dir.path().join("claude");
-        std::fs::write(&binary, EFFORTS).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&binary, EFFORTS);
         ClaudeCode {
             binary,
             ..ClaudeCode::default()
@@ -426,8 +435,7 @@ async fn trying_servers_says_what_the_cli_made_of_each_and_keeps_their_keys_out_
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let binary = dir.path().join("claude");
-    std::fs::write(&binary, TRIES_SERVERS).unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&binary, TRIES_SERVERS);
     let claude = ClaudeCode {
         binary: binary.clone(),
         ..ClaudeCode::default()
