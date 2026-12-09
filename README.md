@@ -464,6 +464,8 @@ Code layout and tests: [docs/development.md](docs/development.md).
 
 ## License
 
-<!-- LICENSE PLACEHOLDER: no license has been chosen yet. Replace this section, and add a LICENSE file, before the repository is made public. -->
+Arbor is open source under the [Apache License 2.0](LICENSE): free to use, change and share, for
+anyone, a company included. Keep the license and the [NOTICE](NOTICE) with any copy you pass on.
 
-**No license has been chosen yet.**
+The models Arbor runs are not part of it. Claude Code, Codex, Gemini and the rest are used under
+your own account with each of them, and on their terms.
