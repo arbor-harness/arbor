@@ -1,7 +1,7 @@
 // One feature: its agents as a tree with the selected agent's terminal under it, what it has
 // changed in its folder, or its brief and team design.
 
-import { ArrowDown, ArrowLeft, ArrowUp, Bot, CalendarClock, CircleCheck, Ellipsis, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, RotateCcw, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus, Workflow, Archive as ArchiveIcon } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Bot, CalendarClock, Check, ChevronDown, CircleCheck, Ellipsis, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, RotateCcw, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus, Workflow, Archive as ArchiveIcon } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { ago, count, duration, latestShipped, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
@@ -344,6 +344,78 @@ export function Feature({ card }: { card: Card }) {
       )}
       {toldOpen && run && <SessionToldDialog card={card} run={run} onClose={() => setToldOpen(false)} />}
     </div>
+  );
+}
+
+/**
+ * What the agents may do without asking, beside the message box. A list drawn here rather than
+ * the platform's own: that one shuts as the page changes under it, which it does all the while
+ * agents work, so it could only be used by holding the mouse down.
+ */
+function PermissionMenu({ choices, mode, chat, onPick }: { choices: ReturnType<typeof permissionChoices>; mode: PermissionMode; chat: boolean; onPick(mode: PermissionMode): void }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    anchor.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+    const outside = (event: PointerEvent) => {
+      if (!anchor.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const keys = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpen(false);
+        anchor.current?.querySelector('button')?.focus();
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const all = [...(anchor.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])];
+        const at = all.indexOf(document.activeElement as HTMLElement);
+        all[(at + (event.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', keys);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', keys);
+    };
+  }, [open]);
+  const chosen = choices.find((choice) => choice.mode === mode);
+  return (
+    <span className="chip-menu-anchor composer-mode-anchor" ref={anchor}>
+      <button
+        type="button"
+        className="composer-mode"
+        onClick={() => setOpen(!open)}
+        aria-label={`Permissions: ${chosen?.title ?? ''}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={`Permissions: ${chosen?.body ?? ''} Change them here at any time, ${chat ? 'while the model answers too' : 'while the agents work too'}.`}
+      >
+        <span>{chosen?.title}</span>
+        <ChevronDown size={13} />
+      </button>
+      {open && (
+        <div className="chip-menu composer-mode-menu" role="menu" aria-label="Permissions">
+          {choices.map((choice) => (
+            <button
+              key={choice.mode}
+              type="button"
+              role="menuitemradio"
+              aria-checked={choice.mode === mode}
+              className="chip-menu-item"
+              title={choice.body}
+              onClick={() => {
+                setOpen(false);
+                if (choice.mode !== mode) onPick(choice.mode);
+              }}
+            >
+              <span>{choice.title}</span>
+              {choice.mode === mode && <Check size={13} />}
+            </button>
+          ))}
+        </div>
+      )}
+    </span>
   );
 }
 
@@ -808,21 +880,7 @@ export function Composer({ card, run, viewingWorker, chat = false }: { card: num
           }
         }}
       />
-      {mode && (
-        <select
-          className="composer-mode"
-          value={mode}
-          aria-label="Permissions"
-          title={`Permissions: ${leave.find((choice) => choice.mode === mode)?.body ?? ''} Change them here at any time, ${chat ? 'while the model answers too' : 'while the agents work too'}.`}
-          onChange={(e) => send({ type: 'set_permissions', id: card, mode: e.target.value as PermissionMode })}
-        >
-          {leave.map((choice) => (
-            <option key={choice.mode} value={choice.mode} title={choice.body}>
-              {choice.title}
-            </option>
-          ))}
-        </select>
-      )}
+      {mode && <PermissionMenu choices={leave} mode={mode} chat={chat} onPick={(next) => send({ type: 'set_permissions', id: card, mode: next })} />}
       {working && (
         <Button className="composer-stop" icon={<Square size={11} fill="currentColor" />} onClick={() => send({ type: 'interrupt', id: card })} title="Stop the current turn" aria-label="Stop turn">
           {!narrow && 'Stop turn'}

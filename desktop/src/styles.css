@@ -1841,17 +1841,36 @@ body.is-resizing-rows .tree-splitter:active::after {
   padding: 0;
 }
 /* What the agents may do without asking, changed where they are talked to. */
-.composer-mode {
+.composer-mode-anchor {
   flex: none;
-  width: auto;
+}
+.composer-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   max-width: 190px;
   height: 34px;
-  line-height: 32px;
-  background-position:
-    calc(100% - 16px) 14px,
-    calc(100% - 11px) 14px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-sunken);
   font-size: 12px;
   color: var(--text-2);
+}
+.composer-mode > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-mode > svg {
+  flex: none;
+}
+/* The message box is at the foot of the page, so its list opens upwards. */
+.chip-menu.composer-mode-menu {
+  top: auto;
+  bottom: calc(100% + 6px);
+  left: auto;
+  right: 0;
 }
 .composer-off {
   justify-content: center;
@@ -4549,12 +4568,7 @@ body.is-resizing-rows .tree-splitter:active::after {
   .composer-mode {
     max-width: 98px;
     height: 36px;
-    line-height: 34px;
-    padding-left: 8px;
-    padding-right: 24px;
-    background-position:
-      calc(100% - 13px) 15px,
-      calc(100% - 8px) 15px;
+    padding: 0 8px;
   }
 
   .scrim {
