@@ -76,6 +76,8 @@ async fn a_chat_is_a_conversation_with_a_model_that_is_given_nothing_to_build_wi
     assert!(told.contains("agents in the person's library"), "{told}");
     assert!(!told.contains("note_progress"), "{told}");
     assert!(!told.contains("hand_to_worker"), "{told}");
+    // And how to link to a part of Arbor.
+    assert!(told.contains(crate::links::BRIEF), "{told}");
     // It is told to spend few words, and nothing of reading, building or helpers.
     assert!(told.ends_with(crate::terse::REPLIES), "{told}");
 }

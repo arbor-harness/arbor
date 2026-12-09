@@ -3126,6 +3126,12 @@ impl State {
             .filter(|goal| reaches_arbor && (goal.is_open() || !resume))
             .map(goal::Goal::brief)
             .unwrap_or_default();
+        // How to link to a part of Arbor, for every session the person reads in it. Not one
+        // left as its CLI has it, nor a local model, which has little room for words.
+        let links = match lead_model.is_none() && !card.bare {
+            true => crate::links::BRIEF,
+            false => "",
+        };
         let told = [
             standing,
             goal.as_str(),
@@ -3134,6 +3140,7 @@ impl State {
             forward,
             help.as_str(),
             local.as_str(),
+            links,
             terse.as_str(),
             own.as_str(),
         ]
@@ -8806,6 +8813,8 @@ mod tests {
         // longer words are for an architect with a team.
         assert!(told.contains(crate::forward::ALONE), "{told}");
         assert!(!told.contains(crate::forward::ARCHITECT), "{told}");
+        // How to link to a part of Arbor.
+        assert!(told.contains(crate::links::BRIEF), "{told}");
         // And to spend few tokens: on its words, on what it reads and changes, and on the
         // reports it asks for.
         assert!(told.ends_with(&crate::terse::brief(true, true)), "{told}");
