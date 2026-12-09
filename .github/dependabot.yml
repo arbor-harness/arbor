@@ -1,0 +1,38 @@
+# Once a week GitHub looks for newer versions of what Arbor is built from, and opens a pull
+# request for each kind with everything that can move, so that a flaw mended upstream does not
+# wait for someone to notice. The checks run on those pull requests like any other.
+version: 2
+updates:
+  # The Rust packages.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      rust:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # The interface's packages.
+  - package-ecosystem: npm
+    directory: /desktop
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      interface:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # The actions the workflows themselves run.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ["*"]

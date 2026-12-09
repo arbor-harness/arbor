@@ -183,6 +183,12 @@ jobs:
     if: ${{ !cancelled() && needs.version.result == 'success' }}
     runs-on: ubuntu-22.04
     steps:
+      # The whole history and the tags, for the notes: what changed since the release before.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          fetch-depth: 0
+
       - uses: actions/download-artifact@v4
         with:
           path: installers
@@ -206,8 +212,9 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" $files --clobber
           else
+            scripts/release-notes.sh "$TAG" > "$RUNNER_TEMP/notes.md"
             gh release create "$TAG" $files --draft --verify-tag --title "Arbor $TAG" \
-              --notes "Installers are below. See the README's \"Install it\" for which file is for you."
+              --notes-file "$RUNNER_TEMP/notes.md"
           fi
           if [ "$PUBLISH" = "true" ]; then
             gh release edit "$TAG" --draft=false --latest

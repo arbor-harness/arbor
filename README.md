@@ -25,7 +25,7 @@ projects, a made-up account), and the agent activity in them was scripted for th
 
 ## Install
 
-Latest release: **[v0.2.5](https://github.com/jacob-rede/arbor/releases)**. Download the file
+**[The latest release](https://github.com/jacob-rede/arbor/releases/latest)** says what changed in it. Download the file
 for your computer from the [Releases](https://github.com/jacob-rede/arbor/releases) page.
 
 | Computer | File | How |
@@ -75,6 +75,7 @@ Everything else, including running from source and how releases are made, is in
 - [What has been tried, and what has not](#what-has-been-tried-and-what-has-not)
 - [How your subscriptions are used](#how-your-subscriptions-are-used)
 - [Build from source](#build-from-source)
+- [Contributing](#contributing)
 - [Security](#security)
 - [License](#license)
 
@@ -463,6 +464,11 @@ npm run tauri build    # builds Arbor.app (macOS) or a .deb / AppImage (Linux)
 Code layout and tests: [docs/development.md](docs/development.md).
 
 </details>
+
+## Contributing
+
+Bugs, ideas and changes are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) says how, what a change has
+to pass, and what will not be taken.
 
 ## Security
 

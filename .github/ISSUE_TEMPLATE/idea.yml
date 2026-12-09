@@ -1,0 +1,31 @@
+name: Something Arbor could do
+description: Something you want to be able to do with Arbor and cannot.
+labels: ["idea"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Say what you want to be able to do before how it should be built. Arbor is kept by one person, so not everything asked for gets made, and it helps to know what it is for.
+  - type: textarea
+    id: want
+    attributes:
+      label: What you want to be able to do
+      description: And when it came up. What were you in the middle of?
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: What you do now instead
+      description: The way round it you use today, if there is one.
+  - type: textarea
+    id: how
+    attributes:
+      label: How it might work
+      description: Only if you have something in mind.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you build it?
+      options:
+        - label: I would send a pull request for this, if it is wanted

@@ -1,0 +1,76 @@
+name: Something is wrong
+description: Arbor did something it should not have, or did not do something it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A security flaw does not belong here, where everyone can read it. Report it privately: see [SECURITY.md](https://github.com/jacob-rede/arbor/blob/main/SECURITY.md).
+
+        Please leave out keys, tokens, real names and anything else private. A made-up one shows the same thing.
+  - type: input
+    id: version
+    attributes:
+      label: Arbor version
+      description: The release you installed (it is in the installer's name), or the commit if you built it yourself.
+      placeholder: "0.2.6"
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - The desktop app
+        - The phone page
+        - arbor-server in a browser
+        - arbor-server run
+        - The terminal interface
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Your system
+      placeholder: "macOS 26.1 on Apple silicon, or Ubuntu 24.04"
+    validations:
+      required: true
+  - type: checkboxes
+    id: provider
+    attributes:
+      label: What the agents ran on
+      options:
+        - label: Claude Code
+        - label: Codex
+        - label: Gemini (Antigravity)
+        - label: A local model
+        - label: No agents were involved
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did
+      description: Step by step, from starting Arbor, so that someone else can do the same.
+      placeholder: |
+        1. Made a feature with a team of an architect and one worker
+        2. Started it
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What you saw, word for word where there was a message. A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should have happened
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Whether it happens every time, when it started, what you tried.
