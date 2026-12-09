@@ -10,7 +10,7 @@ import { LOCAL, inOrder, kindOf, moveTeam, usableLocal } from '../team';
 import type { Card, NodeView, RunView, TeamDesign } from '../types';
 import { ProviderProblem } from './Accounts';
 import { Modal } from './Dialogs';
-import { EffortPicker, LocalPicker, ModelPicker } from './Models';
+import { EffortPicker, LocalEffortPicker, LocalPicker, ModelPicker } from './Models';
 import { Button, Chip, Field } from './ui';
 
 /**
@@ -275,7 +275,7 @@ function SwitchDialog({ card, run, kind, worker, chosen, onClose, onChange }: Sw
   const leading = card.team.architect_model ? findModel(models, card.team.architect_model) : usual;
   const inherited = worker === null ? usual : leading;
   const moving = on !== here;
-  // A local model has no effort to choose, and is chosen by its name in Arbor.
+  // A local model is chosen by its name in Arbor.
   const onLocal = on === LOCAL;
   const same = !moving && next.model === chosen.model && next.effort === chosen.effort;
   const unfit = onLocal ? !usableLocal(local).some((model) => model.name === next.model) : moving && provider?.status !== 'ready';
@@ -319,9 +319,14 @@ function SwitchDialog({ card, run, kind, worker, chosen, onClose, onChange }: Sw
           </Field>
         )}
         {onLocal ? (
-          <Field label="Model" hint="It thinks as hard as the model is set to under Local models.">
-            <LocalPicker value={next.model} onChange={(model) => setNext({ ...next, model, effort: null })} />
+          <>
+          <Field label="Model">
+            <LocalPicker value={next.model} onChange={(model) => setNext({ ...next, model })} />
           </Field>
+          <Field label="Effort" hint="How hard it thinks, for a model that reasons before it answers. Left alone, it is as the model is set under Local models.">
+            <LocalEffortPicker model={next.model} value={next.effort} onChange={(effort) => setNext({ ...next, effort })} />
+          </Field>
+          </>
         ) : (
         <>
         <Field label="Model">

@@ -95,7 +95,9 @@ computer can do that, and what it does there costs nothing. Arbor hands it those
   record. A model that finds its task beyond it says so, and the architect takes the task
   back.
 - **Thinking.** A model that reasons before it answers can be asked to do less of it, under
-  *How hard it thinks*. Left alone, a small one may think for minutes over a commit.
+  *How hard it thinks*. Left alone, a small one may think for minutes over a commit. A worker,
+  an architect or a library agent on a local model can be given an effort of its own where its
+  model is chosen, which is used in place of the model's.
 - **One task at a time.** Most model servers answer one request at a time, and a second sent
   meanwhile slows both or fails. So a local model is given one task at once, and a task handed
   over while it is busy waits its turn: the architect that asked gets its report later. The
