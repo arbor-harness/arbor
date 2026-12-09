@@ -160,7 +160,10 @@ pub async fn main(args: Args) -> anyhow::Result<ExitCode> {
     std::fs::create_dir_all(&state).with_context(|| format!("folder {}", state.display()))?;
     let state = state.canonicalize()?;
 
-    let try_signed_out = args.clis.allow_api_key;
+    // A CLI handed a key, or a subscription's token, in its environment may say nobody is
+    // signed in and work all the same.
+    let try_signed_out = args.clis.allow_api_key
+        || std::env::var_os("CLAUDE_CODE_OAUTH_TOKEN").is_some_and(|token| !token.is_empty());
     let hub = Hub::start(HubConfig {
         providers: args.clis.providers(),
         store: state.join("board.json"),

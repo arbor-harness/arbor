@@ -8,15 +8,58 @@ the folders given and prints one row for each agent and model: how many trials i
 many passed their task's tests, what it read and wrote, what that cost at list prices, and
 what one solved task cost. A trial that failed to run counts as not passed, and its spend
 still counts, as it does on a bill. It needs nothing but Python.
+
+Two more forms are for `run-subset.sh`, which asks them of one job's folder:
+
+    python3 bench/compare.py --retry DIR     the kinds of error worth running again
+    python3 bench/compare.py --limited DIR   how many trials a usage limit stopped
 """
 
 from __future__ import annotations
 
 import json
+import re
 import statistics
 import sys
 from datetime import datetime
 from pathlib import Path
+
+
+# How a provider says that an account's allowance is used up or that it is asked too fast.
+LIMIT_TYPES = {"ApiUsageLimitError", "ApiRateLimitError"}
+LIMIT_WORDS = re.compile(
+    r"usage limit|limit reached|rate.?limit|too many requests|quota exceeded|"
+    r"credit balance is too low",
+    re.IGNORECASE,
+)
+# A task that ran out of its time was given its chance: running it again is another attempt,
+# not a repair.
+RAN_OUT = {"AgentTimeoutError", "VerifierTimeoutError"}
+
+
+def error_of(result: dict) -> str | None:
+    """The kind of error that kept Harbor from finishing a trial, if one did."""
+    error = result.get("exception_info")
+    return (error.get("exception_type") or "Error") if error else None
+
+
+def limited(result: dict) -> bool:
+    """Whether a trial was stopped by a usage or rate limit and not by its task."""
+    error = result.get("exception_info")
+    if not error:
+        return False
+    if error.get("exception_type") in LIMIT_TYPES:
+        return True
+    said = [str(error.get("exception_message") or "")]
+    # Arbor says why a task failed in its own report, which is in the trial's folder.
+    folder = result.get("_folder")
+    if folder:
+        try:
+            report = json.loads((Path(folder) / "agent" / "arbor-report.json").read_text())
+            said.append(str(report.get("problem") or ""))
+        except (OSError, ValueError):
+            pass
+    return any(LIMIT_WORDS.search(text) for text in said)
 
 
 def trials(folders: list[Path]):
@@ -28,6 +71,7 @@ def trials(folders: list[Path]):
             except (OSError, ValueError):
                 continue
             if isinstance(result, dict) and "agent_info" in result and "task_name" in result:
+                result["_folder"] = str(path.parent)
                 yield result
 
 
@@ -62,6 +106,7 @@ def rows(results) -> list[dict]:
                 "trials": 0,
                 "passed": 0,
                 "errors": 0,
+                "limited": 0,
                 "tasks": set(),
                 "input": 0,
                 "cached": 0,
@@ -75,6 +120,7 @@ def rows(results) -> list[dict]:
         row["trials"] += 1
         row["passed"] += passed(result)
         row["errors"] += result.get("exception_info") is not None
+        row["limited"] += limited(result)
         row["tasks"].add(result["task_name"])
         row["input"] += used.get("n_input_tokens") or 0
         row["cached"] += used.get("n_cache_tokens") or 0
@@ -94,7 +140,7 @@ def millions(tokens: int) -> str:
 
 def render(table: list[dict]) -> str:
     head = [
-        "Agent", "Model", "Tasks", "Trials", "Passed", "Pass rate", "Errors",
+        "Agent", "Model", "Tasks", "Trials", "Passed", "Pass rate", "Errors", "Hit a limit",
         "Read", "From cache", "Written", "Cost", "Per trial", "Per solved task",
         "Median time",
     ]
@@ -112,6 +158,7 @@ def render(table: list[dict]) -> str:
                 str(row["passed"]),
                 f"{100 * row['passed'] / row['trials']:.1f}%",
                 str(row["errors"]),
+                str(row["limited"]),
                 millions(row["input"]),
                 millions(row["cached"]),
                 millions(row["output"]),
@@ -126,6 +173,12 @@ def render(table: list[dict]) -> str:
         "  ".join(cell.ljust(width) for cell, width in zip(line, widths)).rstrip()
         for line in lines
     ]
+    if any(row["limited"] for row in table):
+        out.append("")
+        out.append(
+            "Trials that hit a usage or rate limit say nothing of the harness. Run them "
+            "again once the limit has reset."
+        )
     if any(row["unpriced"] for row in table):
         out.append("")
         out.append("* Some trials reported no cost, so the real figure is higher.")
@@ -133,6 +186,13 @@ def render(table: list[dict]) -> str:
 
 
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["--retry"]:
+        kinds = {error_of(result) for result in trials([Path(arg) for arg in argv[1:]])}
+        print("\n".join(sorted(kinds - RAN_OUT - {None})))
+        return 0
+    if argv[:1] == ["--limited"]:
+        print(sum(limited(result) for result in trials([Path(arg) for arg in argv[1:]])))
+        return 0
     folders = [Path(arg) for arg in argv] or [Path("jobs")]
     table = rows(trials(folders))
     if not table:

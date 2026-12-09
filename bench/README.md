@@ -162,7 +162,7 @@ python3 bench/compare.py jobs/
 prints one row for each harness and model:
 
 ```
-Agent        Model              Tasks  Trials  Passed  Pass rate  Errors  Read    From cache  Written  Cost    Per trial  Per solved task  Median time
+Agent        Model              Tasks  Trials  Passed  Pass rate  Errors  Hit a limit  Read    From cache  Written  Cost    Per trial  Per solved task  Median time
 claude-code  claude-sonnet-5-5  10     20      ...
 pi           claude-sonnet-5-5  10     20      ...
 arbor-bare   claude-sonnet-5-5  10     20      ...
@@ -183,7 +183,8 @@ Read it with these in mind:
   ten points of each other on a subset are the same.
 - **Look at the failures before the totals.** A trial can fail for reasons that are not the
   harness: a container that would not build, a provider that refused, a download that timed
-  out. The *Errors* column counts trials Harbor could not finish; open a few.
+  out. The *Errors* column counts trials Harbor could not finish, and *Hit a limit* those of
+  them that a usage or rate limit stopped; open a few of the rest.
 - **`arbor-bare` against `claude-code` comes first.** If they differ by more than chance, stop
   and find out why.
 
@@ -217,25 +218,58 @@ cheaper model take enough of the work. Pi has reported lower cost than Claude Co
 model in some comparisons and the same in others. So do not assume either way: the subset run
 is there to find out.
 
-## A first run to approve
+## The first run, on a Claude subscription
 
-Nothing has been spent yet. The smallest run that answers something:
+[run-subset.sh](run-subset.sh) is the whole of a first comparison as one command. It runs on
+a Claude subscription and bills nothing per token. In a terminal of your own:
 
-| | |
-|---|---|
-| Tasks | `terminal-bench-sample@2.0`, ten tasks, two attempts each |
-| Rows | `claude-code`, `pi`, `arbor_agent:ArborBare`, `arbor_agent:Arbor` |
-| Trials | 80 |
-| Model | Claude Sonnet 5.5 for all four |
+```sh
+claude setup-token
+export CLAUDE_CODE_OAUTH_TOKEN=...   # what that gave you
+bench/run-subset.sh
+```
 
-What it would cost is a guess from two published figures. The study above paid about $0.55
-for each Claude Code trial on Opus 5.5. Sonnet's list price is lower, but nothing says it
-uses as few tokens on these tasks, so the same $0.55 is assumed. Arbor with helpers is assumed to cost up to twice that. That is 60 trials at about
-$0.55 and 20 at up to $1.10: **about $35 to $55 on an API key**, and a few hours with four
-tasks at a time. On a Claude subscription the three Claude Code rows cost nothing extra but
-count against its limits; Pi needs a key either way, about $11.
+The token is yours to make and to keep: the script only checks that it is set and leaves
+it in the environment, where Harbor and the containers take it from. It is never printed,
+written to a file or put on a command line. Do not put it in a file in this repository or
+paste it anywhere.
 
-It needs Docker that the user can run, or an account with a cloud sandbox.
+What it does, in order:
+
+1. Checks that Docker can be used by this user, that `uv` is there, that the token is set,
+   and that `ANTHROPIC_API_KEY` is **not** set. With a key in the environment it refuses to
+   start, so that nothing is billed per token by accident.
+2. Builds `arbor-server` for the containers if there is none or the source is newer.
+3. Does **one task** with Arbor. If that does not run properly it stops there and says why,
+   before more of your usage is spent.
+4. Runs three rows on `terminal-bench-sample@2.0`, ten tasks, two attempts each, two tasks
+   at a time: `claude-code`, `arbor-bare`, `arbor`. All three use the same model (Claude
+   Sonnet 5.5) and the same pinned Claude Code release.
+5. Prints the table.
+
+That is 61 trials. Expect a few hours, and expect it to use a good part of a subscription's
+allowance for that time: at list prices the same work would be roughly $35 to $50, taking
+about $0.55 a trial from the study above and up to twice that for Arbor with helpers. That
+figure is a guess until the run has been made.
+
+There is no row for Pi, because Pi would need an API key. The table ends with Pi's nearest
+published figure for reference; it is from another model and another run.
+
+**If it stops part way**, run the same command again. Trials that finished are kept. Trials
+that failed to run are run again, and a trial that only ran out of its time is left as the
+result it is. When a trial is stopped by a usage limit, the script starts nothing more and
+says so: wait for the limit to reset, then run it again. The table counts such trials under
+*Hit a limit*, apart from tasks that failed.
+
+`bench/run-subset.sh --dry-run` prints what it would run and runs none of it. The model, the
+Claude Code release, the tasks, the rows, the attempts and how many run at once can each be
+set in front of the command, for example `MODEL=anthropic/claude-opus-5-5 ATTEMPTS=1
+bench/run-subset.sh`; the top of the script lists them. Changing them after a run has begun
+does not change the rows already started, which carry on as they were set up: remove
+`bench/jobs/subset` to begin again.
+
+The results are in `bench/jobs/subset`, which git ignores. They hold everything the agents
+said and did, so look before you share them.
 
 ## SWE-bench Verified, later
 
@@ -258,11 +292,17 @@ Checked, with no model called:
   inside and a script in Claude Code's place, for both rows; and what it tells Harbor of
   tokens and cost (`bench/tests`).
 - `compare.py`, on trial results made up for it.
+- `run-subset.sh`, with scripts in the place of Docker and Harbor: its refusals, the one
+  task first, the three rows, carrying on after a usage limit, and that the token appears
+  in nothing it prints or writes. Harbor 0.28.0 itself was asked to read each of its
+  commands and print the job it would run (`--print-config`), which starts nothing.
 - The static build for x86_64: `ldd` finds nothing it still needs, and it is the program the
   stand-in container ran.
 
 Not checked:
 
+- **Whether Claude Code in a container accepts the subscription token.** Harbor's own agent
+  and Arbor hand it over the same way; neither has been run with a real one.
 - **Any run in Docker.** It was not usable on the machine this was written on. So Harbor's
   real container, the install of Claude Code in it (which is Harbor's own code, unchanged),
   and uploading into it have not been run.

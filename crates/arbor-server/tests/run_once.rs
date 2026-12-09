@@ -161,6 +161,7 @@ impl Bench {
             .env("HOME", self.dir.path())
             .env("STUB_NOTES", self.dir.path())
             .env("ANTHROPIC_API_KEY", "not-a-real-key")
+            .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
             .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -254,7 +255,7 @@ fn an_api_key_reaches_the_cli_only_when_that_is_allowed() {
 }
 
 #[test]
-fn a_cli_that_says_nobody_is_signed_in_is_tried_only_with_a_key_allowed() {
+fn a_cli_that_says_nobody_is_signed_in_is_tried_only_with_a_key_or_a_token() {
     let bench = Bench::new(WORKS);
     let signed_out = [("STUB_SIGNED_IN", "false")];
     // On a subscription, nobody signed in means no work can be done.
@@ -271,6 +272,14 @@ fn a_cli_that_says_nobody_is_signed_in_is_tried_only_with_a_key_allowed() {
     let output = bench.run_with(&["--allow-api-key"], &signed_out);
     assert_eq!(output.status.code(), Some(0), "{}", said(&output));
     assert!(said(&output).contains("Trying it all the same"));
+    // So it may with a subscription's token handed over, and the key stays hidden.
+    let token = [
+        ("STUB_SIGNED_IN", "false"),
+        ("CLAUDE_CODE_OAUTH_TOKEN", "not-a-real-token"),
+    ];
+    let output = bench.run_with(&[], &token);
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
+    assert_eq!(bench.note("key").trim(), "key=none");
 }
 
 #[test]
