@@ -779,3 +779,138 @@ async fn a_workflow_a_schedule_runs_has_that_schedules_leave() {
     );
     assert!(f.schedule_views().await.is_empty());
 }
+
+#[tokio::test]
+async fn a_chat_sets_up_agents_workflows_and_schedules_and_nothing_else() {
+    let mut f = fixture();
+    let chat = f.chat("Design me a team that reviews migrations.").await;
+    let tools = f.tools_of(0);
+
+    // It is listed the tools that set things up, and no others.
+    let (url, auth) = reach(&tools);
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let (_, listed) = post(url, &[("Authorization", auth)], &list).await;
+    let mut names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "add_agent",
+            "add_schedule",
+            "add_workflow",
+            "get_schedule",
+            "list_agents",
+            "list_models",
+            "list_schedules",
+            "list_workflows",
+            "remove_agent",
+            "remove_schedule",
+            "remove_workflow",
+            "update_agent",
+            "update_schedule",
+            "update_workflow",
+        ]
+    );
+
+    // An agent it makes is in the library, and a workflow that uses it is one a feature can
+    // be given.
+    let reviewer = json!({
+        "name": "migration-reviewer",
+        "description": "Reviews migrations.",
+        "instructions": "You review migrations.",
+    });
+    call_tool(&tools, "add_agent", reviewer).await.unwrap();
+    let flow = json!({
+        "name": "Build and review",
+        "description": "For changes to the database.",
+        "workers": [{ "name": "builder", "description": "Makes the change." }],
+        "agents": ["migration-reviewer"],
+        "stages": [
+            { "name": "Build", "workers": ["builder"] },
+            { "name": "Review", "workers": ["migration-reviewer"], "back_to": "Build" },
+        ],
+    });
+    call_tool(&tools, "add_workflow", flow).await.unwrap();
+    let snapshot = f.hub.snapshot().await.unwrap();
+    assert_eq!(snapshot.agents[0].name, "migration-reviewer");
+    assert_eq!(snapshot.workflows[0].name, "Build and review");
+    assert_eq!(snapshot.workflows[0].team.stages.len(), 2);
+
+    // What it is not listed, it cannot call either.
+    let before = snapshot.cards.len();
+    for (name, arguments) in [
+        ("add_feature", json!({ "title": "Search" })),
+        (
+            "update_feature",
+            json!({ "feature": chat.id, "title": "Search" }),
+        ),
+        (
+            "move_feature",
+            json!({ "feature": chat.id, "column": "done" }),
+        ),
+        (
+            "message_feature",
+            json!({ "feature": chat.id, "text": "Hello." }),
+        ),
+        ("list_features", json!({})),
+        ("note_progress", json!({ "done": "All of it." })),
+        ("run_schedule", json!({ "schedule": 1 })),
+    ] {
+        let why = call_tool(&tools, name, arguments).await.unwrap_err();
+        assert!(
+            why.contains("A chat is not given that tool"),
+            "{name}: {why}"
+        );
+    }
+    assert_eq!(f.hub.snapshot().await.unwrap().cards.len(), before);
+
+    // It counts as Ask first, whatever its own conversation is allowed: a schedule that asks
+    // for more is made switched off, and says a chat made it.
+    f.hub.command(Command::SetPermissions {
+        id: chat.id,
+        mode: PermissionMode::Bypass,
+    });
+    f.told(chat.id, "The CLI was told: Bypass.").await;
+    let wide = json!({
+        "cron": "0 9 * * *",
+        "task": "Review what merged.",
+        "agent": "migration-reviewer",
+        "permissions": "bypass",
+    });
+    let held = call_tool(&tools, "add_schedule", wide).await.unwrap();
+    assert!(held.contains("switched off"), "{held}");
+    assert!(
+        held.contains("(bypass)") && held.contains("(default)"),
+        "{held}"
+    );
+    let notice = f.notice().await;
+    assert!(notice.contains("set up by a chat"), "{notice}");
+    assert!(notice.contains("until you switch it on"), "{notice}");
+    let view = f.schedule_views().await[0].clone();
+    assert!(!view.schedule.enabled);
+    assert_eq!(view.schedule.made_by.as_deref(), Some("a chat"));
+    let on = json!({ "schedule": id_made(&held), "enabled": true });
+    let why = call_tool(&tools, "update_schedule", on).await.unwrap_err();
+    assert!(why.contains("only the person"), "{why}");
+
+    // Changing the agent such a schedule runs is heard of by the person too.
+    let told = json!({ "agent": "migration-reviewer", "instructions": "You review with care." });
+    call_tool(&tools, "update_agent", told).await.unwrap();
+    assert!(f.notice().await.contains("was changed by a chat"));
+
+    // One that asks for no more than Ask first runs on its timer.
+    let narrow = json!({ "cron": "0 9 * * *", "task": "Look.", "agent": "migration-reviewer" });
+    let made = call_tool(&tools, "add_schedule", narrow).await.unwrap();
+    assert!(made.contains("next at"), "{made}");
+    let views = f.schedule_views().await;
+    assert!(views[1].schedule.enabled);
+    assert_eq!(
+        views[1].schedule.job.as_ref().unwrap().permission_mode,
+        PermissionMode::Default
+    );
+}

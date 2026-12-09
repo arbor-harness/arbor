@@ -506,8 +506,12 @@ impl State {
 
     /// What the caller may itself do without asking: its feature's leave, or for an agent a
     /// schedule is running, that schedule's. A program outside is no agent of Arbor's, and
-    /// is given no more than the least an agent is started with.
+    /// is given no more than the least an agent is started with, and neither is a chat,
+    /// whatever its own conversation was allowed.
     fn leave_of(&self, caller: Caller) -> PermissionMode {
+        if caller.chat {
+            return PermissionMode::default();
+        }
         if let Some(card) = self.board.card(caller.card) {
             return card.permission_mode;
         }
@@ -527,6 +531,7 @@ impl State {
     fn who_is(&self, caller: Caller) -> String {
         // An agent a schedule runs is the lead of that run's card.
         match self.board.card(caller.card) {
+            _ if caller.chat => "a chat".to_owned(),
             Some(card) if card.schedule.is_some() => "an agent run by another schedule".to_owned(),
             Some(card) => format!("an agent of the feature \"{}\"", card.title),
             None if self.schedule_run_as(caller.generation).is_some() => {
@@ -1608,14 +1613,18 @@ impl State {
             Some(job) => format!(
                 "Made as schedule {id}: {when}, next at {next}. Each time, {} afresh in {} \
                  and may do without asking what \"{}\" allows; anything else it asks for is \
-                 refused, as nobody is there to ask. Read what it reports with get_schedule, \
-                 or try it now with run_schedule.",
+                 refused, as nobody is there to ask. Read what it reports with get_schedule{}.",
                 match job.workflow {
                     Some(_) => "the workflow's team starts",
                     None => "the agent starts",
                 },
                 job.cwd,
-                json!(job.permission_mode).as_str().unwrap_or_default()
+                json!(job.permission_mode).as_str().unwrap_or_default(),
+                // A chat starts no agents: the person runs it, under Schedules.
+                match caller.chat {
+                    true => "",
+                    false => ", or try it now with run_schedule",
+                }
             ),
             None => format!(
                 "Made as schedule {id}: {when}, next at {next}. Each time, the question is \

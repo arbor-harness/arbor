@@ -3,7 +3,7 @@
 use super::*;
 
 impl Fixture {
-    async fn chat(&mut self, text: &str) -> Card {
+    pub(super) async fn chat(&mut self, text: &str) -> Card {
         self.hub.command(Command::CreateChat {
             text: text.into(),
             images: Vec::new(),
@@ -64,15 +64,18 @@ async fn a_chat_is_a_conversation_with_a_model_that_is_given_nothing_to_build_wi
         "{said:?}"
     );
 
-    // It runs on what was chosen, is told it is a chat, and has none of Arbor's tools.
+    // It runs on what was chosen, is told it is a chat, and reaches Arbor's own tools only.
     let spawned = f.spawned.lock().unwrap().clone();
     assert_eq!(spawned.len(), 1);
     assert_eq!(spawned[0].model.as_deref(), Some("small"));
-    assert!(spawned[0].tool_servers.is_empty(), "{:?}", spawned[0]);
+    assert_eq!(spawned[0].tool_servers.len(), 1, "{:?}", spawned[0]);
     assert!(spawned[0].team.is_empty());
     let told = spawned[0].instructions.clone().unwrap_or_default();
     assert!(told.contains("This is a chat with the person"), "{told}");
+    assert!(told.contains("do not edit files"), "{told}");
+    assert!(told.contains("agents in the person's library"), "{told}");
     assert!(!told.contains("note_progress"), "{told}");
+    assert!(!told.contains("hand_to_worker"), "{told}");
     // It is told to spend few words, and nothing of reading, building or helpers.
     assert!(told.ends_with(crate::terse::REPLIES), "{told}");
 }
@@ -104,7 +107,7 @@ async fn saying_something_in_a_chat_that_has_stopped_picks_it_up_again() {
     let spawned = f.spawned.lock().unwrap().clone();
     assert_eq!(spawned.len(), 2);
     assert_eq!(spawned[1].resume.as_deref(), Some(session.as_str()));
-    assert!(spawned[1].tool_servers.is_empty());
+    assert_eq!(spawned[1].tool_servers.len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

@@ -182,7 +182,9 @@ that was cut off can be continued from where it stood. More:
 
 **Chat** is for asking about the project or trying an idea out, with any provider you are
 signed in to or a local model. A chat changes nothing in the folder. When the model says
-something worth building, *Make a feature of this* puts it on the board.
+something worth building, *Make a feature of this* puts it on the board. Asked to, a chat also
+sets up a reusable agent, a workflow or a schedule for you, so a team can be designed by
+talking.
 
 ![A chat about making trails work offline, answered with three options and a comparison table, and a Make a feature of this button](docs/images/chat.png)
 

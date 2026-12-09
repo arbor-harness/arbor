@@ -11,8 +11,11 @@ week, the last month, older. Once there are a few, a box above the list finds a 
 in what it is called or how it began. Each is kept until you delete it.
 
 A chat builds nothing. Its model can look around the folder it was started in, and is told to
-change nothing there; it gets no copy of the project, no team and none of Arbor's tools, and it
-is not on the board. It is listed among the sessions in the sidebar only while it is being
+change nothing there; it gets no copy of the project and no team, and it is not on the board.
+What it can do when asked is set up who does the building: it is given the tools of Arbor's
+that keep the agent library, the workflows and the schedules,
+[and no others](mcp.md#arbor-as-a-tool-server-itself). So a reusable agent or a workflow can
+be designed by talking, and the chat says what it made and where to find it. It is listed among the sessions in the sidebar only while it is being
 answered, or is waiting for you to allow something; after that it is found under *Chat* again.
 A chat answered while you were looking at something else has a dot beside it, and so does
 *Chat* in the sidebar, until you open it. A model left with nothing said for ten minutes is

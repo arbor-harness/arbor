@@ -1442,8 +1442,12 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
 }
 
 /// Whether `caller` is listed the tool called `name`: laying the work out is for an architect
-/// that was given no team, and no other is shown it.
+/// that was given no team, and no other is shown it. A chat is listed the tools that set up
+/// agents, workflows and schedules, but not the one that runs a schedule: it starts no agents.
 fn offered(caller: &Caller, name: &str) -> bool {
+    if caller.chat {
+        return setup_tools::is_one(name) && name != "run_schedule";
+    }
     name != layout::TOOL || caller.lays_out
 }
 
@@ -1495,6 +1499,8 @@ struct Caller {
     may_ask: bool,
     /// An architect that was given no team, and may lay the work out for itself.
     lays_out: bool,
+    /// The model of a chat, which sets up agents, workflows and schedules and nothing else.
+    chat: bool,
 }
 
 /// A question from one session to another that is still being answered.
@@ -2448,6 +2454,7 @@ impl State {
                 generation: 0,
                 may_ask: true,
                 lays_out: false,
+                chat: false,
             },
         );
     }
@@ -2963,15 +2970,16 @@ impl State {
             generation,
             may_ask: true,
             lays_out,
+            chat: card.chat,
         };
-        // A chat is given none of Arbor's tools: it has no feature to keep notes on or to
-        // bring help in for.
-        // Nor is an agent that is to be left as its CLI has it.
-        let mut own = match card.chat || card.bare {
+        // A chat is given the tools that set up agents, workflows and schedules, and no
+        // others: it has no feature to keep notes on or to bring help in for.
+        // An agent that is to be left as its CLI has it is given none.
+        let mut own = match card.bare {
             true => None,
             false => self.tool_server_for(caller).map(|(server, _)| server),
         };
-        let others: Vec<outside::Offered> = if alone && own.is_some() {
+        let others: Vec<outside::Offered> = if alone && own.is_some() && !card.chat {
             self.providers
                 .iter()
                 .filter(|other| {
@@ -3003,7 +3011,8 @@ impl State {
                 }
             }
         }
-        let reaches_arbor = own.is_some();
+        // What follows is for an architect: a chat's few tools are in its own brief.
+        let reaches_arbor = own.is_some() && !card.chat;
         spec.tool_servers = own.into_iter().collect();
         spec.browser = self.board.browser;
         // The tool servers the person set up, and what to say of any this agent goes without.
@@ -4820,6 +4829,11 @@ impl State {
     fn tool_call(&mut self, call: ToolCall<Caller>) {
         let (caller, arguments) = (call.caller, &call.arguments);
         let reply = match call.name.as_str() {
+            name if caller.chat && !offered(&caller, name) => ToolReply::error(
+                "A chat is not given that tool: it can set up agents, workflows and schedules, \
+                 and nothing else of Arbor's."
+                    .to_owned(),
+            ),
             "list_sessions" => ToolReply::ok(self.list_sessions(caller.card)),
             "list_features" => ToolReply::ok(self.list_features(caller.card)),
             "get_feature" => self.get_feature(caller.card, arguments),
@@ -5951,6 +5965,7 @@ impl State {
             generation: 0,
             may_ask: false,
             lays_out: false,
+            chat: false,
         };
         // The application's own tools only. The servers the person set up are for agents at
         // work: a copy made to answer a question is to change nothing, anywhere.

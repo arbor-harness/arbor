@@ -142,6 +142,13 @@ worker, `"runs_on"`) with the local model's name as `"model"`. See
   started with. A schedule made this way says who set it up, on its row and to whoever it
   speaks to: its agent, or the session it asks, is told the words are that agent's and not
   yours.
+- **Chats.** A chat is given `list_models` and the tools that list, add, change and remove
+  agents, workflows and schedules, with `get_schedule`, and nothing else of Arbor's: not the
+  board's tools, not a feature's own (`lay_out_work`, `note_progress`, `note_shipped`,
+  `goal_status`), and not `run_schedule`, since a chat starts no agents. It counts as *Ask
+  first* whatever its own permissions are set to, as a program outside does: a schedule it
+  makes that asks for more is made switched off and you are told, and so is one whose agent
+  or workflow it changes. A schedule made from a chat says a chat made it.
 - **Other programs.** Under *MCP servers*, *Arbor itself, for other programs* offers the same
   board, library, workflows and schedules to a program that is not one of Arbor's agents,
   such as Claude Code in a terminal: an address and a key to copy into it, both of which stay
