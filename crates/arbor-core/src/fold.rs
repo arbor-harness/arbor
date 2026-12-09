@@ -31,7 +31,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use reqwest::Client;
 use serde_json::{Value, json};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, watch};
 use tokio::task::JoinHandle;
 
 use crate::agent::{ToolServer, Transport};
@@ -72,6 +72,8 @@ struct Set {
     room: usize,
     /// The servers once reached, which they are when the CLI first asks what one of them has.
     reached: OnceCell<Vec<Reached>>,
+    /// Which of them the CLI has asked for its tools.
+    asked: watch::Sender<Vec<bool>>,
 }
 
 /// One server, reached or not.
@@ -133,6 +135,7 @@ impl Folds {
             .collect();
         let set = Arc::new(Set {
             cwd,
+            asked: watch::Sender::new(vec![false; servers.len()]),
             servers,
             room,
             reached: OnceCell::new(),
@@ -151,6 +154,47 @@ impl Folds {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(token);
+    }
+
+    /// Done once the CLI of the agent that presents `token` has asked each of its servers for
+    /// its tools, or those servers are let go of.
+    pub(crate) fn all_asked(&self, token: &str) -> impl Future<Output = ()> + Send + 'static {
+        let asked = self.set(token).map(|set| set.asked.subscribe());
+        async move {
+            if let Some(mut asked) = asked {
+                let _ = asked
+                    .wait_for(|asked| asked.iter().all(|asked| *asked))
+                    .await;
+            }
+        }
+    }
+
+    /// What came of each server of the agent that presents `token`, in the order given: the
+    /// names of its tools as it lists them, or why it could not be reached. `None` for one
+    /// the agent's CLI never asked for its tools.
+    pub(crate) async fn found(&self, token: &str) -> Vec<Option<Result<Vec<String>, String>>> {
+        let Some(set) = self.set(token) else {
+            return Vec::new();
+        };
+        let asked = set.asked.borrow().clone();
+        if !asked.contains(&true) {
+            return vec![None; asked.len()];
+        }
+        let reached = set.reached(&self.http).await;
+        asked
+            .into_iter()
+            .zip(reached)
+            .map(|(asked, reached)| {
+                asked.then(|| match &reached.link {
+                    Ok(_) => Ok(reached
+                        .tools
+                        .iter()
+                        .map(|tool| name_of(tool).to_owned())
+                        .collect()),
+                    Err(why) => Err(why.clone()),
+                })
+            })
+            .collect()
     }
 
     fn set(&self, token: &str) -> Option<Arc<Set>> {
@@ -275,6 +319,9 @@ async fn handle(
         }
         "ping" => json!({}),
         "tools/list" | "tools/call" => {
+            if method == "tools/list" {
+                set.asked.send_modify(|asked| asked[server] = true);
+            }
             let reached = &set.reached(&folds.http).await[server];
             let link = match &reached.link {
                 Ok(link) => link,
@@ -627,6 +674,35 @@ mod tests {
         // One that folding would not make smaller is left alone, room or no room.
         assert_eq!(folded(&[3, 2], 0), [false, false]);
         assert_eq!(folded(&[], 0), Vec::<bool>::new());
+    }
+
+    #[tokio::test]
+    async fn what_a_cli_asked_for_and_what_came_of_it_is_kept() {
+        let (folds, _task) = Folds::serve(Client::new()).unwrap();
+        let mut wrong = with(1);
+        wrong.transport = Transport::Http {
+            url: "http://127.0.0.1:1/mcp".to_owned(),
+            headers: Vec::new(),
+        };
+        let doors = taken(&folds, vec![with(40), wrong, with(2)], 0);
+        // Nothing asked: nothing is reached, and nothing known.
+        assert_eq!(folds.found("agent-token").await, [None, None, None]);
+        let all = tokio::spawn(folds.all_asked("agent-token"));
+
+        ask(&doors[0], "initialize", json!({})).await;
+        ask(&doors[0], "tools/list", json!({})).await;
+        ask(&doors[1], "tools/list", json!({})).await;
+        let found = folds.found("agent-token").await;
+        // The tools the server itself lists, though the CLI is shown a folded few.
+        assert_eq!(found[0].as_ref().unwrap().as_ref().unwrap().len(), 40);
+        assert!(found[1].as_ref().unwrap().is_err(), "{found:?}");
+        assert_eq!(found[2], None);
+        assert!(!all.is_finished());
+
+        ask(&doors[2], "tools/list", json!({})).await;
+        all.await.unwrap();
+        folds.forget("agent-token");
+        assert!(folds.found("agent-token").await.is_empty());
     }
 
     #[tokio::test]

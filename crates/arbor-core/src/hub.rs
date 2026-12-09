@@ -4606,6 +4606,64 @@ impl State {
             {
                 continue;
             }
+            // A CLI whose agents reach the servers through here is tried the way they do: its
+            // app is given the addresses an agent is, under a token of this try's own, and
+            // what it asks for there and what the servers answer is the report.
+            let through = self
+                .folds
+                .clone()
+                .filter(|_| provider.looks_tools_up())
+                .zip(random_token())
+                .and_then(|(folds, token)| {
+                    let given = folds.take(&token, tools.clone(), cwd.clone(), 0);
+                    let asked = Box::pin(folds.all_asked(&token));
+                    match provider.open_unprompted(&given, &cwd, asked) {
+                        Some(opening) => Some((folds, token, opening)),
+                        None => {
+                            folds.forget(&token);
+                            None
+                        }
+                    }
+                });
+            if let Some((folds, token, opening)) = through {
+                let (name, label) = (provider.name().to_owned(), provider.label().to_owned());
+                let names: Vec<String> = tools.iter().map(|tool| tool.name.clone()).collect();
+                waiting.push(name.clone());
+                let messages = messages.clone();
+                tokio::spawn(async move {
+                    let opened = opening.await;
+                    let found = folds.found(&token).await;
+                    folds.forget(&token);
+                    let reports = names
+                        .into_iter()
+                        .zip(found)
+                        .map(|(name, found)| {
+                            let (tools, problem) = match (found, &opened) {
+                                (Some(Ok(tools)), _) => (tools, None),
+                                (Some(Err(why)), _) => {
+                                    (Vec::new(), Some(format!("It could not be reached: {why}.")))
+                                }
+                                (None, Err(why)) => (Vec::new(), Some(why.clone())),
+                                (None, Ok(())) => (
+                                    Vec::new(),
+                                    Some(format!("{label}'s app never asked for it.")),
+                                ),
+                            };
+                            ServerReport {
+                                name,
+                                tools,
+                                problem,
+                            }
+                        })
+                        .collect();
+                    let _ = messages.send(Message::ServersTried {
+                        attempt,
+                        provider: name,
+                        reports,
+                    });
+                });
+                continue;
+            }
             let Some(trying) = provider.check_servers(&tools, &cwd) else {
                 if provider.takes_servers() {
                     untried.push(ServerCheck {
@@ -6856,7 +6914,36 @@ mod tests {
         // Nor need one that takes them be handed all their tools: the one called antigravity
         // looks them up.
         fn looks_tools_up(&self) -> bool {
-            self.kind() == "antigravity"
+            ["antigravity", "idle"].contains(&self.kind())
+        }
+
+        // The one called idle opens a session nothing is said in, and asks each server for
+        // its tools as it does, but for one called blocked.
+        fn open_unprompted(
+            &self,
+            servers: &[ToolServer],
+            _cwd: &Path,
+            asked: std::pin::Pin<Box<dyn Future<Output = ()> + Send>>,
+        ) -> Option<crate::agent::Opening> {
+            if self.kind() != "idle" {
+                return None;
+            }
+            let servers = servers.to_vec();
+            Some(Box::pin(async move {
+                for server in servers.iter().filter(|server| server.name != "blocked") {
+                    let Transport::Http { url, headers } = &server.transport else {
+                        panic!("a server whose tools are looked up is at an address");
+                    };
+                    let _ = reqwest::Client::new()
+                        .post(url)
+                        .header(&headers[0].0, &headers[0].1)
+                        .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+                        .send()
+                        .await;
+                }
+                let _ = tokio::time::timeout(Duration::from_millis(200), asked).await;
+                Ok(())
+            }))
         }
 
         // Nor need one that takes them be able to try them: the one called antigravity cannot.
@@ -10693,6 +10780,66 @@ mod tests {
         assert_eq!(saved, (42, None));
         assert!(notices.is_empty(), "{notices:?}");
         assert_eq!(f.tried(1).await[0].server.name, "notes");
+    }
+
+    #[tokio::test]
+    async fn a_cli_whose_servers_are_reached_from_here_is_tried_by_opening_an_idle_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawned: Arc<Mutex<Vec<AgentSpec>>> = Arc::default();
+        let hub = Hub::start(HubConfig {
+            providers: vec![Arc::new(FakeProvider {
+                name: "idle",
+                of: None,
+                label: "Gemini",
+                spawned: spawned.clone(),
+            })],
+            store: dir.path().join("board.json"),
+            default_cwd: dir.path().display().to_string(),
+        });
+        let mut f = Fixture {
+            updates: hub.subscribe(),
+            hub,
+            dir,
+            spawned: spawned.clone(),
+            on_codex: Arc::default(),
+        };
+        let stub = crate::local::served::stub::at_address(vec![crate::local::served::stub::tool(
+            "list_issues",
+            "Lists issues.",
+        )]);
+        let Transport::Http { url, .. } = &stub.transport else {
+            unreachable!()
+        };
+        let script = crate::local::served::stub::script(f.dir.path());
+        f.save(None, at("tracker", url, Some("k3y")));
+        f.save(
+            None,
+            running("notes", &format!("sh {}", script.display()), Some("k3y")),
+        );
+        f.save(None, at("wrong", "http://127.0.0.1:1/mcp", None));
+        f.save(None, at("blocked", url, Some("k3y")));
+        let servers = f
+            .servers(|servers| servers.len() == 4 && servers.iter().all(|server| !server.checking))
+            .await;
+        let check = |name: &str| {
+            let server = servers
+                .iter()
+                .find(|server| server.server.name == name)
+                .unwrap();
+            assert_eq!(server.checks.len(), 1, "{server:?}");
+            assert!(!server.checks[0].untried);
+            server.checks[0].clone()
+        };
+        assert_eq!(check("tracker").tools, ["list_issues"]);
+        assert_eq!(check("tracker").problem, None);
+        assert!(!check("notes").tools.is_empty(), "{:?}", check("notes"));
+        assert_eq!(check("notes").problem, None);
+        let wrong = check("wrong").problem.unwrap();
+        assert!(wrong.starts_with("It could not be reached: "), "{wrong}");
+        assert_eq!(
+            check("blocked").problem.as_deref(),
+            Some("Gemini's app never asked for it.")
+        );
     }
 
     #[tokio::test(start_paused = true)]

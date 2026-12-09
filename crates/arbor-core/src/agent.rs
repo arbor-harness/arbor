@@ -647,12 +647,30 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Open a session of this CLI with `servers`, as an agent's is opened, and send it nothing:
+    /// no model is asked anything. For a CLI whose agents reach the person's servers at
+    /// addresses of the application's, which sees there whether the CLI's app asks each for
+    /// its tools. The session is closed and the CLI stopped once `asked` is done, or after a
+    /// short wait for it. The answer is why no session could be opened, if none could. `None`
+    /// if this CLI has no way to do so. Must be called from within a Tokio runtime.
+    fn open_unprompted(
+        &self,
+        _servers: &[ToolServer],
+        _cwd: &std::path::Path,
+        _asked: Pin<Box<dyn Future<Output = ()> + Send>>,
+    ) -> Option<crate::agent::Opening> {
+        None
+    }
+
     /// The CLI's own way of signing in, for running on the person's behalf: it opens their
     /// browser and waits there until they are done. `None` if this CLI has no such thing.
     fn sign_in(&self) -> Option<SignInCommand> {
         None
     }
 }
+
+/// A session being opened that nothing is said in: why none was, if none was.
+pub type Opening = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
 /// How a CLI's workers come by their model and effort.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

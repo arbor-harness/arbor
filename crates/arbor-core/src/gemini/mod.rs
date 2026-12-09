@@ -12,7 +12,7 @@ mod follow;
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,6 +23,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
+use crate::agent::ToolServer;
 use crate::agent::{
     AgentCommand, AgentHandle, AgentSpec, ModelChoice, PermissionMode, PermissionSwitch, Provider,
     ProviderInfo, ProviderStatus, Role, SignInCommand, SpawnError, Stage, WorkerModels,
@@ -37,6 +38,10 @@ const FOLLOW_EVERY: Duration = Duration::from_millis(700);
 
 /// How long the CLI gets to say whether anyone is signed in, and then which models it has.
 const DESCRIBE_DEADLINE: Duration = Duration::from_secs(20);
+/// How long a try of the tool servers may take in all, and how long the CLI is given to ask
+/// for the ones it has not, once its session is open. It asks within a second or two.
+const TRY_DEADLINE: Duration = Duration::from_secs(40);
+const ASK_GRACE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone)]
 pub struct Gemini {
@@ -216,9 +221,38 @@ impl Provider for Gemini {
     }
 
     // There is no `check_servers`: Antigravity starts the servers a session is opened with
-    // and says nothing of how that went, so it has no way to say. Neither its answers, nor its
-    // log, nor `agy mcp list` tell a server that started from one that did not (1.5.23). The
-    // hub says so of each server, in place of what a try would have found.
+    // and says nothing of how that went. Neither its answers, nor its log, nor `agy mcp list`
+    // tell a server that started from one that did not (1.5.23). But it asks each for its
+    // tools as the session opens, before any prompt (1.5.27), and its agents are given the
+    // servers at addresses of the application's, where that asking is seen. So a session is
+    // opened and sent nothing: an idle one uses none of the subscription.
+    fn open_unprompted(
+        &self,
+        servers: &[ToolServer],
+        cwd: &Path,
+        asked: Pin<Box<dyn Future<Output = ()> + Send>>,
+    ) -> Option<crate::agent::Opening> {
+        let mut command = self.server();
+        // What it logs as it goes is not read here, and unread it would fill up and stop it.
+        command
+            .arg("--process-per-session")
+            .current_dir(cwd)
+            .stderr(Stdio::null());
+        let servers: Vec<Value> = servers.iter().map(decode::GivenServer::told_of).collect();
+        let cwd = cwd.display().to_string();
+        let binary = self.binary.display().to_string();
+        Some(Box::pin(async move {
+            let mut child = command
+                .spawn()
+                .map_err(|error| format!("`{binary}` could not be started: {error}."))?;
+            let opened = timeout(TRY_DEADLINE, open_idle(&mut child, servers, cwd, asked)).await;
+            // Its input is closed by now, which is how it is told to go.
+            terminate(&mut child).await;
+            // Out of time with a server slow to answer: what was asked for by then stands.
+            opened.unwrap_or(Ok(()))
+        }))
+    }
+
     fn takes_servers(&self) -> bool {
         true
     }
@@ -615,6 +649,80 @@ async fn ask_about(mut child: Child) -> Option<Found> {
     Some(Found { version, signed_in })
 }
 
+/// Open a session with `servers` and send it nothing, until `asked` is done or a short wait
+/// for it is over, then close it. Why no session was opened, if none was.
+async fn open_idle(
+    child: &mut Child,
+    servers: Vec<Value>,
+    cwd: String,
+    asked: Pin<Box<dyn Future<Output = ()> + Send>>,
+) -> Result<(), String> {
+    let gone = || "Antigravity stopped before it opened a session.".to_owned();
+    let mut stdin = child.stdin.take().ok_or_else(gone)?;
+    let mut lines = BufReader::new(child.stdout.take().ok_or_else(gone)?).lines();
+    let mut answer = async |stdin: &mut ChildStdin, id: u64, method: &str, params: Value| {
+        write_line(
+            stdin,
+            &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+        )
+        .await
+        .ok()?;
+        while let Some(line) = lines.next_line().await.ok()? {
+            let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if message["id"].as_u64() == Some(id) && message.get("method").is_none() {
+                return Some(message);
+            }
+        }
+        None
+    };
+    let hello = answer(
+        &mut stdin,
+        1,
+        "initialize",
+        json!({
+            "protocolVersion": 1,
+            "clientCapabilities": {},
+            "clientInfo": { "name": "arbor", "title": "Arbor", "version": env!("CARGO_PKG_VERSION") },
+        }),
+    )
+    .await
+    .ok_or_else(gone)?;
+    let can = &hello["result"]["agentCapabilities"];
+    if ![&can["mcpCapabilities"], &can["mcp_capabilities"]]
+        .iter()
+        .any(|mcp| mcp["http"].as_bool().unwrap_or(false))
+    {
+        return Err(
+            "This Antigravity CLI does not take tool servers from the application running it. \
+             Updating Antigravity should put that right."
+                .to_owned(),
+        );
+    }
+    // It asks the servers for their tools before it answers this.
+    let opened = answer(
+        &mut stdin,
+        2,
+        "session/new",
+        json!({ "cwd": cwd, "mcpServers": servers }),
+    )
+    .await
+    .ok_or_else(gone)?;
+    if let Some(why) = opened["error"]["message"].as_str() {
+        return Err(format!("Antigravity opened no session: {why}"));
+    }
+    let _ = timeout(ASK_GRACE, asked).await;
+    if let Some(session) = opened["result"]["sessionId"].as_str() {
+        let closing = json!({
+            "jsonrpc": "2.0", "id": 3, "method": "session/close",
+            "params": { "sessionId": session },
+        });
+        let _ = write_line(&mut stdin, &closing).await;
+    }
+    Ok(())
+}
+
 async fn run(
     mut child: Child,
     mut stdin: ChildStdin,
@@ -811,6 +919,47 @@ mod tests {
         ] {
             assert_eq!(minutes_in(name), minutes, "{name}");
         }
+    }
+
+    /// Against the real CLI, signed in: `cargo test -p arbor-core --lib -- --ignored idle`.
+    #[tokio::test]
+    #[ignore = "starts the Antigravity CLI"]
+    async fn an_idle_session_asks_every_server_for_its_tools() {
+        use crate::agent::Transport;
+        use crate::local::served::stub;
+        let dir = tempfile::tempdir().unwrap();
+        let (folds, _task) = crate::fold::Folds::serve(reqwest::Client::new()).unwrap();
+        let mut wrong = stub::at_address(Vec::new());
+        wrong.name = "wrong".to_owned();
+        wrong.transport = Transport::Http {
+            url: "http://127.0.0.1:1/mcp".to_owned(),
+            headers: Vec::new(),
+        };
+        let servers = vec![
+            stub::at_address(vec![stub::tool("list_issues", "Lists issues.")]),
+            stub::server(dir.path(), "notes", false),
+            wrong,
+        ];
+        let mut given = folds.take("t0ken", servers, dir.path().to_owned(), 0);
+        // One the CLI is sent to where nothing listens: it cannot ask.
+        let mut blocked = given[0].clone();
+        blocked.name = "blocked".to_owned();
+        blocked.transport = Transport::Http {
+            url: "http://127.0.0.1:1/0/mcp".to_owned(),
+            headers: Vec::new(),
+        };
+        given.push(blocked);
+        let began = std::time::Instant::now();
+        let opened = Gemini::default()
+            .open_unprompted(&given, dir.path(), Box::pin(folds.all_asked("t0ken")))
+            .unwrap()
+            .await;
+        let found = folds.found("t0ken").await;
+        println!("{opened:?} after {:?}: {found:?}", began.elapsed());
+        assert_eq!(opened, Ok(()));
+        assert_eq!(found[0], Some(Ok(vec!["list_issues".to_owned()])));
+        assert!(matches!(&found[1], Some(Ok(tools)) if !tools.is_empty()));
+        assert!(matches!(&found[2], Some(Err(_))));
     }
 
     #[test]

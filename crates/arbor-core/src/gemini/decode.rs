@@ -59,6 +59,11 @@ pub(crate) struct GivenServer {
 }
 
 impl GivenServer {
+    /// What the CLI is sent of `server` when a session is opened.
+    pub(super) fn told_of(server: &ToolServer) -> Value {
+        Self::of(server).told
+    }
+
     fn of(server: &ToolServer) -> Self {
         let pairs = |pairs: &[(String, String)]| -> Vec<Value> {
             pairs
