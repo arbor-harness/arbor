@@ -75,6 +75,7 @@ Everything else, including running from source and how releases are made, is in
 - [What has been tried, and what has not](#what-has-been-tried-and-what-has-not)
 - [How your subscriptions are used](#how-your-subscriptions-are-used)
 - [Build from source](#build-from-source)
+- [Security](#security)
 - [License](#license)
 
 ## Your subscriptions, not API prices
@@ -461,6 +462,11 @@ npm run tauri build    # builds Arbor.app (macOS) or a .deb / AppImage (Linux)
 Code layout and tests: [docs/development.md](docs/development.md).
 
 </details>
+
+## Security
+
+Found a flaw? Please report it privately, not in a public issue: [SECURITY.md](SECURITY.md) says how,
+and what Arbor does and does not protect against.
 
 ## License
 
