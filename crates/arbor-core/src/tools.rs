@@ -68,16 +68,19 @@ pub(crate) type Callers<Caller> = Arc<Mutex<HashMap<String, Caller>>>;
 
 struct Server<Caller> {
     tools: Vec<ToolSpec>,
+    /// Whether a caller is offered the tool of a name: one it is not is not listed for it.
+    offered: fn(&Caller, &str) -> bool,
     callers: Callers<Caller>,
     calls: mpsc::UnboundedSender<ToolCall<Caller>>,
 }
 
-/// Start serving `tools` on the loopback address, at `port` or with 0 at any free one. Returns
-/// the URL callers should be given and the task doing the serving. Must be called within a
-/// Tokio runtime.
+/// Start serving `tools` on the loopback address, at `port` or with 0 at any free one. Each
+/// caller is listed those `offered` says are for it. Returns the URL callers should be given
+/// and the task doing the serving. Must be called within a Tokio runtime.
 pub(crate) fn serve<Caller>(
     port: u16,
     tools: Vec<ToolSpec>,
+    offered: fn(&Caller, &str) -> bool,
     callers: Callers<Caller>,
     calls: mpsc::UnboundedSender<ToolCall<Caller>>,
 ) -> std::io::Result<(String, JoinHandle<()>)>
@@ -90,6 +93,7 @@ where
     let listener = tokio::net::TcpListener::from_std(listener)?;
     let server = Arc::new(Server {
         tools,
+        offered,
         callers,
         calls,
     });
@@ -151,7 +155,7 @@ where
         }
         "ping" => json!({}),
         "tools/list" => json!({
-            "tools": server.tools.iter().map(|tool| json!({
+            "tools": server.tools.iter().filter(|tool| (server.offered)(&caller, tool.name)).map(|tool| json!({
                 "name": tool.name,
                 "description": tool.description,
                 "inputSchema": tool.input,
@@ -242,7 +246,7 @@ pub(crate) mod tests {
             description: "Says it back.",
             input: json!({ "type": "object" }),
         }];
-        serve(0, tools, callers, calls).unwrap().0
+        serve(0, tools, |_, _| true, callers, calls).unwrap().0
     }
 
     const AUTH: (&str, &str) = ("Authorization", "Bearer good-token");

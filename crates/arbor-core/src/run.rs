@@ -147,14 +147,15 @@ impl Run {
             match (record, &mut restored) {
                 (
                     Record::Launched {
+                        team,
                         stages,
                         resumed: true,
                         prompt,
-                        ..
                     },
                     Some(run),
                 ) => {
                     run.prompt = prompt;
+                    run.tree.plan_from(&AgentTree::new(root_title, &team));
                     // The agents before these never said goodbye if the application died
                     // under them.
                     run.end_unannounced();
@@ -260,7 +261,9 @@ impl Run {
     /// The same session goes on with new agents and the conversation it had: taken over from
     /// `earlier`, which is what they are continuing.
     pub fn continue_from(&mut self, earlier: Self) {
-        self.tree = earlier.tree;
+        // Workers its team has been given since are in the picture before they have work.
+        let team = std::mem::replace(&mut self.tree, earlier.tree);
+        self.tree.plan_from(&team);
         if earlier.plan.stages() == self.plan.stages() {
             self.plan = earlier.plan;
         }

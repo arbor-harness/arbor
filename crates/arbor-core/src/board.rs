@@ -198,6 +198,11 @@ pub struct Card {
     /// What its agents work until it is met, if the person set that: see [`crate::goal`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<Goal>,
+    /// What its architect had found out when it laid the rest of the work out for itself,
+    /// which the workers of that team are told from their start. `None` for a team the
+    /// person set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<String>,
     /// Whether its agents are to work in a copy of the project of their own, rather than in
     /// its folder beside whatever else is at work there. So for every feature made since
     /// features were all given one; not for one made before that, which goes on working where
@@ -632,6 +637,7 @@ impl Board {
             started_from: None,
             ticket: tidy_ticket(draft.ticket),
             goal: None,
+            found: None,
             own_copy: true,
             copy: None,
             schedule: None,

@@ -1,15 +1,29 @@
 //! The library of agents as the running application has it: saving and removing them, and
 //! staffing a feature's team from the ones it uses.
 
-use super::{Card, State};
+use super::{Card, State, layout};
 use crate::library::{self, AgentDraft};
 
 impl State {
     /// `card` with the team it is started with: its own workers, and the agents it uses from
     /// the library as they stand there now.
     pub(super) fn staffed(&self, card: &Card) -> Card {
+        let mut team = library::staffed(&card.team, &self.board.agents);
+        // Laid out by its architect: each worker starts from what the architect knew by then.
+        if let Some(found) = card
+            .found
+            .as_deref()
+            .filter(|found| !found.trim().is_empty())
+        {
+            let found = layout::for_a_worker(found);
+            for worker in &mut team.workers {
+                worker.instructions = format!("{}\n\n{found}", worker.instructions.trim())
+                    .trim()
+                    .to_owned();
+            }
+        }
         Card {
-            team: library::staffed(&card.team, &self.board.agents),
+            team,
             ..card.clone()
         }
     }

@@ -16,6 +16,10 @@ use crate::event::{AgentEvent, PermissionRequest};
 /// The tool an architect hands such a worker a task with.
 pub const TOOL: &str = "hand_to_worker";
 
+/// The tool an architect that was given no team lays the rest of its work out with: a team
+/// and the stages it works in, which its agents are then started again as.
+pub const LAY_OUT: &str = "lay_out_work";
+
 /// How long one task may take before the architect is told the worker did not finish.
 pub const DEADLINE_SECS: u64 = 45 * 60;
 
@@ -111,12 +115,16 @@ fn models_told(models: &[ModelChoice]) -> String {
 /// that is known. `own` is the other models of its own CLI that a helper of that CLI can be
 /// started on, empty when its helpers run on whatever it runs on. `others` is the CLIs besides
 /// its own that are ready for work. `local` says whether it is also told of local models.
+/// `lay_out` says whether it may lay the rest of the work out as a team in stages, with
+/// [`LAY_OUT`]: then it is told to look first, only far enough to judge the size of the work,
+/// and to choose between finishing alone, handing a piece on, and laying the rest out.
 /// `None` when there is nothing cheaper or other than itself to bring in.
 pub fn on_your_own(
     runs_on: Option<&str>,
     own: &[ModelChoice],
     others: &[Offered],
     local: bool,
+    lay_out: bool,
 ) -> Option<String> {
     if own.is_empty() && others.is_empty() {
         return None;
@@ -128,7 +136,18 @@ pub fn on_your_own(
          You are the most costly thing at work here: every file you read and every command \
          whose output you read is paid for at your price. But a helper is not free: it starts \
          knowing nothing and reads its own way in, and you pay for the brief you write, the \
-         report you read and the mending of what it got wrong. So weigh each piece.\n\nDo it \
+         report you read and the mending of what it got wrong. So weigh each piece.",
+    );
+    if lay_out {
+        brief.push_str(
+            "\n\nLook first, and only enough to judge the size of the work: what is asked, \
+             and the few files that show how much there is to it. Then choose one of three. \
+             Finish it yourself, which is the usual choice. Hand a piece of it to a helper. Or \
+             lay the rest of it out as a team that works in stages.",
+        );
+    }
+    brief.push_str(
+        "\n\nDo it \
          yourself when it is small, or when you already hold what it needs: an answer to a \
          question, a lookup whose place you know, a change to a file or two, a fix you have \
          already worked out, anything of a few steps. Most small requests need no helper at \
@@ -141,6 +160,22 @@ pub fn on_your_own(
          but the brief you write, so make it complete. ",
     );
     brief.push_str(crate::forward::ALONE);
+    if lay_out {
+        brief.push_str(&format!(
+            "\n\nLay the rest out only when the work is large and a wrong result would be \
+             costly. Stages give such work an order the person can see, a review that has to \
+             see the final work, and a limit on how often it is sent back. They cost your \
+             agents being started again and a brief for every worker, which nothing small is \
+             worth. To do it, call the {LAY_OUT} tool of the arbor tools (look it up by that \
+             name if it is not among your tools yet) with one of the person's workflows by \
+             its name, or with workers and stages of your own, and then end your turn: Arbor \
+             starts your agents again as that team in this same conversation, and tells you \
+             when it is there. Lay out only what is left to do, so that no stage repeats what \
+             you have already found out, and give what you found in `learned`, which every \
+             worker is handed. Put cheaper models than yours on the workers. Not while a \
+             helper is still at work."
+        ));
+    }
     brief.push_str("\n\nWhat there is, cheapest first:\n");
     if local {
         brief.push_str(
@@ -371,7 +406,7 @@ mod tests {
             default_effort: None,
         };
         // Nothing cheaper and nothing else: nothing to say.
-        assert_eq!(on_your_own(Some("big"), &[], &[], true), None);
+        assert_eq!(on_your_own(Some("big"), &[], &[], true, true), None);
 
         let own = [model("small", Some("Fast, for simple tasks."), false)];
         let others = [Offered {
@@ -379,7 +414,7 @@ mod tests {
             label: "Codex".into(),
             models: vec![model("gpt-big", None, true)],
         }];
-        let told = on_your_own(Some("big"), &own, &others, true).unwrap();
+        let told = on_your_own(Some("big"), &own, &others, true, false).unwrap();
         assert!(told.starts_with("Help you can bring in."), "{told}");
         assert!(
             told.contains("to spend less of their subscriptions"),
@@ -413,16 +448,43 @@ mod tests {
 
         // A CLI whose helpers run on what it runs on is not read out models of its own, and
         // with no other provider there is no tool to tell of.
-        let told = on_your_own(None, &[], &others, false).unwrap();
+        let told = on_your_own(None, &[], &others, false, false).unwrap();
         assert!(
             !told.contains("local model") && !told.contains("cheaper model than"),
             "{told}"
         );
-        let told = on_your_own(None, &own, &[], false).unwrap();
+        let told = on_your_own(None, &own, &[], false, false).unwrap();
         assert!(
             told.contains("a cheaper model than yours,") && !told.contains("hand_to_worker"),
             "{told}"
         );
+        // Nothing is said of laying the work out to one that may not.
+        assert!(
+            !told.contains(LAY_OUT) && !told.contains("Look first"),
+            "{told}"
+        );
+
+        // One that may is told to look only far enough to judge the size of the work, that
+        // finishing alone is the usual choice, and when and how to lay the rest out.
+        let told = on_your_own(None, &own, &[], false, true).unwrap();
+        let order = [
+            "Look first, and only enough to judge the size of the work",
+            "Finish it yourself, which is the usual choice.",
+            "Do it yourself when it is small",
+            "Hand a piece on when it is large",
+            "Lay the rest out only when the work is large and a wrong result would be costly.",
+            "call the lay_out_work tool of the arbor tools",
+            "Lay out only what is left to do",
+            "Put cheaper models than yours on the workers.",
+            "What there is, cheapest first:",
+        ];
+        let mut from = 0;
+        for part in order {
+            let at = told[from..]
+                .find(part)
+                .unwrap_or_else(|| panic!("{part}: {told}"));
+            from += at;
+        }
     }
 
     #[test]

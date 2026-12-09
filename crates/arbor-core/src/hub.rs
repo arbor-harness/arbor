@@ -60,6 +60,7 @@ mod archive;
 mod chat;
 mod goals;
 mod jobs;
+mod layout;
 mod local;
 mod setup_tools;
 mod workflows;
@@ -892,7 +893,7 @@ impl Hub {
         let (tool_calls, tool_inbox) = mpsc::unbounded_channel();
         let agent_tools = tool_specs(false);
         let (tool_url, tool_server) =
-            match tools::serve(0, agent_tools, callers.clone(), tool_calls.clone()) {
+            match tools::serve(0, agent_tools, offered, callers.clone(), tool_calls.clone()) {
                 Ok((url, task)) => (Some(url), Some(task)),
                 Err(error) => {
                     warnings.push(format!(
@@ -1416,13 +1417,20 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
     ];
     specs.extend(setup_tools::specs());
     if outside {
-        // What belongs to a feature's own agents: its notes, and its local helpers.
+        // What belongs to a feature's own agents: its notes, its local helpers and its layout.
         specs.retain(|spec| {
             !matches!(spec.name, "note_progress" | "note_shipped" | goal::TOOL)
                 && spec.name != local::TOOL
+                && spec.name != layout::TOOL
         });
     }
     specs
+}
+
+/// Whether `caller` is listed the tool called `name`: laying the work out is for an architect
+/// that was given no team, and no other is shown it.
+fn offered(caller: &Caller, name: &str) -> bool {
+    name != layout::TOOL || caller.lays_out
 }
 
 /// Read the board, or start an empty one and say why. A file that cannot be understood is
@@ -1471,6 +1479,8 @@ struct Caller {
     generation: u64,
     /// A copy made to answer a question may not go on to ask questions itself.
     may_ask: bool,
+    /// An architect that was given no team, and may lay the work out for itself.
+    lays_out: bool,
 }
 
 /// A question from one session to another that is still being answered.
@@ -1646,6 +1656,9 @@ struct Tracked {
     outside_started: u64,
     /// What the architect is waiting on for the feature's goal.
     goal_wait: goals::GoalWait,
+    /// Its architect laid the work out itself, and has yet to be told that the team is there:
+    /// that is said once its agents have been started again as that team.
+    laid_out: bool,
 }
 
 impl Tracked {
@@ -1665,6 +1678,7 @@ impl Tracked {
             outside: HashMap::new(),
             outside_started: 0,
             goal_wait: goals::GoalWait::No,
+            laid_out: false,
         }
     }
 
@@ -2365,6 +2379,7 @@ impl State {
             let served = tools::serve(
                 own.port,
                 tool_specs(true),
+                offered,
                 self.callers.clone(),
                 self.tool_calls.clone(),
             );
@@ -2401,6 +2416,7 @@ impl State {
                 card: OUTSIDE,
                 generation: 0,
                 may_ask: true,
+                lays_out: false,
             },
         );
     }
@@ -2863,11 +2879,6 @@ impl State {
 
         self.generation += 1;
         let generation = self.generation;
-        let caller = Caller {
-            card: id,
-            generation,
-            may_ask: true,
-        };
         // The workers that run on another provider than the team's, each with what people
         // call that provider. They are the application's to run, through a tool of its own.
         let mut elsewhere = Vec::new();
@@ -2909,15 +2920,24 @@ impl State {
             };
             elsewhere.push((role.clone(), theirs.label().to_owned()));
         }
+        // With no team set up for it, the architect brings in what help it sees fit, and that
+        // may be a worker on another provider that is ready for work.
+        let alone = spec.team.is_empty() && elsewhere.is_empty();
+        // Such an architect may also lay the rest of the work out for itself. Not one whose
+        // stages the person set, nor a local model that leads.
+        let lays_out = alone && spec.stages.is_empty() && lead_model.is_none();
+        let caller = Caller {
+            card: id,
+            generation,
+            may_ask: true,
+            lays_out,
+        };
         // A chat is given none of Arbor's tools: it has no feature to keep notes on or to
         // bring help in for.
         let mut own = match card.chat {
             true => None,
             false => self.tool_server_for(caller).map(|(server, _)| server),
         };
-        // With no team set up for it, the architect brings in what help it sees fit, and that
-        // may be a worker on another provider that is ready for work.
-        let alone = spec.team.is_empty() && elsewhere.is_empty();
         let others: Vec<outside::Offered> = if alone && own.is_some() {
             self.providers
                 .iter()
@@ -3027,8 +3047,14 @@ impl State {
                     .cloned()
                     .collect()
             };
-            outside::on_your_own(runs_on.as_deref(), &cheaper, &others, !local.is_empty())
-                .unwrap_or_default()
+            outside::on_your_own(
+                runs_on.as_deref(),
+                &cheaper,
+                &others,
+                !local.is_empty(),
+                lays_out,
+            )
+            .unwrap_or_default()
         } else {
             String::new()
         };
@@ -3075,6 +3101,15 @@ impl State {
         spec.instructions = Some(told.trim().to_owned()).filter(|told| !told.is_empty());
         // Word for word what the adapter hands the CLI, for the person to read.
         let prompt = provider.brief(&spec);
+        // What that says of the team alone, for an architect that laid the work out in the
+        // middle of a conversation its CLI does not brief again.
+        let of_the_team = match provider.briefs_again() {
+            true => None,
+            false => provider.brief(&AgentSpec {
+                instructions: Some(format!("{elsewhere}\n\n{forward}")),
+                ..spec.clone()
+            }),
+        };
 
         let (mut run, events) = Run::start(provider.as_ref(), &spec, ROOT_TITLE);
         // Moving to a provider that cannot be started must not cost what was said so far,
@@ -3109,6 +3144,9 @@ impl State {
             (true, Some(mut previous)) if run.is_live() => {
                 let switched = previous.switch == Switch::Stopping;
                 let held = std::mem::take(&mut previous.held);
+                // Its architect laid the work out, and is told that this is now how it is.
+                let laid_out = std::mem::take(&mut previous.laid_out)
+                    .then(|| layout::handover(of_the_team.as_deref()));
                 // What it has not been given yet belongs before what comes now.
                 self.keep(id, &mut previous.run);
                 // If it was cut off in the middle of work, it is told what was under way,
@@ -3137,10 +3175,22 @@ impl State {
                         );
                     }
                     Some(told) => {
+                        let told = match &laid_out {
+                            Some(laid_out) => format!("{laid_out}\n\n{told}"),
+                            None => told,
+                        };
                         run.remind(
                             &told,
                             "Continuing this conversation. Arbor told the architect what was cut \
                              off, so that it picks the work up from there.",
+                        );
+                    }
+                    None if laid_out.is_some() => {
+                        run.remind(
+                            &laid_out.unwrap_or_default(),
+                            "The agents are back, as the team the architect laid out. Arbor \
+                             told it to carry on with the work under that. The conversation \
+                             carries on from where it was.",
                         );
                     }
                     None if switched => run.notice(
@@ -3654,7 +3704,9 @@ impl State {
                 "Arbor told the architect it has reached the limit on going back.",
             );
         }
-        let mut handed_over = handed_over(&tracked.run);
+        // An architect that laid the work out ended its turn to be given its team, not to hand
+        // anything over.
+        let mut handed_over = handed_over(&tracked.run) && !tracked.laid_out;
         if handed_over {
             handed_over = match tracked.run.plan.handed_over() {
                 Gate::Open => true,
@@ -4696,6 +4748,7 @@ impl State {
             }
             "ask_session" => return self.ask_session(caller, arguments, call.reply),
             outside::TOOL => return self.hand_to_worker(caller, arguments, call.reply),
+            layout::TOOL => self.lay_out(caller, arguments),
             local::TOOL => return self.local_task(caller, arguments, call.reply),
             "add_feature" | "update_feature" | "move_feature" | "message_feature"
                 if !caller.may_ask =>
@@ -5803,6 +5856,7 @@ impl State {
             card: target.id,
             generation: 0,
             may_ask: false,
+            lays_out: false,
         };
         // The application's own tools only. The servers the person set up are for agents at
         // work: a copy made to answer a question is to change nothing, anywhere.
@@ -6699,6 +6753,7 @@ mod tests {
     mod chat;
     mod goals;
     mod images;
+    mod layout;
     mod local_lead;
     mod local_models;
     mod moving_providers;
@@ -6770,6 +6825,10 @@ mod tests {
         // As the real ones differ: the first changes an architect's model under it and fixes
         // its workers' when it starts, the second is told its workers' and does neither.
         fn switches_live(&self) -> bool {
+            self.kind() == "claude"
+        }
+
+        fn briefs_again(&self) -> bool {
             self.kind() == "claude"
         }
 

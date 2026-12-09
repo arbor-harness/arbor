@@ -99,6 +99,27 @@ impl AgentTree {
         tree
     }
 
+    /// Give this tree a planned node for each role `team` plans that it has none for: its
+    /// team was changed, and its conversation goes on.
+    pub fn plan_from(&mut self, team: &Self) {
+        for &planned in &team.nodes[ROOT].children {
+            let from = &team.nodes[planned];
+            let known = self.nodes[ROOT]
+                .children
+                .iter()
+                .any(|&child| self.nodes[child].role == from.role);
+            if from.state != NodeState::Planned || known {
+                continue;
+            }
+            let mut node = Node::new(&from.title, NodeState::Planned);
+            node.role.clone_from(&from.role);
+            node.model.clone_from(&from.model);
+            node.description.clone_from(&from.description);
+            let at = self.nodes[ROOT].children.len();
+            self.insert(ROOT, at, node);
+        }
+    }
+
     pub fn nodes(&self) -> &[Node] {
         &self.nodes
     }

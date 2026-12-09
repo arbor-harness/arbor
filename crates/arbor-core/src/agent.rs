@@ -593,6 +593,13 @@ pub trait Provider: Send + Sync {
             .map(str::to_owned)
     }
 
+    /// Whether an agent that picks a conversation up again is told what [`Provider::brief`]
+    /// says afresh. Otherwise the conversation carries what it was told when it began, and a
+    /// team it was given since has to be said in the conversation itself.
+    fn briefs_again(&self) -> bool {
+        false
+    }
+
     /// Find out what this provider's CLI offers on this machine right now: whether it is
     /// installed and logged in, and which models it has. This runs the CLI, so it takes a
     /// moment. Must be called from within a Tokio runtime.

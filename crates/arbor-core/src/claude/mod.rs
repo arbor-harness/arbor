@@ -796,6 +796,11 @@ impl Provider for ClaudeCode {
         architect_brief(&spec.team, &spec.stages, spec.instructions.as_deref())
     }
 
+    // Its brief and its sub-agents are arguments of the process, given each time it starts.
+    fn briefs_again(&self) -> bool {
+        true
+    }
+
     fn switches_live(&self) -> bool {
         true
     }

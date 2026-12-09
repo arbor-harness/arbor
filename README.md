@@ -529,6 +529,20 @@ provider that is ready, with that provider's models. It names the provider, and 
 the usual one will do, when it hands the task over. So a Claude architect working alone can ask
 Codex to review what it wrote. An architect with a team uses the workers you gave it.
 
+Such an architect can also lay the rest of the work out for itself, in the middle of the
+conversation. It looks first, only far enough to judge the size of the work, and then finishes
+it alone (the usual choice), hands a piece to a helper, or, when the work is large and a wrong
+result would be costly, sets its own feature a team with stages: one of your workflows by name,
+or workers and stages of its own, on cheaper models than its own, for what is still to do. A
+notice in its terminal says that it did and why. Its agents are started again as that team once
+none of them is in the middle of anything, in the same conversation and the same terminal, and
+from there the feature is one with stages like any other: they show in the tree, the review has
+to see the final work before the card moves to *Review*, and going back is limited. What it had
+found out by then goes to every worker with its instructions. The layout is that feature's
+alone, and nothing is added to your workflows. One that cannot be used is refused with the
+reason and the architect carries on alone. A feature you gave a team or a workflow is never
+changed this way.
+
 What to know before leaning on it:
 
 - The worker starts fresh for every task. It knows only what the architect writes in the task.
@@ -654,6 +668,7 @@ these tools, with nothing to set up, and uses them without asking:
 | `move_feature` | Move a feature between columns, as dragging does: out of the backlog starts its agents, to done or back to the backlog stops them. |
 | `message_feature` | Say something to another feature's architect, in its own conversation. |
 | `list_sessions`, `ask_session` | Ask another session a question: see above. |
+| `lay_out_work` | For an architect that was given no team only: set its own feature a team with stages, by one of your workflows or of its own design, and go on as that team in the same conversation. |
 | `note_progress`, `note_shipped` | Keep the feature's own note of where its work stands, and links to what it shipped. |
 | `goal_status` | Say that the feature's [goal](#goals) is met, with what shows it, or that it cannot be gone on with without you. |
 | `list_models` | What agents can run on here: each provider, whether it is ready, its models and the effort levels each takes. And the [local models](#local-models) you set up: what each is called, how much it can be trusted with, what you said it is for, and whether it is ready. |

@@ -152,6 +152,11 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         parts[name] = of.clone();
         parts
     };
+    // A team an architect lays out for its own feature is made of the same parts.
+    let (own_workers, own_stages) = (
+        workflow_parts["workers"]["items"].clone(),
+        workflow_parts["stages"]["items"].clone(),
+    );
 
     vec![
         ToolSpec {
@@ -321,6 +326,35 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                           once it is done.",
             input: one("schedule", &schedule),
         },
+        ToolSpec {
+            name: super::layout::TOOL,
+            description: "Lay out the rest of your own feature's work as a team that works in \
+                          stages, when the person left it to you what help the work needs. \
+                          Only for work that is large and where a wrong result would be \
+                          costly: stages give it an order the person can see, a review that \
+                          has to see the final work, and a limit on going back. Never for \
+                          work you can finish yourself. Give either the name of one of the \
+                          person's workflows, or workers and stages of your own, such as \
+                          Build then Review with Review going back to Build. Lay out only \
+                          what is left to do, and put cheaper models than yours on the \
+                          workers. Not while a helper of yours is still at work. Arbor then \
+                          starts your agents again as that team, in this same conversation, \
+                          once nothing is under way, so end your turn straight after the \
+                          call. A layout that cannot be used is refused with the reason, and \
+                          you carry on without one. The layout is this feature's only.",
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "why": { "type": "string", "description": "In a sentence, why this work needs laying out. The person reads it." },
+                    "workflow": { "type": "string", "description": "One of the person's workflows, by its name, from list_workflows, to lay the work out by. In place of workers and stages." },
+                    "workers": { "type": "array", "description": "The workers you hand tasks to, each on the cheapest model that can do its part (list_models has them).", "items": own_workers },
+                    "stages": { "type": "array", "description": "The order of work: the stages follow one another, and the workers of one stage work side by side. Only what is still to do.", "items": own_stages },
+                    "learned": { "type": "string", "description": "What you have found out so far that the workers need: the files that matter with their paths, the line numbers, how the parts connect, and what is decided. Every worker is given it with its instructions, so that none finds it out again." },
+                },
+                "required": ["why"],
+                "additionalProperties": false,
+            }),
+        },
     ]
 }
 
@@ -378,7 +412,7 @@ const MODEL_NEEDS_PROVIDER: &str = "A model's name means something to one CLI on
 
 /// The stages in `given`, if it lists any. `were` are the stages there were, whose places in
 /// the person's picture of the team are kept by name.
-fn stages_in(given: &Value, were: &[Stage]) -> Result<Option<Vec<Stage>>, String> {
+pub(super) fn stages_in(given: &Value, were: &[Stage]) -> Result<Option<Vec<Stage>>, String> {
     let list = match given {
         Value::Null => return Ok(None),
         Value::Array(list) => list,
@@ -718,7 +752,7 @@ impl State {
     }
 
     /// The same, of everyone in a team.
-    fn team_notes(&self, team: &TeamDesign) -> Vec<String> {
+    pub(super) fn team_notes(&self, team: &TeamDesign) -> Vec<String> {
         let mut notes: Vec<String> = self
             .model_note(
                 &team.provider,
@@ -1047,7 +1081,7 @@ impl State {
     // ---------------------------------------------------------------- workflows
 
     /// The workflow a tool was pointed at, by its name or its id.
-    fn workflow_named(&self, named: &Value) -> Result<&Workflow, String> {
+    pub(super) fn workflow_named(&self, named: &Value) -> Result<&Workflow, String> {
         let workflows = &self.board.workflows;
         let name = named.as_str().map(str::trim);
         let found = name
@@ -1116,7 +1150,7 @@ impl State {
     }
 
     /// The workers in `given`, if it lists any.
-    fn workers_in(&self, given: &Value) -> Result<Option<Vec<Role>>, String> {
+    pub(super) fn workers_in(&self, given: &Value) -> Result<Option<Vec<Role>>, String> {
         let list = match given {
             Value::Null => return Ok(None),
             Value::Array(list) => list,
@@ -1157,7 +1191,7 @@ impl State {
 
     /// Have each stage of `team` name its workers as the team does, whatever capitals the
     /// caller gave them: a stage finds a worker by its exact name.
-    fn settle_stage_names(&self, team: &mut TeamDesign) {
+    pub(super) fn settle_stage_names(&self, team: &mut TeamDesign) {
         let mut names: Vec<String> = team
             .workers
             .iter()
