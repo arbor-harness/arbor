@@ -1,14 +1,18 @@
 # Arbor
 
-**A desktop app for running teams of coding agents from a Kanban board.** Describe a feature,
-give it a team (an architect on your most capable model, workers on cheaper ones), and start
-it. Each feature shows its agents as a live tree; click any agent to see what it is running,
-what it said, and what it is asking permission to do. Agents run through the Claude Code, Codex
-and Antigravity CLIs you are already signed in to, so they use your Claude, ChatGPT and Google
-AI subscriptions, and a model on your own computer can take the small chores for free.
+**A desktop app for running teams of coding agents from a Kanban board, on the subscriptions
+you already pay for instead of API prices.** Arbor drives the Claude Code, Codex and
+Antigravity CLIs you are signed in to, so the work comes out of your Claude, ChatGPT and Google
+AI plans, not a per-token bill, and a model on your own computer can take the small chores for
+nothing.
+
+Describe a feature, give it a team (an architect on your most capable model, workers on cheaper
+ones), and start it. Each feature shows its agents as a live tree; click any agent to see what
+it is running, what it said, and what it is asking permission to do.
 
 <p align="center">
   <a href="https://github.com/jacob-rede/arbor/releases"><b>Download</b></a> ·
+  <a href="#your-subscriptions-not-api-prices"><b>Subscriptions, not API prices</b></a> ·
   <a href="#your-first-feature-in-5-minutes"><b>First feature in 5 minutes</b></a> ·
   <a href="#what-you-can-do-with-it"><b>What you can do</b></a> ·
   <a href="#reference"><b>Reference</b></a>
@@ -51,6 +55,7 @@ Everything else, including running from source and how releases are made, is in
 
 ## Contents
 
+- [Your subscriptions, not API prices](#your-subscriptions-not-api-prices)
 - [What you can do with it](#what-you-can-do-with-it)
   - [Run a team on a feature](#1-run-a-team-on-a-feature) ·
     [Let the architect decide](#2-or-let-the-architect-decide-who-it-needs) ·
@@ -71,6 +76,45 @@ Everything else, including running from source and how releases are made, is in
 - [How your subscriptions are used](#how-your-subscriptions-are-used)
 - [Build from source](#build-from-source)
 - [License](#license)
+
+## Your subscriptions, not API prices
+
+Most agent harnesses take an API key and bill every token. Arbor takes no key. It starts the
+CLIs you are already signed in to, in the mode each one offers for other programs to drive, and
+the CLI uses its own sign-in. What your agents do counts against the plan you already have.
+
+| | A harness that runs on an API key | Arbor |
+| --- | --- | --- |
+| What the work is charged to | Each token, as it is used | The Claude, ChatGPT and Google AI subscriptions you already have |
+| Signing in | A key pasted into the tool | Each CLI's own sign-in, in your browser. Arbor never sees a password or a key |
+| An API key left in your environment | Used | Hidden from the agents, so a subscription is not silently swapped for per-token billing |
+| Committing, running tests, finding things | The paid model | A model on your own computer, at no cost to any subscription |
+| Knowing where you stand | A bill afterwards | How much of each limit is used, at the foot of the sidebar, all the time |
+
+<img src="docs/images/usage-dials.png" width="366" alt="Two dials at the foot of the sidebar: 22% of the Claude 5-hour limit used, 41% of the 7-day limit">
+
+How Arbor makes a subscription go further:
+
+- **Helpers on cheaper models.** Only the architect needs your most capable model. In the
+  starter team the explorer and the reviewer run on the cheapest model and the implementer on a
+  mid one. A worker that finds its task too hard says so, and the architect can give it more
+  for that one task.
+- **Local models for the chores.** Set one up once and every architect hands it the commits,
+  test runs and searches. See [use case 6](#6-hand-the-chores-to-a-model-on-your-own-computer).
+- **More than one account, more than one provider.** Each feature says which account it runs
+  on. A team at work can be moved to a second account, or to another provider, when the first
+  has run out of its limits.
+- **Guards against paying twice.** `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` are hidden from the
+  agents, and Codex signed in with an API key instead of a ChatGPT account is refused. If a
+  session reports that it is on an API key anyway, the feature's header says so in red.
+- **You can see what it would have cost.** [Spend](#11-see-what-it-cost) shows, per feature
+  and per model, what the work would have cost at API list prices where the CLI reports it
+  (Claude Code does; Codex does not), how much the workers took off the architect, and what
+  local models kept off the paid ones.
+
+What to know: a subscription's own limits still apply, and Arbor does not move work between
+accounts by itself. Antigravity does not report how much of a plan is left, so there is no dial
+for Gemini. Details: [How your subscriptions are used](docs/subscriptions.md).
 
 ## What you can do with it
 
@@ -261,6 +305,10 @@ Also there: [tool servers (MCP)](docs/mcp.md) set up once for every provider,
 The whole flow, start to review:
 
 ![Animated: describing a feature, starting it, the team working through Explore, Build and Review, an approval, and the finished report](docs/images/first-feature.gif)
+
+<sub>35 seconds. The typing and clicking are at real speed. The agents in it are scripted
+stand-ins, so work that takes a real team minutes goes by in seconds: that stretch carries the
+yellow <b>Demo: agent work shortened to seconds</b> badge.</sub>
 
 **1. Install Arbor and one CLI.** Download Arbor from
 [Releases](https://github.com/jacob-rede/arbor/releases) and install at least one of
