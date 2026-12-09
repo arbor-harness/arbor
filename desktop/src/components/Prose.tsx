@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom';
 import Markdown, { type Components, defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { openExternal } from '../api';
-import { documentPath, featureOf, linkFeatures, mentionedDocument, nameOf, picturePath } from '../markdown';
+import { documentPath, featureOf, isPlace, linkFeatures, mentionedDocument, nameOf, picturePath, placeOf } from '../markdown';
 import { Modal } from './Dialogs';
 import { projectOf } from '../projects';
 import { useStore } from '../store';
@@ -23,22 +23,27 @@ const components: Components = {
     const open = useStore((s) => s.openDocument);
     const openCard = useStore((s) => s.openCard);
     const feature = featureOf(href);
-    const card = useStore((s) => (feature === null ? undefined : s.cardOf(feature)));
+    // A link written to a part of Arbor, as against a feature named in passing.
+    const place = placeOf(href);
+    const number = feature ?? (place && 'card' in place ? place.card : null);
+    const card = useStore((s) => (number === null ? undefined : s.cardOf(number)));
     // A number that is no feature's was about something else: it stays as it was written.
     if (feature !== null && !card) return <>{children}</>;
-    const file = href && folder !== null && !card ? documentPath(href) : null;
-    const picture = href && folder !== null && !card ? picturePath(href) : null;
+    const ours = card !== undefined || isPlace(href);
+    const file = href && folder !== null && !ours ? documentPath(href) : null;
+    const picture = href && folder !== null && !ours ? picturePath(href) : null;
     // A link to a picture on this machine leads nowhere a window can go: the picture is shown.
     if (picture && folder !== null) return <Picture folder={folder} path={picture} missing={<span title={picture}>{children}</span>} />;
     return (
       <a
         href={href}
-        className={card ? 'feature-link' : undefined}
-        title={card ? featureTitle(card) : file ? `Open ${file}` : href}
+        className={ours ? 'feature-link' : undefined}
+        title={card ? featureTitle(card) : ours ? 'Open in Arbor' : file ? `Open ${file}` : href}
         onClick={(event) => {
           // A link must never navigate the app's own window away.
           event.preventDefault();
           if (card) openCard(card.id);
+          else if (ours) toPlace(href ?? '');
           else if (href?.startsWith('#')) toHeading(event.currentTarget, href.slice(1));
           else if (file && folder !== null) open(folder, file);
           else if (href) openExternal(href);
@@ -154,6 +159,19 @@ export function featureTitle(card: Card): string {
   return `Open feature ${card.id}: ${card.title}\n${where}`;
 }
 
+/** Follow a link to a part of Arbor, or say why it leads nowhere: a click is never met with nothing. */
+function toPlace(href: string): void {
+  const { open, closeDocuments, toast, workflows } = useStore.getState();
+  const place = placeOf(href);
+  if (!place) return toast('warn', `Nothing in Arbor is at ${href}.`);
+  if ('card' in place) return toast('warn', `There is no feature ${place.card} here. It may have been deleted.`);
+  const { view } = place;
+  if (view.kind === 'workflow' && !workflows.some((workflow) => workflow.id === view.id)) return toast('warn', `There is no workflow ${view.id} here. It may have been removed.`);
+  // What was being read over the top of everything is left for the page.
+  closeDocuments();
+  open(view);
+}
+
 /** Follow a link to a heading of the same text, as a table of contents has. */
 function toHeading(link: HTMLElement, name: string): void {
   let wanted = name;
@@ -180,10 +198,10 @@ function toHeading(link: HTMLElement, name: string): void {
 
 const plugins = [remarkGfm, linkFeatures];
 /**
- * The addresses of features are ours, and safe, and a file on this machine is only ever read
+ * The addresses of features and of Arbor's pages are ours, and safe, and a file on this machine is only ever read
  * as a document or a picture: every other one is checked as usual.
  */
-const address = (url: string) => (featureOf(url) !== null || /^file:\/\//i.test(url) ? url : defaultUrlTransform(url));
+const address = (url: string) => (featureOf(url) !== null || isPlace(url) || /^file:\/\//i.test(url) ? url : defaultUrlTransform(url));
 
 export const Prose = memo(function Prose({ text, folder = null, className = '' }: { text: string; folder?: string | null; className?: string }) {
   return (

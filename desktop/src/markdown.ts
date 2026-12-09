@@ -2,6 +2,7 @@
 // feature on the board.
 
 import type { Link, Root } from 'mdast';
+import type { View } from './store';
 import { findAndReplace } from 'mdast-util-find-and-replace';
 
 const ENDING = /\.(?:md|markdown|mdx|mdown)$/i;
@@ -67,6 +68,39 @@ export function featureOf(href: string | undefined): number | null {
 /** The address of a feature, to write a link to it with. */
 export function featureAddress(id: number): string {
   return `${FEATURE}${id}`;
+}
+
+/** Where an address of Arbor's own leads: a card by its number, or one of its pages. */
+export type Place = { card: number } | { view: View };
+
+/** An address of a part of Arbor, as agents are told to write them: `arbor:feature/12`, `arbor:schedules`. */
+const PLACE = /^arbor:(?:\/\/)?([a-z]+)(?:\/(\d{1,9}))?\/?$/i;
+const PAGES: Record<string, View> = {
+  board: { kind: 'board' },
+  chats: { kind: 'chat' },
+  schedules: { kind: 'schedules' },
+  agents: { kind: 'agents' },
+  workflows: { kind: 'workflows' },
+  spend: { kind: 'spend' },
+  archive: { kind: 'archive' },
+  settings: { kind: 'settings' },
+};
+
+/** Whether an address is one of Arbor's own, whether or not anything is there. */
+export function isPlace(href: string | undefined): boolean {
+  return /^arbor:/i.test(href?.trim() ?? '');
+}
+
+/** Where an address of Arbor's own leads; null if it is not one, or names nothing Arbor has. */
+export function placeOf(href: string | undefined): Place | null {
+  const found = PLACE.exec(href?.trim() ?? '');
+  if (!found) return null;
+  const name = found[1].toLowerCase();
+  if (found[2] === undefined) return name in PAGES ? { view: PAGES[name] } : null;
+  const id = Number(found[2]);
+  // A card is found wherever it is kept, so a chat or an archived feature may be called any of these.
+  if (name === 'feature' || name === 'chat' || name === 'archive') return { card: id };
+  return name === 'workflow' ? { view: { kind: 'workflow', id } } : null;
 }
 
 /** The first feature named in what a tool said, as in "Added as feature 44". */

@@ -48,6 +48,7 @@ pub mod history;
 pub mod hub;
 pub mod images;
 pub mod library;
+pub mod links;
 pub mod local;
 mod oauth;
 pub mod outside;
