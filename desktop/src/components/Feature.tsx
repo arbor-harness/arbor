@@ -487,7 +487,7 @@ function MoreMenu({ items }: { items: (MoreItem | false | null | undefined | 0 |
 
 /**
  * What the feature shipped: the pull requests, then the pushed commits, the latest of each first. A feature
- * can ship dozens of commits, so the list keeps to one row of equal columns, as many as the width holds, and
+ * can ship dozens of commits, so the list keeps to one row, as many links as the width holds, and
  * says how many more there are. Opened, it shows them all, and scrolls rather than push the page below off screen.
  */
 export function ShippedLinks({ shipped }: { shipped: Card['shipped'] }) {
@@ -498,10 +498,11 @@ export function ShippedLinks({ shipped }: { shipped: Card['shipped'] }) {
   useEffect(() => {
     const el = list.current;
     if (!el || open) return;
-    // The columns the row was laid out in are the links that show.
+    // The links that wrapped below the first row are the ones that do not show.
     const measure = () => {
-      const columns = getComputedStyle(el).gridTemplateColumns.split(' ').filter(Boolean).length;
-      setHidden(Math.max(0, shipped.length - Math.max(1, columns)));
+      const items = Array.from(el.children) as HTMLElement[];
+      const top = items[0]?.offsetTop ?? 0;
+      setHidden(items.filter((item) => item.offsetTop > top).length);
     };
     measure();
     const observer = new ResizeObserver(measure);
