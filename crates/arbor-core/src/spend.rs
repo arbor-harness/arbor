@@ -57,6 +57,10 @@ pub struct Line {
     /// That cost by what it was for, and what the cache did to it, where the requests were
     /// logged one by one and priced. `None` where only the whole cost is known.
     pub costs: Option<Costs>,
+    /// For a line on a local model: what its tokens would have cost at API list prices on
+    /// the frontier model in `instead_of`, which is what it kept off that model.
+    pub instead_usd: Option<f64>,
+    pub instead_of: Option<String>,
 }
 
 /// What requests cost at API list prices, by the kind of token, and what the cache did to
@@ -1151,6 +1155,8 @@ fn of_card(
                         unsplit: 0,
                         cost_usd: None,
                         costs: None,
+                        instead_usd: None,
+                        instead_of: None,
                     });
                     lines.len() - 1
                 });
@@ -1202,6 +1208,8 @@ fn of_card(
             unsplit: told.input,
             cost_usd: Some(told.cost).filter(|cost| *cost > 0.0),
             costs: None,
+            instead_usd: None,
+            instead_of: None,
         });
     }
     for (id, worker) in workers {
@@ -1240,6 +1248,8 @@ fn of_card(
                 unsplit: 0,
                 cost_usd: used.cost.or(costs.map(|costs| costs.total())),
                 costs,
+                instead_usd: None,
+                instead_of: None,
             });
         } else if worker.tokens > 0 {
             lines.push(Line {
@@ -1254,10 +1264,64 @@ fn of_card(
                 unsplit: worker.tokens,
                 cost_usd: None,
                 costs: None,
+                instead_usd: None,
+                instead_of: None,
             });
         }
     }
+    price_local(db, &mut lines)?;
     Ok(FeatureSpend { card, lines })
+}
+
+/// What marks a model as a local one: how a local lead and a local worker name theirs.
+const LOCAL: &str = " (local)";
+
+/// Say of each line on a local model what its tokens would have cost on a frontier model:
+/// the one the feature's architect used most, failing that the one its workers did, failing
+/// that the one used most over every feature. All that was read is priced as read fresh, as
+/// is a total that is not split, so where much was written out the true figure is higher,
+/// and where a frontier model would have read from its cache it is lower.
+fn price_local(db: &Connection, lines: &mut [Line]) -> rusqlite::Result<()> {
+    let is_local = |line: &Line| {
+        line.model
+            .as_deref()
+            .is_some_and(|model| model.ends_with(LOCAL))
+    };
+    if !lines.iter().any(is_local) {
+        return Ok(());
+    }
+    let tokens =
+        |line: &Line| line.input + line.cache_write + line.cache_read + line.output + line.unsplit;
+    let priced = |model: &str| PRICES.iter().any(|(name, _)| is_of(model, name));
+    let most = |architect: bool| {
+        lines
+            .iter()
+            .filter(|line| line.agent.is_none() == architect)
+            .filter(|line| line.model.as_deref().is_some_and(priced))
+            .max_by_key(|line| tokens(line))
+            .and_then(|line| line.model.clone())
+    };
+    let mut instead = most(true).or_else(|| most(false));
+    if instead.is_none() {
+        let mut select = db.prepare_cached(
+            "SELECT model FROM spend GROUP BY model
+             ORDER BY SUM(input + cache_write + cache_read + output) DESC",
+        )?;
+        let models = select.query_map([], |row| row.get::<_, String>(0))?;
+        instead = models.filter_map(Result::ok).find(|model| priced(model));
+    }
+    let Some(instead) = instead else {
+        return Ok(());
+    };
+    for line in lines.iter_mut().filter(|line| is_local(line)) {
+        let usage = serde_json::json!({
+            "input_tokens": line.input + line.unsplit,
+            "output_tokens": line.output,
+        });
+        line.instead_usd = cost_of(&instead, &usage, false).map(|costs| costs.total());
+        line.instead_of = Some(instead.clone());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1838,5 +1902,47 @@ mod tests {
         assert_eq!(again[0].lines[0].requests, 2);
         let fresh = spend[0].lines[0].cost_usd.unwrap() / 2.0;
         assert!((again[0].lines[0].cost_usd.unwrap() - (99.0 + fresh)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn what_a_local_model_took_is_priced_as_the_architects_model_would_have_been() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("arbor.db");
+        let mut history = History::open(&db).unwrap();
+        history
+            .append(
+                3,
+                &[
+                    started("claude-1", "claude-opus-4-8"),
+                    turn(1000, 10, None),
+                    Record::Event(AgentEvent::SubagentStarted {
+                        id: "w1".into(),
+                        parent: None,
+                        role: None,
+                        title: "chore".into(),
+                        task: None,
+                        model: Some("qwen3 (local)".into()),
+                    }),
+                    Record::Event(AgentEvent::SubagentProgress {
+                        id: "w1".into(),
+                        activity: None,
+                        model: None,
+                        tokens: Some(2_000_000),
+                        tool_uses: None,
+                    }),
+                ],
+                0,
+            )
+            .unwrap();
+        let spend = read_with(&db, Some(3), &kept(&dir.path().join("none"))).unwrap();
+        let lines = &spend[0].lines;
+        assert_eq!((lines[0].instead_usd, &lines[0].instead_of), (None, &None));
+        let (_, price) = PRICES
+            .iter()
+            .find(|(name, _)| is_of("claude-opus-4-8", name))
+            .unwrap();
+        assert_eq!(lines[1].instead_of.as_deref(), Some("claude-opus-4-8"));
+        assert_eq!(lines[1].instead_usd, Some(2.0 * price.input));
+        assert_eq!(lines[1].cost_usd, None);
     }
 }

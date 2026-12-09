@@ -17,6 +17,7 @@ const EVERY = 20_000;
 
 const NOT_SPLIT = 'Only a total is known for this one: its provider keeps no log that tells fresh from cached.';
 const SAVED = 'What reading back from the cache saved over reading the same tokens fresh, less what writing them to the cache added. At API list prices, for the requests whose logs were read.';
+const LOCAL = 'Tokens your local models read and wrote, which a frontier model would otherwise have. The dollars are what those tokens cost at API list prices on the frontier model each feature used most, all of the reading priced as fresh: a frontier model might have done the same work in fewer tokens, or more.';
 const AT_LIST = 'At API list prices: Anthropic’s, OpenAI’s and Google’s. On a subscription nothing is billed per token: this is how fast the work uses the limits up. A dash where a model’s prices are not known.';
 
 function tokens(line: SpendLine): number {
@@ -42,10 +43,13 @@ interface Sum {
   cost: number | null;
   /** The cost by its kinds and what the cache did to it, of the lines that say. */
   costs: SpendCosts | null;
+  /** Tokens on local models, and what they would have cost on a frontier model, where known. */
+  local: number;
+  instead: number | null;
 }
 
 function sum(lines: SpendLine[]): Sum {
-  const all: Sum = { requests: 0, input: 0, cache_write: 0, cache_read: 0, output: 0, unsplit: 0, cost: null, costs: null };
+  const all: Sum = { requests: 0, input: 0, cache_write: 0, cache_read: 0, output: 0, unsplit: 0, cost: null, costs: null, local: 0, instead: null };
   for (const line of lines) {
     all.requests += line.requests;
     all.input += line.input;
@@ -53,6 +57,8 @@ function sum(lines: SpendLine[]): Sum {
     all.cache_read += line.cache_read;
     all.output += line.output;
     all.unsplit += line.unsplit;
+    if (line.model?.endsWith(' (local)')) all.local += tokens(line);
+    if (line.instead_usd !== null) all.instead = (all.instead ?? 0) + line.instead_usd;
     if (line.cost_usd !== null) all.cost = (all.cost ?? 0) + line.cost_usd;
     if (line.costs) {
       const to = (all.costs ??= { input: 0, cache_write: 0, cache_read: 0, output: 0, saved_reading: 0, extra_writing: 0 });
@@ -300,6 +306,21 @@ function Legend() {
   );
 }
 
+/** The figure for what local models kept off the frontier ones, beside the others at the top. */
+function LocalFigure({ of }: { of: Sum }) {
+  if (of.local === 0) return null;
+  return (
+    <div>
+      <span className="spend-figure" title={LOCAL}>
+        {count(of.local)}
+      </span>
+      <span className="spend-label">
+        tokens kept off frontier models by local ones, {share(of.local, all(of))} of all{of.instead !== null && `: about ${dollars(of.instead)} saved`}
+      </span>
+    </div>
+  );
+}
+
 /** The figure for what the cache saved, beside the others at the top. */
 function SavedFigure({ of }: { of: Sum }) {
   const net = saved(of);
@@ -458,6 +479,7 @@ function Lines({ lines }: { lines: SpendLine[] }) {
           <span className="spend-label">of what was read came from the cache</span>
         </div>
         <SavedFigure of={total} />
+        <LocalFigure of={total} />
         <div>
           <span className="spend-figure">{share(workers.cost ?? 0, total.cost ?? 0)}</span>
           <span className="spend-label">
@@ -601,6 +623,7 @@ export function Spend() {
                 <span className="spend-label">of what was read came from the cache</span>
               </div>
               <SavedFigure of={total} />
+              <LocalFigure of={total} />
               <div>
                 <span className="spend-figure">{share(workers.cost ?? 0, total.cost ?? 0)}</span>
                 <span className="spend-label">of the cost was workers</span>

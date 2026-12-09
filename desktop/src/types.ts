@@ -225,6 +225,9 @@ export interface SpendLine {
   cost_usd: number | null;
   /** That cost by its kinds, where the requests were logged one by one and priced. */
   costs: SpendCosts | null;
+  /** For a line on a local model: what its tokens would have cost on the model in `instead_of`. */
+  instead_usd: number | null;
+  instead_of: string | null;
 }
 
 /** What requests cost by the kind of token, and what the cache did to that. */
