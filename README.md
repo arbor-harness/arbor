@@ -397,6 +397,51 @@ task at the end of a feature, an agent set to Claude run as one of the architect
 and an architect asked to suggest a team choosing agents from the library. With a Codex or
 Gemini architect it is covered by tests with stand-in agents only.
 
+### Goals
+
+A feature usually comes back to you each time its architect stops. Give it a goal and it does
+not: each time the architect stops, Arbor looks at the goal first, and while it is not met
+sends the architect back to work, with the reason. The feature stays in *In progress* until the
+goal is met, and only then moves to *Review*.
+
+Set one in the feature's *Goal* tab, or type it into the message box of a running session:
+
+```
+/goal Every test passes and the settings page works on a phone
+check: cargo test
+rounds: 20
+```
+
+It takes over from there: the agents are told at once, or as soon as their turn ends, and it
+is the goal for that session from then on. `/goal` alone shows where it stands, and
+`/goal clear` takes it away.
+
+How a goal is known to be met:
+
+- With a `check:` line, Arbor runs that command in the feature's folder each time the agents
+  stop. The goal is met when the command passes (exits with 0). Otherwise the architect is sent
+  back with the end of what it printed. A check may run for 15 minutes. Arbor runs it without
+  asking, whatever the feature's permissions, since you typed it; an agent cannot give one.
+- Without one, the architect says when the goal is met, with what shows it, through Arbor's
+  `goal_status` tool. This is the architect's own word, so say something that can be seen to
+  be true.
+
+The agents stop before the goal is met when:
+
+- They have been sent back as often as `rounds:` allows: 10 times unless you say otherwise, 100
+  at most. The feature then moves to *Review* and says so.
+- The architect says it cannot go on without you, with what it needs. Your answer sets it to
+  work on the goal again.
+- You interrupt or stop them, they are waiting for you to approve something, or their turn
+  ended in an error such as a limit reached.
+
+Saying anything to a feature whose goal was given up on starts the rounds afresh, and so does
+starting the feature again. A goal that is met stays met until you set another. An agent that
+adds a feature with `add_feature` can give it a goal, in words only. Goals are for features:
+a chat or a schedule's run has none.
+
+This has been run with stand-in agents only, in the tests.
+
 ### Workflows
 
 A team designed for one feature belongs to that feature. A way of laying work out that you want
@@ -607,6 +652,7 @@ these tools, with nothing to set up, and uses them without asking:
 | `message_feature` | Say something to another feature's architect, in its own conversation. |
 | `list_sessions`, `ask_session` | Ask another session a question: see above. |
 | `note_progress`, `note_shipped` | Keep the feature's own note of where its work stands, and links to what it shipped. |
+| `goal_status` | Say that the feature's [goal](#goals) is met, with what shows it, or that it cannot be gone on with without you. |
 | `list_models` | What agents can run on here: each provider, whether it is ready, its models and the effort levels each takes. And the [local models](#local-models) you set up: what each is called, how much it can be trusted with, what you said it is for, and whether it is ready. |
 | `list_agents`, `add_agent`, `update_agent`, `remove_agent` | The library of agents: design one (what it is for, its instructions, the provider, model and effort it runs on, or the local model, whether it wraps the work up or joins every feature), change it, or take it out. |
 | `list_workflows`, `add_workflow`, `update_workflow`, `remove_workflow` | Workflows: lay one out (its own workers, the library agents it uses, its stages and which stage sends the work back to which, how many times), change it, or forget it. |

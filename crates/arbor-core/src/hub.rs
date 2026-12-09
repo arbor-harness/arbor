@@ -33,6 +33,7 @@ use crate::event::{
     TurnSummary,
 };
 use crate::fold::Folds;
+use crate::goal::{self, Checked, GoalDraft};
 use crate::history::{self, History, Record, StoryLine};
 use crate::images::{self, Image};
 use crate::library::{AgentDraft, LibraryAgent};
@@ -57,6 +58,7 @@ use crate::workflow::{self, Workflow, WorkflowDraft};
 mod agents;
 mod archive;
 mod chat;
+mod goals;
 mod jobs;
 mod local;
 mod setup_tools;
@@ -110,6 +112,13 @@ pub enum Command {
     SetPermissions {
         id: u64,
         mode: PermissionMode,
+    },
+    /// Give a feature a goal its agents work until it is met, or with none take it away.
+    /// Agents at work are told, and take it up from there.
+    SetGoal {
+        id: u64,
+        #[serde(default)]
+        goal: Option<GoalDraft>,
     },
     MoveCard {
         id: u64,
@@ -1003,6 +1012,7 @@ impl Hub {
             generation,
             updates: updates.clone(),
             messages: messages.downgrade(),
+            goal_checks: 0,
             board_dirty: false,
             disk: DiskView::default(),
             usage_dirty: Vec::new(),
@@ -1217,6 +1227,7 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
                     "ticket": { "type": "string", "description": "The web address of the ticket it is for, or failing that the ticket's id." },
                     "workflow": { "type": "string", "description": "The name of one of the person's workflows, from list_workflows, for the feature to be laid out by, or \"choose\" to have the feature's own architect choose among them when it starts. Left out, its architect decides for itself what help to bring in." },
                     "agents": { "type": "array", "items": { "type": "string" }, "description": "Agents from the library, by name, from list_agents, for its team to use beyond those every feature is given." },
+                    "goal": { "type": "string", "description": "A goal its team keeps working until it is met, rather than stopping at its first report: something that can be seen to be true, such as \"every test passes\". Only when the person asked for the work to go on until then." },
                     "start": { "type": "boolean", "description": "Start a team of agents on it straight away. Only when the person asked for the work to begin: it spends their subscription." },
                 },
                 "required": ["title", "description"],
@@ -1326,6 +1337,24 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
+            name: goal::TOOL,
+            description: "Say where your feature's goal stands, when the person has set one: \
+                          that it is met, with what shows it, or that you cannot go on without \
+                          the person, with what you need from them. Until one or the other is \
+                          said, Arbor sends you back to the goal each time you end your turn. \
+                          A goal that Arbor checks with a command is met when that passes, not \
+                          by saying so.",
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "state": { "type": "string", "enum": ["met", "blocked"] },
+                    "why": { "type": "string", "description": "For met: what shows it, such as the command you ran and what came of it. For blocked: what you need from the person." },
+                },
+                "required": ["state", "why"],
+                "additionalProperties": false,
+            }),
+        },
+        ToolSpec {
             name: "note_progress",
             description: "Note where the work stands, for the person and for yourself. Arbor \
                           keeps the note with the feature, shows it to the person, and hands it \
@@ -1389,7 +1418,8 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
     if outside {
         // What belongs to a feature's own agents: its notes, and its local helpers.
         specs.retain(|spec| {
-            !matches!(spec.name, "note_progress" | "note_shipped") && spec.name != local::TOOL
+            !matches!(spec.name, "note_progress" | "note_shipped" | goal::TOOL)
+                && spec.name != local::TOOL
         });
     }
     specs
@@ -1471,6 +1501,13 @@ enum Message {
         card: u64,
         generation: u64,
         commit: String,
+    },
+    /// The check of a card's goal has run: the one started as `serial`.
+    GoalChecked {
+        card: u64,
+        generation: u64,
+        serial: u64,
+        found: Checked,
     },
     AskFinished {
         ask: u64,
@@ -1607,6 +1644,8 @@ struct Tracked {
     outside: HashMap<String, AgentController>,
     /// How many such workers this run has started, for naming the next.
     outside_started: u64,
+    /// What the architect is waiting on for the feature's goal.
+    goal_wait: goals::GoalWait,
 }
 
 impl Tracked {
@@ -1625,6 +1664,7 @@ impl Tracked {
             held: Vec::new(),
             outside: HashMap::new(),
             outside_started: 0,
+            goal_wait: goals::GoalWait::No,
         }
     }
 
@@ -1694,6 +1734,8 @@ struct State {
     updates: broadcast::Sender<Update>,
     /// For the tasks that report back. Weak, so the hub stops when its handles go.
     messages: mpsc::WeakUnboundedSender<Message>,
+    /// How many checks of goals have been started, for telling them apart.
+    goal_checks: u64,
     board_dirty: bool,
     /// The room left on the disk, as last looked at.
     disk: DiskView,
@@ -1840,6 +1882,9 @@ impl State {
                     }
                     Some(Message::JobOverdue { schedule, generation }) => {
                         self.job_overdue(schedule, generation);
+                    }
+                    Some(Message::GoalChecked { card, generation, serial, found }) => {
+                        self.goal_checked(card, generation, serial, found);
                     }
                     Some(Message::Suggested { request, provider, outcome }) => {
                         self.suggested(request, provider, outcome);
@@ -1999,10 +2044,18 @@ impl State {
                 }
             }
             Command::StopCard { id } => self.stop_card(id),
+            Command::SetGoal { id, goal } => {
+                if let Err(why) = self.set_goal(id, goal) {
+                    self.notify(NoticeLevel::Error, &why);
+                }
+            }
             Command::SendMessage { id, text, images } => {
                 let text = text.trim();
                 let images = images::checked(images);
                 if text.is_empty() && images.is_empty() {
+                    return;
+                }
+                if self.goal_asked(id, text) {
                     return;
                 }
                 // A chat is picked up where it was left by saying something in it.
@@ -2033,6 +2086,7 @@ impl State {
                         "This feature's agents are not running. Start it to send a message.",
                     );
                 }
+                self.goal_person_spoke(id);
                 self.back_in_progress(id);
             }
             Command::Interrupt { id } => {
@@ -2992,8 +3046,16 @@ impl State {
                 !card.chat && (reaches_arbor || !spec.team.is_empty()),
             ),
         };
+        // The goal it works until it is met, if the feature has one that is not.
+        let goal = card
+            .goal
+            .as_ref()
+            .filter(|goal| reaches_arbor && (goal.is_open() || !resume))
+            .map(goal::Goal::brief)
+            .unwrap_or_default();
         let told = [
             standing,
+            goal.as_str(),
             copied.as_str(),
             elsewhere.as_str(),
             forward,
@@ -3187,6 +3249,11 @@ impl State {
             Tracked::new(run, card.team.provider.clone(), generation),
         );
         if !resume {
+            // Started on its brief afresh, it has its goal to meet afresh.
+            if let Some(goal) = self.board.card_mut(id).and_then(|card| card.goal.as_mut()) {
+                goal.started_again();
+                self.board_dirty = true;
+            }
             self.back_in_progress(id);
         }
         Ok(())
@@ -3597,6 +3664,16 @@ impl State {
             };
         }
         // Stopped to be started again on another model: that is done as soon as it has gone.
+        // A feature with a goal is not handed over while the goal is open.
+        if resumed || exited {
+            tracked.goal_wait = goals::GoalWait::No;
+        }
+        if handed_over && !reminded {
+            handed_over = self.goal_gate(card);
+        }
+        let Some(tracked) = self.runs.get_mut(&card) else {
+            return;
+        };
         let restart = exited && tracked.switch == Switch::Stopping;
         if exited && !restart {
             // It ended some other way first. What was chosen is saved for when it continues.
@@ -4599,9 +4676,12 @@ impl State {
             "get_feature" => self.get_feature(caller.card, arguments),
             "search_archive" => self.search_archive(arguments),
             "read_archived" => self.read_archived(arguments),
-            "note_progress" | "note_shipped" if caller.card == OUTSIDE => ToolReply::error(
-                "Only the agents of a feature can note where its work stands.".to_owned(),
-            ),
+            "note_progress" | "note_shipped" | goal::TOOL if caller.card == OUTSIDE => {
+                ToolReply::error(
+                    "Only the agents of a feature can note where its work stands.".to_owned(),
+                )
+            }
+            goal::TOOL => self.goal_status(caller.card, arguments),
             "note_progress" => self.note_progress(caller.card, arguments),
             "note_shipped" => {
                 return self.note_shipped(caller.card, arguments, call.reply);
@@ -4746,6 +4826,7 @@ impl State {
             "ticket": card.ticket,
             "provider": card.team.provider,
             "progress": card.progress.as_ref().map(|note| json!({ "done": note.done, "left": note.left })),
+            "goal": card.goal.as_ref().map(goals::listed),
             "shipped": shipped,
         });
         ToolReply::ok(serde_json::to_string_pretty(&feature).unwrap_or_default())
@@ -4856,7 +4937,20 @@ impl State {
             permission_mode: from.map(|from| from.permission_mode).unwrap_or_default(),
             ticket: ticket.map(str::to_owned),
         };
+        // No command to check it with: what an agent names is not run without asking.
+        let goal = match text("goal") {
+            "" => None,
+            goal => GoalDraft {
+                text: goal.to_owned(),
+                ..GoalDraft::default()
+            }
+            .settle()
+            .ok(),
+        };
         let id = self.board.add(draft);
+        if let Some(card) = self.board.card_mut(id) {
+            card.goal = goal;
+        }
         self.board_dirty = true;
         // Written that way, Arbor makes a link of it where the person reads what was said.
         const NAME_IT: &str = "Telling the person of it, call it by its number and title, as \
@@ -6595,6 +6689,7 @@ mod tests {
     mod agent_library;
     mod archive;
     mod chat;
+    mod goals;
     mod images;
     mod local_lead;
     mod local_models;

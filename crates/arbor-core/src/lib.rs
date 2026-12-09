@@ -42,6 +42,7 @@ pub mod event;
 pub mod fold;
 pub mod forward;
 pub mod gemini;
+pub mod goal;
 pub mod history;
 pub mod hub;
 pub mod images;

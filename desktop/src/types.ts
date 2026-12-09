@@ -126,6 +126,20 @@ export interface CardDraft {
   ticket?: string | null;
 }
 
+/** What a feature's agents work until it is met: they are sent back to it each time they stop. */
+export interface Goal {
+  text: string;
+  /** A command that passes once the goal is met, run in the feature's folder. */
+  check?: string | null;
+  /** How often the agents may be sent back, and how often they have been. */
+  limit: number;
+  rounds: number;
+  /** `blocked`: the architect cannot go on without the person. `gave_up`: the limit was reached. */
+  standing: 'open' | 'met' | 'blocked' | 'gave_up';
+  /** What was last found: what shows it is met, why it is blocked, or how the check went. */
+  last?: string | null;
+}
+
 /** A feature's own copy of its project: a git worktree on a branch made for it. */
 export interface OwnCopy {
   /** The project's own checkout. */
@@ -155,6 +169,8 @@ export interface Card extends CardDraft {
    * has said nothing there yet. Continued, the architect there is told what was said.
    */
   moved_from?: { provider: string; session: string | null } | null;
+  /** What its agents work until it is met, when the person set that. */
+  goal?: Goal | null;
   /** Where the work stands, in the architect's own words, as it last noted it. */
   progress: ProgressNote | null;
   /** The notes before the current one, oldest first. */
@@ -740,6 +756,7 @@ export type Command =
   | { type: 'create_card'; draft: CardDraft; start: boolean }
   | { type: 'edit_card'; id: number; draft: CardDraft }
   | { type: 'set_permissions'; id: number; mode: PermissionMode }
+  | { type: 'set_goal'; id: number; goal: { text: string; check: string | null; limit: number } | null }
   | { type: 'move_card'; id: number; column: Column; position: number | null }
   | { type: 'delete_card'; id: number }
   | { type: 'archive_card'; id: number }

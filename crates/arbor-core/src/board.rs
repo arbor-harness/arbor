@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{AgentSpec, PermissionMode, Role, Stage};
+use crate::goal::Goal;
 use crate::images::{self, Image};
 use crate::library::{self, LibraryAgent};
 use crate::local::LocalModel;
@@ -194,6 +195,9 @@ pub struct Card {
     /// brings tickets in or reports back on them.
     #[serde(default)]
     pub ticket: Option<String>,
+    /// What its agents work until it is met, if the person set that: see [`crate::goal`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
     /// Whether its agents are to work in a copy of the project of their own, rather than in
     /// its folder beside whatever else is at work there. So for every feature made since
     /// features were all given one; not for one made before that, which goes on working where
@@ -627,6 +631,7 @@ impl Board {
             }],
             started_from: None,
             ticket: tidy_ticket(draft.ticket),
+            goal: None,
             own_copy: true,
             copy: None,
             schedule: None,

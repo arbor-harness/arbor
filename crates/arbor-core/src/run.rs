@@ -664,6 +664,25 @@ impl Run {
         true
     }
 
+    /// Say `told` to the root agent for the person, shown in the conversation as `shown`:
+    /// what they typed, where the agent needs more said than that.
+    pub fn send_as(&mut self, shown: &str, told: &str) -> bool {
+        let Some(control) = &self.control else {
+            return false;
+        };
+        control.prompt(told);
+        self.tree
+            .root_transcript()
+            .push_message(shown, Sender::Person);
+        self.unkept.push(Record::Said {
+            text: shown.to_owned(),
+            from: Sender::Person,
+            images: Vec::new(),
+        });
+        self.plan.person_spoke();
+        true
+    }
+
     /// Deliver a scheduled question. The agent is told it came from a timer, since nobody may
     /// be there to read the answer straight away, and who set the timer up (`set_up_by`, as
     /// [`crate::schedule::Schedule::set_up_by`] words it), since that is not always the person.

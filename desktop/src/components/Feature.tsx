@@ -17,6 +17,7 @@ import { AgentTree, MOST_ROUNDS, type TreeDesign, type TreeItem, type TreeLane }
 import { SpeechArea, useAfterSpeech } from './Dictation';
 import { EffortPicker, LocalPicker, ModelPicker } from './Models';
 import { ModelSwitch, modelOf } from './ModelSwitch';
+import { GoalTab, goalLine } from './Goal';
 import { NotesTab } from './Notes';
 import { SpendTab } from './Spend';
 import { SessionToldDialog } from './SystemPrompt';
@@ -24,7 +25,7 @@ import { Terminal } from './Terminal';
 import { TreeSplitter, useTreeSplit } from './TreeSplit';
 import { Button, Chip, Field, NodeMark, Spinner, ToneDot, busyAgents, runTone, toneLabel, useNarrow } from './ui';
 
-type Tab = 'activity' | 'changes' | 'notes' | 'spend' | 'design';
+type Tab = 'activity' | 'changes' | 'notes' | 'spend' | 'goal' | 'design';
 
 /**
  * The part of a team being edited: the architect, a worker by position, a stage by position,
@@ -295,6 +296,9 @@ export function Feature({ card }: { card: Card }) {
         <button type="button" role="tab" aria-selected={tab === 'spend'} className={tab === 'spend' ? 'is-active' : ''} onClick={() => setTab('spend')}>
           Spend
         </button>
+        {!isRun && <button type="button" role="tab" aria-selected={tab === 'goal'} className={tab === 'goal' ? 'is-active' : ''} title={card.goal?.text} onClick={() => setTab('goal')}>
+          {card.goal ? goalLine(card.goal) : 'Goal'}
+        </button>}
         {/* Set once and seldom gone back to: kept to one side, out of the way of the work. */}
         {!isRun && <button type="button" role="tab" aria-selected={tab === 'design'} className={`tab-quiet ${tab === 'design' ? 'is-active' : ''}`} onClick={() => setTab('design')}>
           Brief and team
@@ -318,6 +322,8 @@ export function Feature({ card }: { card: Card }) {
         />
       ) : tab === 'spend' ? (
         <SpendTab card={card} />
+      ) : tab === 'goal' && !isRun ? (
+        <GoalTab card={card} />
       ) : tab === 'notes' || isRun ? (
         <NotesTab card={card} />
       ) : (
