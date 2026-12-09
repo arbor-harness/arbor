@@ -3103,12 +3103,13 @@ impl State {
         let prompt = provider.brief(&spec);
         // What that says of the team alone, for an architect that laid the work out in the
         // middle of a conversation its CLI does not brief again.
-        let of_the_team = match provider.briefs_again() {
-            true => None,
-            false => provider.brief(&AgentSpec {
+        let laid_out = self.runs.get(&id).is_some_and(|tracked| tracked.laid_out);
+        let of_the_team = match laid_out && !provider.briefs_again() {
+            true => provider.brief(&AgentSpec {
                 instructions: Some(format!("{elsewhere}\n\n{forward}")),
                 ..spec.clone()
             }),
+            false => None,
         };
 
         let (mut run, events) = Run::start(provider.as_ref(), &spec, ROOT_TITLE);
