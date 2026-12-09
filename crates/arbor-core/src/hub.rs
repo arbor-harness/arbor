@@ -222,6 +222,9 @@ pub enum Command {
         cwd: String,
         #[serde(default)]
         permission_mode: PermissionMode,
+        /// What the person adds for the architect, for this run alone. Empty for nothing.
+        #[serde(default)]
+        prompt: String,
     },
     /// Look again at which providers are installed and logged in.
     CheckProviders,
@@ -2153,7 +2156,8 @@ impl State {
                 id,
                 cwd,
                 permission_mode,
-            } => self.test_workflow(id, cwd, permission_mode),
+                prompt,
+            } => self.test_workflow(id, cwd, permission_mode, prompt),
             Command::CreateChat {
                 text,
                 images,
@@ -6281,8 +6285,9 @@ impl State {
     }
 
     /// Run workflow `id` once as its test: the schedule kept for that, made the first time,
-    /// run by hand, with no task typed. One still at work is left to finish.
-    fn test_workflow(&mut self, id: u64, cwd: String, mode: PermissionMode) {
+    /// run by hand, with what the person added for the architect, if anything. One still at
+    /// work is left to finish.
+    fn test_workflow(&mut self, id: u64, cwd: String, mode: PermissionMode, prompt: String) {
         let Some(name) = self.board.workflow(id).map(|w| w.name.clone()) else {
             self.notify(NoticeLevel::Warn, "That workflow is no longer there.");
             return;
@@ -6318,7 +6323,7 @@ impl State {
             return;
         }
         if let Some(saved) = self.board.schedule_mut(schedule) {
-            saved.question = String::new();
+            saved.question = prompt.trim().to_owned();
             saved.job = Some(AgentJob {
                 agent: 0,
                 workflow: Some(id),

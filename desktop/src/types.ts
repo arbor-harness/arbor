@@ -781,7 +781,7 @@ export type Command =
   | { type: 'delete_schedule'; id: number }
   | { type: 'run_schedule'; id: number }
   | { type: 'stop_schedule'; id: number }
-  | { type: 'test_workflow'; id: number; cwd: string; permission_mode: PermissionMode }
+  | { type: 'test_workflow'; id: number; cwd: string; permission_mode: PermissionMode; prompt?: string }
   /** Start a chat with a model, opened with `text`. It builds nothing. */
   | { type: 'create_chat'; text: string; images?: Image[]; cwd: string; provider: string; model: string | null; effort: string | null }
   | { type: 'check_providers' }

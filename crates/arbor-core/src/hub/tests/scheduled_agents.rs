@@ -716,6 +716,7 @@ impl Fixture {
             id: workflow,
             cwd: self.dir.path().display().to_string(),
             permission_mode: PermissionMode::AcceptEdits,
+            prompt: String::new(),
         }
     }
 }
@@ -881,12 +882,14 @@ async fn a_workflow_is_not_tested_when_it_is_gone_and_a_test_without_a_folder_ru
             id: 3,
             cwd: String::new(),
             permission_mode: PermissionMode::default(),
+            prompt: String::new(),
         }
     );
     f.hub.command(Command::TestWorkflow {
         id: workflow,
         cwd: " ".into(),
         permission_mode: PermissionMode::Default,
+        prompt: String::new(),
     });
     let at_work = f.schedule_when(|s| s.running.is_some()).await;
     let project = f.hub.snapshot().await.unwrap().default_cwd;
@@ -905,6 +908,30 @@ async fn a_workflow_is_not_tested_when_it_is_gone_and_a_test_without_a_folder_ru
     assert!(
         had.description
             .starts_with("Run the workflow you and your team follow once"),
+        "{}",
+        had.description
+    );
+    assert!(!had.description.contains("added this"));
+
+    // What is added for the architect is in the next run's task, and for that run alone.
+    f.hub.command(Command::StopSchedule {
+        id: at_work.schedule.id,
+    });
+    f.schedule_when(|s| s.running.is_none()).await;
+    f.hub.command(Command::TestWorkflow {
+        id: workflow,
+        cwd: String::new(),
+        permission_mode: PermissionMode::Default,
+        prompt: " Only the docs folder. ".into(),
+    });
+    let at_work = f.schedule_when(|s| s.running.is_some()).await;
+    assert_eq!(at_work.schedule.question, "Only the docs folder.");
+    let card = at_work.running.unwrap().card.unwrap();
+    let cards = f.all_cards().await;
+    let had = cards.iter().find(|c| c.id == card).unwrap();
+    assert!(
+        had.description
+            .contains("how:\n\nOnly the docs folder.\n\n[Nobody"),
         "{}",
         had.description
     );

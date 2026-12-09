@@ -3,13 +3,15 @@
 // way a schedule's run is, and what it reported is read the same way: every test it has had
 // is there to read under Reports, whether or not one is run now.
 
-import { ChevronDown, ChevronRight, ExternalLink, Square } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { ChevronDown, ChevronRight, ExternalLink, Play, Square } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
 import { rememberedMode } from '../team';
 import type { Schedule, Workflow } from '../types';
+import { Modal } from './Dialogs';
+import { SpeechArea, useAfterSpeech } from './Dictation';
 import { Runs, ago, lasted, useNow } from './Schedules';
-import { Button, Spinner } from './ui';
+import { Button, Field, Spinner } from './ui';
 
 /** The test that belongs to a workflow: there is none until it is first tested. */
 export function useTest(workflow: number): Schedule | undefined {
@@ -66,17 +68,53 @@ export function TestReports({ workflow, showing, setShowing, small }: { workflow
   );
 }
 
-/** A function that starts a test of `workflow`: in the project's folder, as a new feature starts, asking nothing. */
-export function useRunTest(workflow: Pick<Workflow, 'id'>): () => void {
+/**
+ * The button that runs `workflow` once. It asks first what the architect should know for this
+ * run alone, which may be nothing. While a run is at work it only shows that run (`onRun`).
+ */
+export function RunNow({ workflow, small, disabled, title, onRun }: { workflow: Pick<Workflow, 'id' | 'name'>; small?: boolean; disabled?: boolean; title?: string; onRun: () => void }) {
   const send = useStore((s) => s.send);
   const defaultCwd = useStore((s) => s.defaultCwd);
-  return () =>
-    send({
-      type: 'test_workflow',
-      id: workflow.id,
-      cwd: defaultCwd,
-      permission_mode: rememberedMode(),
-    });
+  const test = useTest(workflow.id);
+  const [asking, setAsking] = useState(false);
+  const [prompt, setPrompt] = useState('');
+  const [run, waiting, speech] = useAfterSpeech(() => {
+    send({ type: 'test_workflow', id: workflow.id, cwd: defaultCwd, permission_mode: rememberedMode(), prompt: prompt.trim() });
+    setAsking(false);
+    setPrompt('');
+    onRun();
+  });
+  const cancel = () => {
+    speech.drop();
+    setAsking(false);
+  };
+  return (
+    // In a row that opens on a click: nothing here is opening it.
+    <div style={{ display: 'contents', cursor: 'auto' }} onClick={(event) => event.stopPropagation()}>
+      <Button small={small} icon={<Play size={11} fill="currentColor" />} disabled={disabled} title={title ?? 'Run it once now, to see how it performs. It takes real usage.'} onClick={() => (test?.running ? onRun() : setAsking(true))}>
+        Run now
+      </Button>
+      {asking && (
+        <Modal
+          title={`Run ${workflow.name}`}
+          onClose={cancel}
+          footer={
+            <>
+              <Button onClick={cancel}>Cancel</Button>
+              <Button variant="primary" icon={waiting ? <Spinner size={13} /> : <Play size={11} fill="currentColor" />} aria-busy={waiting !== null} onClick={() => run()}>
+                Run
+              </Button>
+            </>
+          }
+        >
+          <p className="modal-text">It runs once as last saved, in the project’s folder, with nobody to ask. It takes real usage.</p>
+          <Field label="Anything to tell the architect" hint="Optional, and for this run alone: what to work on, how you want it done, or what to be aware of. Left empty, the architect goes by the workflow as it is.">
+            <SpeechArea autoFocus rows={4} value={prompt} onValue={setPrompt} placeholder="Work on the open ticket about sign-in. Keep the change small, and do not touch the migrations." />
+          </Field>
+        </Modal>
+      )}
+    </div>
+  );
 }
 
 /** What is said of a test of `workflow` while it runs, and what each test of it reported. */
@@ -109,7 +147,7 @@ export function WorkflowTest({ workflow }: { workflow: Workflow }) {
           </Button>
         </div>
       )}
-      <p className="field-hint">Run now runs the workflow once as last saved, in the project’s folder, with no task typed and nobody to ask. It takes real usage.</p>
+      <p className="field-hint">Run now runs the workflow once as last saved, in the project’s folder, with nobody to ask, and with whatever you add for the architect for that run. It takes real usage.</p>
       {running && testRuns(test) > 0 && <p className="field-hint">{testRuns(test) === 1 ? 'The run before this one' : 'The runs before this one'}</p>}
       {test && test.job && testRuns(test) > 0 && <Runs schedule={test} folder={test.job.cwd} />}
     </section>

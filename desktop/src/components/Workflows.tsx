@@ -2,7 +2,7 @@
 // to follow in any feature. A new feature is given one by picking it, or its architect is left
 // to choose among them when the feature starts.
 
-import { ArrowLeft, Play, Plus, Trash2, Workflow as WorkflowIcon } from 'lucide-react';
+import { ArrowLeft, Plus, Trash2, Workflow as WorkflowIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import { firstProvider, kindOf, planLine, starterTeam, teamForWorkflow, teamProblem, workersLine } from '../team';
@@ -10,7 +10,7 @@ import type { TeamDesign, Workflow, WorkflowDraft } from '../types';
 import { SpeechArea, useAfterSpeech, useKept } from './Dictation';
 import { TeamDesigner, type Part } from './Feature';
 import { Button, Field, Spinner } from './ui';
-import { TestReports, TestStatus, WorkflowTest, useRunTest, useTest } from './WorkflowTest';
+import { RunNow, TestReports, TestStatus, WorkflowTest } from './WorkflowTest';
 
 export function Workflows() {
   const workflows = useStore((s) => s.workflows);
@@ -57,8 +57,6 @@ function WorkflowRow({ workflow }: { workflow: Workflow }) {
   const users = useStore((s) => s.cards.filter((card) => card.team.workflow === workflow.id).length);
   const edit = () => open({ kind: 'workflow', id: workflow.id });
   const [testing, setTesting] = useState(false);
-  const test = useTest(workflow.id);
-  const runTest = useRunTest(workflow);
   return (
     <>
       <article
@@ -88,18 +86,7 @@ function WorkflowRow({ workflow }: { workflow: Workflow }) {
         </div>
         <div className="schedule-actions">
           <TestReports small workflow={workflow.id} showing={testing} setShowing={setTesting} />
-          <Button
-            small
-            icon={<Play size={11} fill="currentColor" />}
-            title="Run it once now, to see how it performs. It takes real usage."
-            onClick={(event) => {
-              event.stopPropagation();
-              if (!test?.running) runTest();
-              setTesting(true);
-            }}
-          >
-            Run now
-          </Button>
+          <RunNow small workflow={workflow} onRun={() => setTesting(true)} />
           <button
             type="button"
             className="icon-btn"
@@ -146,8 +133,6 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
   const [designing, setDesigning] = useState<Part>('architect');
   // The tests panel, which is out of the way until asked for: by Reports, or by running a test.
   const [testing, setTesting] = useState(false);
-  const test = useTest(existing?.id ?? -1);
-  const runTest = useRunTest({ id: existing?.id ?? -1 });
 
   // The page stays on what was typed until it hears whether that was saved.
   const [saving, setSaving] = useState<number | null>(null);
@@ -221,19 +206,7 @@ export function WorkflowEditor({ id, from }: { id: number | null; from?: TeamDes
             Cancel
           </Button>
           {existing && <TestReports workflow={existing.id} showing={testing} setShowing={setTesting} />}
-          {existing && (
-            <Button
-              icon={<Play size={11} fill="currentColor" />}
-              disabled={changed}
-              title={changed ? 'Save the changes first, then run it' : 'Run it once now, to see how it performs. It takes real usage.'}
-              onClick={() => {
-                if (!test?.running) runTest();
-                setTesting(true);
-              }}
-            >
-              Run now
-            </Button>
-          )}
+          {existing && <RunNow workflow={existing} disabled={changed} title={changed ? 'Save the changes first, then run it' : undefined} onRun={() => setTesting(true)} />}
           <Button variant="primary" disabled={problem !== null || busy} title={problem ?? undefined} icon={busy ? <Spinner size={13} /> : undefined} aria-busy={busy} onClick={save}>
             {existing ? 'Save' : 'Save workflow'}
           </Button>
