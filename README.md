@@ -11,7 +11,7 @@ ones), and start it. Each feature shows its agents as a live tree; click any age
 it is running, what it said, and what it is asking permission to do.
 
 <p align="center">
-  <a href="https://github.com/jacob-rede/arbor/releases"><b>Download</b></a> ·
+  <a href="https://github.com/arbor-harness/arbor/releases"><b>Download</b></a> ·
   <a href="#your-subscriptions-not-api-prices"><b>Subscriptions, not API prices</b></a> ·
   <a href="#your-first-feature-in-5-minutes"><b>First feature in 5 minutes</b></a> ·
   <a href="#what-you-can-do-with-it"><b>What you can do</b></a> ·
@@ -25,8 +25,8 @@ projects, a made-up account), and the agent activity in them was scripted for th
 
 ## Install
 
-**[The latest release](https://github.com/jacob-rede/arbor/releases/latest)** says what changed in it. Download the file
-for your computer from the [Releases](https://github.com/jacob-rede/arbor/releases) page.
+**[The latest release](https://github.com/arbor-harness/arbor/releases/latest)** says what changed in it. Download the file
+for your computer from the [Releases](https://github.com/arbor-harness/arbor/releases) page.
 
 | Computer | File | How |
 | --- | --- | --- |
@@ -315,7 +315,7 @@ stand-ins, so work that takes a real team minutes goes by in seconds: that stret
 yellow <b>Demo: agent work shortened to seconds</b> badge.</sub>
 
 **1. Install Arbor and one CLI.** Download Arbor from
-[Releases](https://github.com/jacob-rede/arbor/releases) and install at least one of
+[Releases](https://github.com/arbor-harness/arbor/releases) and install at least one of
 [Claude Code](https://claude.com/claude-code), Codex, or Antigravity.
 
 **2. Sign in, inside Arbor.** Open *Settings* and click a provider under *Accounts*. If

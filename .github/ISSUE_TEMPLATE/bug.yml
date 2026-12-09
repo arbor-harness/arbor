@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        A security flaw does not belong here, where everyone can read it. Report it privately: see [SECURITY.md](https://github.com/jacob-rede/arbor/blob/main/SECURITY.md).
+        A security flaw does not belong here, where everyone can read it. Report it privately: see [SECURITY.md](https://github.com/arbor-harness/arbor/blob/main/SECURITY.md).
 
         Please leave out keys, tokens, real names and anything else private. A made-up one shows the same thing.
   - type: input

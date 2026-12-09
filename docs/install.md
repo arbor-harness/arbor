@@ -4,7 +4,7 @@
 
 ## Install it
 
-Installers are on the repository's [Releases](https://github.com/jacob-rede/arbor/releases) page. Download the one for your
+Installers are on the repository's [Releases](https://github.com/arbor-harness/arbor/releases) page. Download the one for your
 computer:
 
 | Computer | File | How |

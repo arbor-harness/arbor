@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: A security flaw
-    url: https://github.com/jacob-rede/arbor/security/advisories/new
+    url: https://github.com/arbor-harness/arbor/security/advisories/new
     about: Report it privately, not in an issue. SECURITY.md says what counts.
   - name: How to use Arbor
-    url: https://github.com/jacob-rede/arbor#readme
+    url: https://github.com/arbor-harness/arbor#readme
     about: The README and the pages under docs/ say how each part works.
