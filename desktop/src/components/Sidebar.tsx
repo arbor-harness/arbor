@@ -71,10 +71,10 @@ export function Sidebar() {
   // The list of projects and the foot can each be made taller or shorter by dragging the line
   // beside it. Whatever room they are given comes out of the sessions, which never go below
   // their own least height.
-  const projectsRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLElement>(null);
   const sessionsRef = useRef<HTMLDivElement>(null);
   const footRef = useRef<HTMLDivElement>(null);
-  const projectsHeight = useDragHeight('arbor-side-projects', PROJECTS_MIN, projectsRef, sessionsRef, 1);
+  const navHeight = useDragHeight('arbor-side-nav', NAV_MIN, navRef, sessionsRef, 1);
   const footHeight = useDragHeight('arbor-side-foot-small', FOOT_MIN, footRef, sessionsRef, -1);
 
   return (
@@ -87,7 +87,7 @@ export function Sidebar() {
       {/* On a phone this part is the one list that scrolls; in the window it is not a box at all. */}
       <div className="side-main">
       <Computers />
-      <nav className="nav">
+      <nav className="nav" ref={navRef} style={navHeight.style}>
         <button
           type="button"
           className={`nav-item ${view.kind === 'board' && project === null ? 'is-active' : ''}`}
@@ -98,9 +98,8 @@ export function Sidebar() {
           <span>Board</span>
           <span className="nav-count">{cards.length}</span>
         </button>
-        {/* One board per folder, listed even when there is only one. The list scrolls by itself
-            when it is long, so that it never pushes the sessions out of sight. */}
-        <div className="nav-projects" ref={projectsRef} style={projectsHeight.style}>
+        {/* One board per folder, listed even when there is only one. */}
+        <div className="nav-projects">
           {projects.map((p) => (
             <button
               type="button"
@@ -176,11 +175,11 @@ export function Sidebar() {
         </button>
       </nav>
 
-      <Splitter drag={projectsHeight} label="Drag to make the list of projects taller or shorter. Double-click to fit it again." />
+      <Splitter drag={navHeight} label="Drag to make the part above taller or shorter. Double-click to fit it again." />
       <div className="side-label">Sessions</div>
       {/* Once something beside them has been dragged, the sessions keep only their own least
           height rather than a share of the window, so that the drag has room to go. */}
-      <div className="sessions" ref={sessionsRef} style={projectsHeight.style || footHeight.style ? { minHeight: SESSIONS_MIN } : undefined}>
+      <div className="sessions" ref={sessionsRef} style={navHeight.style || footHeight.style ? { minHeight: SESSIONS_MIN } : undefined}>
         {sessions.length === 0 && jobs.length === 0 && <p className="side-empty">Features you start show up here with their agents, and chats while they are being answered.</p>}
         {jobs.map((schedule) => (
           <button
@@ -266,8 +265,8 @@ export function Sidebar() {
   );
 }
 
-/** The least height the list of projects can be dragged to: one row. */
-const PROJECTS_MIN = 30;
+/** The least height the boards and pages above the sessions are squeezed or dragged to. It scrolls below what it holds. */
+const NAV_MIN = 150;
 /** The least height the foot can be dragged to. */
 const FOOT_MIN = 37;
 /** The least the sessions are left with when something beside them is dragged taller. */
@@ -320,7 +319,8 @@ function useDragHeight(
     const was = element.getBoundingClientRect().height;
     // As far as it can grow before the sessions would go below their least height.
     const room = Math.max(0, (sessions.current?.getBoundingClientRect().height ?? 0) - SESSIONS_MIN);
-    const max = Math.max(min, was + room);
+    // And no taller than what it holds.
+    const max = Math.max(min, was + Math.min(room, element.scrollHeight - element.clientHeight));
     let now = was;
     const move = (e: PointerEvent) => {
       now = Math.min(max, Math.max(min, was + direction * (e.clientY - from)));
