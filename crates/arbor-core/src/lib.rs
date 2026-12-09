@@ -26,6 +26,7 @@
 //! - [`shipped`]: the commits and pull requests a feature's agents shipped, as links.
 //! - [`spend`]: what a feature's agents used, split by agent and by model.
 //! - [`history`]: what every session's agents did, kept on disk as it happens.
+//! - [`unattended`]: one task run with nobody there, for programs that measure coding agents.
 //! - [`hub`]: all of the above as one running application that interfaces send commands to
 //!   and receive updates from.
 //!
@@ -67,6 +68,7 @@ pub mod terse;
 mod tools;
 pub mod transcript;
 pub mod tree;
+pub mod unattended;
 mod wire;
 pub mod workflow;
 

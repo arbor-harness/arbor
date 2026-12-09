@@ -160,6 +160,17 @@ pub enum Command {
     DiscardCopy {
         id: u64,
     },
+    /// Start a task with nobody there to watch it, as a program that hands Arbor one task and
+    /// waits for it to finish does: see [`crate::unattended`]. The card is a feature like any
+    /// other, but for two things. Its agents work in its folder itself, never in a copy of
+    /// the project, and its description is the whole of what the architect is first told.
+    /// With `bare`, its one agent is left as its CLI has it: none of Arbor's tools, nothing
+    /// said on top of the CLI's own system prompt, and no helpers.
+    RunUnattended {
+        draft: CardDraft,
+        #[serde(default)]
+        bare: bool,
+    },
     /// Start the card's agents on its description, in a new conversation.
     StartCard {
         id: u64,
@@ -1975,6 +1986,22 @@ impl State {
                     self.start_card(id);
                 }
             }
+            Command::RunUnattended { mut draft, bare } => {
+                if draft.title.trim().is_empty() {
+                    return self.notify(NoticeLevel::Error, "A task needs a title.");
+                }
+                if draft.cwd.trim().is_empty() {
+                    draft.cwd = self.config.default_cwd.clone();
+                }
+                let id = self.board.add(draft);
+                if let Some(card) = self.board.card_mut(id) {
+                    card.in_place = true;
+                    card.own_copy = false;
+                    card.bare = bare;
+                }
+                self.board_dirty = true;
+                self.start_card(id);
+            }
             Command::EditCard { id, draft } => {
                 if draft.title.trim().is_empty() {
                     return self.notify(NoticeLevel::Error, "A feature needs a title.");
@@ -2805,7 +2832,8 @@ impl State {
             .as_ref()
             .is_some_and(|copy| !Path::new(&copy.place).is_dir());
         let wanted = card.copy.is_none() && (card.own_copy || card.session.is_none());
-        if card.is_feature() && (gone || wanted) {
+        // Nor a task run with nobody there: whoever handed it over looks in the folder itself.
+        if card.is_feature() && !card.in_place && (gone || wanted) {
             let folder = Path::new(&card.cwd);
             card.copy = None;
             // A folder that is not in a git repository has nothing to make a copy with: its
@@ -2938,7 +2966,8 @@ impl State {
         };
         // A chat is given none of Arbor's tools: it has no feature to keep notes on or to
         // bring help in for.
-        let mut own = match card.chat {
+        // Nor is an agent that is to be left as its CLI has it.
+        let mut own = match card.chat || card.bare {
             true => None,
             false => self.tool_server_for(caller).map(|(server, _)| server),
         };
@@ -3074,6 +3103,8 @@ impl State {
         // whichever CLI it runs in. A local model costs nothing, and is not told to.
         let terse = match lead_model {
             Some(_) => String::new(),
+            // Nor is an agent left as its CLI has it told anything.
+            None if card.bare => String::new(),
             None => crate::terse::brief(
                 !card.chat,
                 !card.chat && (reaches_arbor || !spec.team.is_empty()),

@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Build OpenSSL into the program instead of using the system's. For a program that has to run
+# on a machine that may have none, such as the container a benchmark runs a task in.
+vendored-tls = ["reqwest/native-tls-vendored"]
+
 [dependencies]
 axum = "0.8.9"
 chrono = "0.4.45"

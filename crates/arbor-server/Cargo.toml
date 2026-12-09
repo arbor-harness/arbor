@@ -11,6 +11,8 @@ default = ["dictation"]
 # Talking instead of typing. Needs a C++ toolchain and CMake to build, and ALSA's headers on
 # Linux; `--no-default-features` builds without it.
 dictation = ["dep:arbor-voice"]
+# OpenSSL built in, for a program that runs where there may be none: see `bench/build.sh`.
+vendored-tls = ["arbor-core/vendored-tls"]
 
 [dependencies]
 anyhow = "1.0.105"
@@ -23,3 +25,6 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
 tower-http = { version = "0.7.1", features = ["fs"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

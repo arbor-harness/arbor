@@ -1,0 +1,5 @@
+# What build.sh makes, and what Harbor writes when it runs.
+dist/
+jobs/
+__pycache__/
+.pytest_cache/

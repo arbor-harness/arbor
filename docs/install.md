@@ -82,6 +82,11 @@ cargo run -p arbor-server -- -C path/to/your/project
 It prints a link containing an access token. Anyone with that link can run agents on your
 machine, so the server listens on 127.0.0.1 only and refuses connections from other web pages.
 
+`arbor-server run --task "..." -C path/to/a/folder` serves nothing: it does that one task in
+that folder with nobody there, and exits when the task is over. It is how a program that
+measures coding agents runs Arbor, and it never asks for leave, so it is for a container or
+another sandbox only: [bench/README.md](../bench/README.md#what-arbor-is-in-this).
+
 There is also a terminal interface, `cargo run -p arbor-tui`, from before the desktop app. It
 runs sessions and shows the agent tree, but has no board. `--provider codex` runs it on Codex,
 and `--provider gemini` on Gemini.

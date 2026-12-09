@@ -421,6 +421,7 @@ pages.
 | [How your subscriptions are used](docs/subscriptions.md) | How each CLI is run, who pays, what differs between them |
 | [How much of this has been tried](docs/verified.md) | What was run for real, and what only in tests |
 | [Development](docs/development.md) | Code layout and tests |
+| [Measuring Arbor against other harnesses](bench/README.md) | Running one task with nobody there, and Arbor beside Pi and Claude Code on the same tasks and model |
 
 ## What has been tried, and what has not
 

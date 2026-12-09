@@ -1,0 +1,22 @@
+{
+  "name": "Build and review",
+  "description": "For a change to code that has tests: one worker makes it, another checks it.",
+  "team": {
+    "provider": "claude",
+    "workers": [
+      {
+        "name": "builder",
+        "description": "Makes the change and runs what there is to check it.",
+        "instructions": "Make the change you are given, in as few edits as do it. Run the tests or the command that shows it works, and report what you changed and what you ran, with its result.",
+        "model": "sonnet"
+      },
+      {
+        "name": "reviewer",
+        "description": "Reads a finished change and tries to break it.",
+        "instructions": "Read the change and run it. Look for the case it gets wrong and for anything the task asked for that is missing. Report each problem with where it is and how to see it, or say plainly that you found none.",
+        "model": "sonnet"
+      }
+    ],
+    "stages": []
+  }
+}

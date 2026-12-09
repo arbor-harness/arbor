@@ -222,6 +222,15 @@ pub struct Card {
     /// the project, and its description is the first thing the person said.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chat: bool,
+    /// Whether this is a task run with nobody there: see [`crate::unattended`]. Its agents
+    /// work in its folder itself and never in a copy of the project, since whoever handed the
+    /// task over looks for the work there, and its description is the whole of the task.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_place: bool,
+    /// Whether its one agent is left as its CLI has it: none of Arbor's tools, nothing said on
+    /// top of the CLI's own system prompt, no helpers. For measuring what Arbor adds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bare: bool,
     /// Set once the feature has been put away: done long enough ago that it is off the board
     /// and its conversation is kept as its story only. Everything else about it stays as it
     /// was, and is what it is remembered by.
@@ -434,10 +443,10 @@ impl Card {
         self.schedule.is_none() && !self.chat
     }
 
-    /// The first message to the architect. For a schedule's run that is the task alone, and
-    /// for a chat what the person said first.
+    /// The first message to the architect. For a schedule's run and a task run with nobody
+    /// there that is the task alone, and for a chat what the person said first.
     pub fn brief(&self) -> String {
-        if !self.is_feature() {
+        if !self.is_feature() || self.in_place {
             return self.description.trim().to_owned();
         }
         format!("{}\n\n{}", self.title.trim(), self.description.trim())
@@ -642,6 +651,8 @@ impl Board {
             copy: None,
             schedule: None,
             chat: false,
+            in_place: false,
+            bare: false,
             archived: None,
         });
         id

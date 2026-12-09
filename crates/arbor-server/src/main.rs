@@ -4,6 +4,11 @@
 //!
 //! Whoever can reach this server can run agents, and agents can run commands. So it listens on
 //! the loopback address only and every connection must present the token printed at startup.
+//!
+//! `arbor-server run` serves nothing: it does one task in a folder with nobody there, and
+//! exits when the task is over. See [`once`].
+
+mod once;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -18,26 +23,9 @@ use arbor_core::hub::{Hub, HubConfig};
 use arbor_server::{Callers, Served, Ui, random_token};
 use clap::Parser;
 
-/// Serve Arbor to a browser on this machine.
-#[derive(Debug, Parser)]
-#[command(name = "arbor-server", version)]
-struct Cli {
-    /// Port to listen on, on 127.0.0.1 only.
-    #[arg(long, default_value_t = 4317)]
-    port: u16,
-
-    /// The built interface to serve (the `dist` folder of `desktop`).
-    #[arg(long, value_name = "DIR", default_value = "desktop/dist")]
-    ui: PathBuf,
-
-    /// Folder offered for new features.
-    #[arg(short = 'C', long, value_name = "DIR", default_value = ".")]
-    cwd: PathBuf,
-
-    /// File the board is saved in.
-    #[arg(long, value_name = "FILE", default_value = "arbor-board.json")]
-    board: PathBuf,
-
+/// The CLIs that run agents, and whether they may be billed per token.
+#[derive(Debug, clap::Args)]
+struct Clis {
     /// The Claude Code executable.
     #[arg(
         long,
@@ -74,6 +62,63 @@ struct Cli {
     /// GEMINI_API_KEY.
     #[arg(long)]
     allow_api_key: bool,
+}
+
+impl Clis {
+    fn providers(self) -> Vec<Arc<dyn Provider>> {
+        vec![
+            Arc::new(ClaudeCode {
+                binary: self.claude_bin,
+                subscription_only: !self.allow_api_key,
+                ..ClaudeCode::default()
+            }),
+            Arc::new(Codex {
+                binary: self.codex_bin,
+                subscription_only: !self.allow_api_key,
+                config: self.codex_config,
+                ..Codex::default()
+            }),
+            Arc::new(Gemini {
+                binary: self.gemini_bin,
+                subscription_only: !self.allow_api_key,
+                ..Gemini::default()
+            }),
+        ]
+    }
+}
+
+#[derive(Debug, clap::Subcommand)]
+enum Action {
+    /// Do one task in a folder with nobody there, and exit when it is over: 0 when the
+    /// architect handed the work over, 124 when its time ran out, 1 otherwise.
+    Run(once::Args),
+}
+
+/// Serve Arbor to a browser on this machine.
+#[derive(Debug, Parser)]
+#[command(name = "arbor-server", version, args_conflicts_with_subcommands = true)]
+struct Cli {
+    #[command(subcommand)]
+    action: Option<Action>,
+
+    /// Port to listen on, on 127.0.0.1 only.
+    #[arg(long, default_value_t = 4317)]
+    port: u16,
+
+    /// The built interface to serve (the `dist` folder of `desktop`).
+    #[arg(long, value_name = "DIR", default_value = "desktop/dist")]
+    ui: PathBuf,
+
+    /// Folder offered for new features.
+    #[arg(short = 'C', long, value_name = "DIR", default_value = ".")]
+    cwd: PathBuf,
+
+    /// File the board is saved in.
+    #[arg(long, value_name = "FILE", default_value = "arbor-board.json")]
+    board: PathBuf,
+
+    #[command(flatten)]
+    clis: Clis,
 
     /// Use this access token instead of a random one. For scripted use on a trusted machine.
     #[arg(
@@ -97,8 +142,11 @@ struct Cli {
 }
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> anyhow::Result<std::process::ExitCode> {
     let cli = Cli::parse();
+    if let Some(Action::Run(args)) = cli.action {
+        return once::main(args).await;
+    }
     let cwd = cli
         .cwd
         .canonicalize()
@@ -109,24 +157,7 @@ async fn main() -> anyhow::Result<()> {
         None => random_token()?,
     };
 
-    let providers: Vec<Arc<dyn Provider>> = vec![
-        Arc::new(ClaudeCode {
-            binary: cli.claude_bin,
-            subscription_only: !cli.allow_api_key,
-            ..ClaudeCode::default()
-        }),
-        Arc::new(Codex {
-            binary: cli.codex_bin,
-            subscription_only: !cli.allow_api_key,
-            config: cli.codex_config,
-            ..Codex::default()
-        }),
-        Arc::new(Gemini {
-            binary: cli.gemini_bin,
-            subscription_only: !cli.allow_api_key,
-            ..Gemini::default()
-        }),
-    ];
+    let providers = cli.clis.providers();
     let hub = Hub::start(HubConfig {
         providers,
         store: cli.board,
@@ -166,7 +197,7 @@ async fn main() -> anyhow::Result<()> {
     });
     arbor_server::run(listener, Arc::new(served)).await?;
     hub.shutdown().await;
-    Ok(())
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 async fn stop_signal() {

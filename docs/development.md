@@ -27,6 +27,7 @@ crates/arbor-core      Everything the app does, with no interface.
   src/document.rs        Reading a Markdown file an agent wrote, to be shown formatted.
   src/images.rs          The images and files put in with a prompt: keeping them, handing them to an agent.
   src/pictures.rs        The pictures in a file that is not one: a PDF's pages drawn, a document's images taken out.
+  src/unattended.rs      One task run with nobody there, for programs that measure coding agents.
   src/hub.rs             All of it as one running application: commands in, updates out.
   src/hub/local.rs       The hub's part in local models: setting them up, handing them tasks.
   src/hub/jobs.rs        The hub's part in schedules that run an agent: starting it, keeping its report.
@@ -46,6 +47,8 @@ crates/arbor-voice     Dictation, with no interface: commands in, updates out.
   examples/dictate.rs    Records for a few seconds and prints what was said.
 crates/arbor-server    Serves the interface over a WebSocket: to a browser on this machine as a
                        program of its own, and to a phone from inside the desktop app.
+  src/once.rs            `arbor-server run`: one task in a folder, then exit.
+bench                  Measuring Arbor beside other harnesses: see bench/README.md.
 crates/arbor-tui       The terminal interface.
 desktop                The interface (React and TypeScript).
   src/api.ts             Reaches the Rust side: Tauri's channel in the app, a WebSocket in a browser.
@@ -88,6 +91,11 @@ see). One test runs the real speech model on a recording of your own when told w
 must appear, separated by commas). With the first two set, another
 (`real_speech_is_shown_while_it_is_said`) plays the recording at the speed it was made and
 prints the words as they would be shown, with when; add `-- --nocapture` to see them.
+
+`arbor-server run --task "..." -C DIR` does one task with nobody there and exits when it is
+over; the tests in `crates/arbor-server/tests` run it against stand-in CLIs. The checks for
+the benchmark adapter are Python and are run apart from cargo's: see
+[bench/README.md](../bench/README.md#what-has-been-checked).
 
 To see what Arbor makes of a local model without starting a feature, `cargo run -p arbor-core
 --example local` lists the model servers it finds on this computer; with `--url ADDRESS --model
