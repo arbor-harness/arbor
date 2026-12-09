@@ -203,24 +203,18 @@ body.is-resizing-side {
   letter-spacing: -0.01em;
 }
 
-/* The sidebar is as tall as the window, and three things in it grow: the projects, the sessions
-   and the foot. The sessions keep a share of the height whatever the other two hold, and each of
-   those scrolls by itself once it is given less room than it needs. */
-/* The nav's rows are laid out as the sidebar's own, so that the list of projects among them
-   can be the one that gives way. */
+/* The sidebar is as tall as the window, and three things in it give way: the boards and pages
+   at its head, the sessions and the foot. The sessions keep a share of the height whatever the
+   other two hold, and each of those scrolls by itself once it is given less room than it needs. */
 .nav {
-  display: contents;
+  flex: 0 1 auto;
+  min-height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
 }
-/* A list of one or two projects is never squeezed: a row cut in half cannot be read, and the
-   foot is the one that scrolls instead. */
 .nav-projects {
   flex: none;
-  overflow-y: auto;
-}
-/* A long list gives way, though never to less than two of its rows. */
-.nav-projects:has(> :nth-child(3)) {
-  flex: 0 1 auto;
-  min-height: 58px;
 }
 
 .nav-item {
@@ -4435,6 +4429,9 @@ body.is-resizing-rows .tree-splitter:active::after {
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
+  }
+  .nav {
+    display: contents;
   }
   .side-main > *,
   .nav > * {
