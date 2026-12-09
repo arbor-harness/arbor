@@ -3,8 +3,13 @@
 #
 # Run it by hand, from the Actions tab or with `gh workflow run release.yml`, and it does the
 # whole thing from the newest main: raises the version (the last number, unless asked for
-# more), commits that to main, tags it, and builds the tag. Nothing has to be pushed first.
-# Pushing a tag such as v0.3.0 by hand still works, and builds that tag as it is.
+# more), commits that to a branch named for the version, tags it, and builds the tag. Nothing
+# has to be pushed first. Pushing a tag such as v0.3.0 by hand still works, and builds that
+# tag as it is.
+#
+# Nothing is pushed to main, which only takes pull requests. The new version reaches main by
+# a pull request from the release's branch, which the run gives a link to open. Merge it
+# before the next release, or that one would name the same version again and stop.
 #
 # The release is made as a draft, so nothing is public until someone looks it over and
 # publishes it, unless the run is asked to publish. The installers are also kept with the
@@ -38,8 +43,8 @@ concurrency:
 
 jobs:
   # Settles which tag is being released. Run by hand, it makes the tag: the version is raised
-  # on the newest main, committed, tagged, and both are pushed together or not at all. Run by
-  # a pushed tag, it only passes that tag on.
+  # on the newest main, committed to a branch of its own, tagged, and both are pushed together
+  # or not at all. Run by a pushed tag, it only passes that tag on.
   version:
     name: Name the version
     runs-on: ubuntu-22.04
@@ -51,24 +56,33 @@ jobs:
         with:
           ref: main
 
-      - name: Raise the version, commit it to main and tag it
+      - name: Raise the version, commit it to a branch and tag it
         if: github.event_name == 'workflow_dispatch'
         env:
           STEP: ${{ inputs.step }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           version=$(scripts/next-version.sh "$STEP")
           tag="v$version"
+          branch="release/$tag"
           if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
-            echo "The tag $tag is already there." >&2
+            echo "The tag $tag is already there. If its version has not reached main yet," >&2
+            echo "merge the pull request from $branch first: $REPO_URL/compare/main...$branch?expand=1" >&2
             exit 1
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -am "Call this version $version"
           git tag "$tag"
-          # If main moved while this ran, nothing is pushed: run it again.
-          git push --atomic origin HEAD:main "$tag"
+          # Main only takes pull requests, so the commit goes to a branch of its own.
+          git push --atomic origin "HEAD:refs/heads/$branch" "$tag"
           echo "NEW_TAG=$tag" >> "$GITHUB_ENV"
+          {
+            echo "### $tag is tagged and being built"
+            echo
+            echo "Main does not say $version yet. Open the pull request that tells it, and merge it"
+            echo "before the next release: [$branch into main]($REPO_URL/compare/main...$branch?expand=1)"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: The tag to release
         id: tag
