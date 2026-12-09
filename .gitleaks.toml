@@ -1,0 +1,21 @@
+# What the search for committed secrets (the "Secrets" job in .github/workflows/checks.yml) is
+# told to let pass. Everything gitleaks looks for by itself still applies.
+#
+# Each entry here is something that looks like a key to a pattern and is not one. Add to it only
+# after looking at what was found: a real key is taken out of the commit and changed at its
+# maker, never allowed here.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Identifiers and made-up values in tests, none of which opens anything"
+regexes = [
+    # The id the API gives each message, in recorded sessions the tests replay. It names a
+    # message; it is not a credential.
+    '''^msg_01[A-Za-z0-9]{20,}$''',
+    # The WebSocket handshake key printed in RFC 6455 itself ("the sample nonce").
+    '''^dGhlIHNhbXBsZSBub25jZQ==$''',
+    # A phone token written out by hand for a test.
+    '''^0123456789abcdef$''',
+]

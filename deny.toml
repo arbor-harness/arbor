@@ -1,0 +1,50 @@
+# The rules for the Rust packages Arbor is built from, read by cargo-deny in the "Rust packages"
+# job of .github/workflows/checks.yml. To run it yourself: `cargo install cargo-deny`, then
+# `cargo deny check advisories licenses sources`.
+
+[graph]
+# What Arbor is released for. A package only another system would pull in is not looked at.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]
+
+# Known flaws, from the RustSec database. A package with one fails the check: the cure is nearly
+# always `cargo update -p <package>`.
+[advisories]
+version = 2
+# A package nobody looks after any more fails only if Arbor uses it directly; one that came in
+# through another package is that package's to replace.
+unmaintained = "workspace"
+# A version its author withdrew is worth knowing about, and is not a flaw in itself.
+yanked = "warn"
+ignore = [
+    # chrono is no longer looked after, and no version cures that. Arbor uses it in a few places
+    # to turn times into text. Taken off this list when those move to another package.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no fixed version exists. Used only to format times." },
+]
+
+# Arbor is under Apache-2.0, so everything built into it has to allow that. These all do: they
+# ask for no more than that their notice is kept. A license not listed here fails the check and
+# is looked at before it is added. One that would make Arbor's own code take its terms, the GPL
+# and its kin, does not belong on the list.
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unlicense",
+    # The Unicode tables, as data.
+    "Unicode-3.0",
+    # The list of certificate authorities, as data.
+    "CDLA-Permissive-2.0",
+    # Asks only that changes to its own files be shared. Arbor uses these packages unchanged.
+    "MPL-2.0",
+]
+
+# Packages come from crates.io and nowhere else.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

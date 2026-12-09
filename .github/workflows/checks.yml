@@ -1,0 +1,80 @@
+# What is checked about the repository besides whether it builds: that no key or token was
+# committed, that nothing Arbor is built from has a known flaw, and that everything it is built
+# from may be shipped under Arbor's own license.
+#
+# It runs on every commit, and once a week besides: a flaw is found in a package long after the
+# commit that brought the package in, so a quiet week can still turn this red.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Mondays, early.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+# Nothing here writes to the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    name: Secrets (no key or token in any commit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # Pinned, with the sum of the file, so what runs here is the release that was looked at.
+      GITLEAKS_VERSION: "8.30.1"
+      GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Every commit, not only the newest: a key taken out again is still in the history.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        run: |
+          file="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$file" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$file"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$file" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP" gitleaks
+      # What it lets pass, and why, is in .gitleaks.toml.
+      - name: Search every commit
+        run: '"$RUNNER_TEMP/gitleaks" git --no-banner --redact .'
+
+  rust-packages:
+    name: Rust packages (known flaws, licenses)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The rules are in deny.toml.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses sources
+
+  npm-packages:
+    name: npm packages (known flaws)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # Read from the lock file; nothing is installed.
+      - run: npm audit --audit-level=high
