@@ -151,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "arbor-core"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "axum",
  "chrono",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "arbor-desktop"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "arbor-core",
  "arbor-server",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "arbor-server"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "arbor-core",
@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "arbor-tui"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "arbor-core",
@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "arbor-voice"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "cpal",
  "hound",
