@@ -281,13 +281,96 @@ function NewFeatureForm() {
       )}
 
       <div className="field">
+        <div className="agents" role="group" aria-label="What each agent runs on">
+          <div className="agents-head">
+            <span>Agent</span>
+            <span>Model</span>
+            <span>Effort</span>
+          </div>
+          <div className="agent-row">
+            <span className="agent-name">
+              <span className="mono">architect</span>
+              <span className="agent-job">Plans the work and talks to you</span>
+            </span>
+            {onLocal ? (
+              <>
+                <LocalPicker label="Model for the architect" value={designed.architect_model} onChange={(model) => pick('architect', { model, effort: null })} />
+                <span />
+              </>
+            ) : (
+              <>
+                <ModelPicker
+                  bare
+                  label="Model for the architect"
+                  models={models}
+                  value={designed.architect_model}
+                  unset={defaultLine(usual)}
+                  onChange={(model) => pick('architect', { model, effort: effortOn(models, model, designed.architect_effort, usual) })}
+                />
+                <EffortPicker
+                  label="Effort for the architect"
+                  models={models}
+                  model={designed.architect_model}
+                  inherited={usual}
+                  value={designed.architect_effort}
+                  onChange={(effort) => pick('architect', { effort })}
+                />
+              </>
+            )}
+          </div>
+          {designed.workers.map((worker) => (
+            <div className="agent-row" key={worker.name}>
+              <span className="agent-name">
+                <span className="mono">{worker.name}</span>
+                <span className="agent-job" title={worker.description}>
+                  {(team === 'starter' && JOBS[worker.name]) || worker.description}
+                </span>
+              </span>
+              {onLocal ? (
+                <>
+                  <LocalPicker label={`Model for the ${worker.name}`} value={worker.model} unset="Same as architect" onChange={(model) => pick(worker.name, { model, effort: null })} />
+                  <span />
+                </>
+              ) : (
+                <>
+                  <ModelPicker
+                    bare
+                    label={`Model for the ${worker.name}`}
+                    models={models}
+                    value={worker.model}
+                    unset="Same as architect"
+                    onChange={(model) => pick(worker.name, { model, effort: effortOn(models, model, worker.effort, leading) })}
+                  />
+                  <EffortPicker
+                    label={`Effort for the ${worker.name}`}
+                    models={models}
+                    model={worker.model}
+                    inherited={leading}
+                    value={worker.effort}
+                    onChange={(effort) => pick(worker.name, { effort })}
+                  />
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+        <span className="field-hint">
+          {onLocal
+            ? 'These are the local models that are switched on. How hard each thinks is set under Local models. Workers, stages and their instructions can be changed after the feature is created.'
+            : models.length > 0
+            ? `These are the models ${chosen?.label ?? 'the provider'} offers your account right now. Workers, stages and their instructions can be changed after the feature is created.`
+            : 'The models on offer appear here once the provider has been checked.'}
+        </span>
+      </div>
+
+      <div className="field">
         <span className="field-label">Team</span>
         <div className="choices">
           <Choice
             selected={team === 'starter'}
             onSelect={() => setTeam('starter')}
             title="Starter team"
-            body="An architect that delegates to an explorer, an implementer and a reviewer. Choose below what each one runs on."
+            body="An architect that delegates to an explorer, an implementer and a reviewer. Choose above what each one runs on."
           />
           <Choice
             selected={team === 'suggested'}
@@ -408,92 +491,12 @@ function NewFeatureForm() {
             )}
           </div>
         )}
-        <div className="agents" role="group" aria-label="What each agent runs on">
-          <div className="agents-head">
-            <span>Agent</span>
-            <span>Model</span>
-            <span>Effort</span>
-          </div>
-          <div className="agent-row">
-            <span className="agent-name">
-              <span className="mono">architect</span>
-              <span className="agent-job">Plans the work and talks to you</span>
-            </span>
-            {onLocal ? (
-              <>
-                <LocalPicker label="Model for the architect" value={designed.architect_model} onChange={(model) => pick('architect', { model, effort: null })} />
-                <span />
-              </>
-            ) : (
-              <>
-                <ModelPicker
-                  bare
-                  label="Model for the architect"
-                  models={models}
-                  value={designed.architect_model}
-                  unset={defaultLine(usual)}
-                  onChange={(model) => pick('architect', { model, effort: effortOn(models, model, designed.architect_effort, usual) })}
-                />
-                <EffortPicker
-                  label="Effort for the architect"
-                  models={models}
-                  model={designed.architect_model}
-                  inherited={usual}
-                  value={designed.architect_effort}
-                  onChange={(effort) => pick('architect', { effort })}
-                />
-              </>
-            )}
-          </div>
-          {designed.workers.map((worker) => (
-            <div className="agent-row" key={worker.name}>
-              <span className="agent-name">
-                <span className="mono">{worker.name}</span>
-                <span className="agent-job" title={worker.description}>
-                  {(team === 'starter' && JOBS[worker.name]) || worker.description}
-                </span>
-              </span>
-              {onLocal ? (
-                <>
-                  <LocalPicker label={`Model for the ${worker.name}`} value={worker.model} unset="Same as architect" onChange={(model) => pick(worker.name, { model, effort: null })} />
-                  <span />
-                </>
-              ) : (
-                <>
-                  <ModelPicker
-                    bare
-                    label={`Model for the ${worker.name}`}
-                    models={models}
-                    value={worker.model}
-                    unset="Same as architect"
-                    onChange={(model) => pick(worker.name, { model, effort: effortOn(models, model, worker.effort, leading) })}
-                  />
-                  <EffortPicker
-                    label={`Effort for the ${worker.name}`}
-                    models={models}
-                    model={worker.model}
-                    inherited={leading}
-                    value={worker.effort}
-                    onChange={(effort) => pick(worker.name, { effort })}
-                  />
-                </>
-              )}
-            </div>
-          ))}
-        </div>
         {designed.workers.length > 0 && <span className="field-hint">Order of work: {planLine(designed.stages)}</span>}
         {closers.length > 0 && (
           <span className="field-hint">
             At the end: {closers.map((agent) => agent.name).join(', ')} {closers.length === 1 ? 'wraps' : 'wrap'} the work up, before the feature is handed to you.
           </span>
         )}
-        <span className="field-hint">
-          {onLocal
-            ? 'These are the local models that are switched on. How hard each thinks is set under Local models. Workers, stages and their instructions can be changed after the feature is created.'
-            : models.length > 0
-            ? `These are the models ${chosen?.label ?? 'the provider'} offers your account right now. Workers, stages and their instructions can be changed after the feature is created.`
-            : 'The models on offer appear here once the provider has been checked.'}
-        </span>
       </div>
 
       {library.length > 0 && (
