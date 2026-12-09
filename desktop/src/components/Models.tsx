@@ -145,3 +145,31 @@ export function LocalPicker({ value, unset, onChange, label }: LocalPickerProps)
     </select>
   );
 }
+
+// No "none": some servers answer that by putting a model's thinking into its answer.
+const LOCAL_EFFORTS = ['low', 'medium', 'high'];
+
+interface LocalEffortPickerProps {
+  /** The local model's name, whose own setting is what choosing nothing means. */
+  model: string | null;
+  value: string | null;
+  onChange(effort: string | null): void;
+  label?: string;
+}
+
+/** How hard an agent on a local model thinks: a level of its own, or the one the model is set to under Local models. */
+export function LocalEffortPicker({ model, value, onChange, label }: LocalEffortPickerProps) {
+  const local = useStore((s) => s.local.models);
+  const usual = model === null ? undefined : local.find((known) => known.name === model)?.effort;
+  const shown = value && !LOCAL_EFFORTS.includes(value) ? [...LOCAL_EFFORTS, value] : LOCAL_EFFORTS;
+  return (
+    <select aria-label={label} value={value ?? ''} onChange={(event) => onChange(event.target.value || null)}>
+      <option value="">{usual ? `As the model is set (${effortName(usual).toLowerCase()})` : 'As the model is set'}</option>
+      {shown.map((level) => (
+        <option key={level} value={level}>
+          {effortName(level)}
+        </option>
+      ))}
+    </select>
+  );
+}

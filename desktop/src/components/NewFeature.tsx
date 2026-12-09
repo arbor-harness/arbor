@@ -9,7 +9,7 @@ import type { Image, PermissionMode, ProviderInfo, TeamDesign } from '../types';
 import { ProviderProblem } from './Accounts';
 import { SpeechArea, useAfterSpeech, useKept } from './Dictation';
 import { Modal } from './Dialogs';
-import { EffortPicker, LocalPicker, ModelPicker } from './Models';
+import { EffortPicker, LocalEffortPicker, LocalPicker, ModelPicker } from './Models';
 import { Button, Field, Spinner } from './ui';
 
 export function NewFeatureDialog() {
@@ -294,8 +294,8 @@ function NewFeatureForm() {
             </span>
             {onLocal ? (
               <>
-                <LocalPicker label="Model for the architect" value={designed.architect_model} onChange={(model) => pick('architect', { model, effort: null })} />
-                <span />
+                <LocalPicker label="Model for the architect" value={designed.architect_model} onChange={(model) => pick('architect', { model })} />
+                <LocalEffortPicker label="Effort for the architect" model={designed.architect_model} value={designed.architect_effort} onChange={(effort) => pick('architect', { effort })} />
               </>
             ) : (
               <>
@@ -328,8 +328,8 @@ function NewFeatureForm() {
               </span>
               {onLocal ? (
                 <>
-                  <LocalPicker label={`Model for the ${worker.name}`} value={worker.model} unset="Same as architect" onChange={(model) => pick(worker.name, { model, effort: null })} />
-                  <span />
+                  <LocalPicker label={`Model for the ${worker.name}`} value={worker.model} unset="Same as architect" onChange={(model) => pick(worker.name, { model })} />
+                  <LocalEffortPicker label={`Effort for the ${worker.name}`} model={worker.model ?? designed.architect_model} value={worker.effort} onChange={(effort) => pick(worker.name, { effort })} />
                 </>
               ) : (
                 <>
@@ -356,7 +356,7 @@ function NewFeatureForm() {
         </div>
         <span className="field-hint">
           {onLocal
-            ? 'These are the local models that are switched on. How hard each thinks is set under Local models. Workers, stages and their instructions can be changed after the feature is created.'
+            ? 'These are the local models that are switched on. Left alone, each thinks as hard as it is set to under Local models. Workers, stages and their instructions can be changed after the feature is created.'
             : models.length > 0
             ? `These are the models ${chosen?.label ?? 'the provider'} offers your account right now. Workers, stages and their instructions can be changed after the feature is created.`
             : 'The models on offer appear here once the provider has been checked.'}

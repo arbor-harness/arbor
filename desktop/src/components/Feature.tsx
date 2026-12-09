@@ -15,7 +15,7 @@ import { ProviderProblem } from './Accounts';
 import { Changes } from './Changes';
 import { AgentTree, MOST_ROUNDS, type TreeDesign, type TreeItem, type TreeLane } from './AgentTree';
 import { SpeechArea, useAfterSpeech } from './Dictation';
-import { EffortPicker, LocalPicker, ModelPicker } from './Models';
+import { EffortPicker, LocalEffortPicker, LocalPicker, ModelPicker } from './Models';
 import { ModelSwitch, modelOf } from './ModelSwitch';
 import { GoalTab, goalLine } from './Goal';
 import { NotesTab } from './Notes';
@@ -1243,7 +1243,8 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
                 </Field>
               )}
               {localWorker ? (
-                <Field label="Model" hint="It thinks as hard as the model is set to under Local models.">
+              <div className="row row-top">
+                <Field label="Model">
                   <select value={editing.model ?? ''} onChange={(e) => editWorker({ model: e.target.value || null })}>
                     {leadLocal ? <option value="">Same as architect</option> : editing.model === null && <option value="">Choose one</option>}
                     {local.map((model) => (
@@ -1254,6 +1255,10 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
                     {editing.model !== null && !local.some((model) => model.name === editing.model) && <option value={editing.model}>{editing.model} (no longer set up)</option>}
                   </select>
                 </Field>
+                <Field label="Effort" hint="How hard it thinks, for a model that reasons before it answers. Left alone, it is as the model is set under Local models.">
+                  <LocalEffortPicker model={editing.model ?? (leadLocal ? team.architect_model : null)} value={editing.effort} onChange={(effort) => editWorker({ effort })} />
+                </Field>
+              </div>
               ) : (
               <div className="row row-top">
                 <Field label="Model">
@@ -1423,9 +1428,14 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
                 </div>
               )}
               {leadLocal ? (
-                <Field label="Model" hint="It thinks as hard as the model is set to under Local models.">
-                  <LocalPicker value={team.architect_model} onChange={(model) => setTeam({ ...team, architect_model: model, architect_effort: null })} />
+              <div className="row row-top">
+                <Field label="Model">
+                  <LocalPicker value={team.architect_model} onChange={(model) => setTeam({ ...team, architect_model: model })} />
                 </Field>
+                <Field label="Effort" hint="How hard it thinks, for a model that reasons before it answers. Left alone, it is as the model is set under Local models.">
+                  <LocalEffortPicker model={team.architect_model} value={team.architect_effort} onChange={(effort) => setTeam({ ...team, architect_effort: effort })} />
+                </Field>
+              </div>
               ) : (
               <div className="row row-top">
                 <Field label="Model">

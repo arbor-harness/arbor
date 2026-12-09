@@ -9,7 +9,7 @@ import { LOCAL, agentRunsOn, inOrder, usedAgents } from '../team';
 import type { AgentDraft, LibraryAgent } from '../types';
 import { Modal } from './Dialogs';
 import { SpeechArea, useAfterSpeech, useKept } from './Dictation';
-import { EffortPicker, ModelPicker } from './Models';
+import { EffortPicker, LocalEffortPicker, ModelPicker } from './Models';
 import { Button, Chip, Field, Spinner } from './ui';
 
 export function Agents() {
@@ -222,6 +222,7 @@ function AgentForm({ agent, onClose }: { agent: LibraryAgent | null; onClose(): 
           </select>
         </Field>
           {onLocal && (
+            <>
             <Field label="Model">
               <select value={draft.model ?? ''} onChange={(e) => change({ model: e.target.value || null })}>
                 {draft.model === null && <option value="">Choose one</option>}
@@ -233,6 +234,10 @@ function AgentForm({ agent, onClose }: { agent: LibraryAgent | null; onClose(): 
                 {draft.model !== null && !local.some((model) => model.name === draft.model) && <option value={draft.model}>{draft.model} (no longer set up)</option>}
               </select>
             </Field>
+            <Field label="Effort">
+              <LocalEffortPicker model={draft.model} value={draft.effort} onChange={(effort) => change({ effort })} />
+            </Field>
+            </>
           )}
           {draft.provider !== null && !onLocal && (
             <>
@@ -253,7 +258,7 @@ function AgentForm({ agent, onClose }: { agent: LibraryAgent | null; onClose(): 
         </div>
         <span className="field-hint">
           {onLocal
-            ? 'Arbor runs it itself, on this model on your own computer, whenever an architect hands it a task, and it costs none of your subscription. A local model is far less capable than a provider’s: give it work that is small and spelled out. It thinks as hard as the model is set to under Local models.'
+            ? 'Arbor runs it itself, on this model on your own computer, whenever an architect hands it a task, and it costs none of your subscription. A local model is far less capable than a provider’s: give it work that is small and spelled out. Left at no effort of its own, it thinks as hard as the model is set to under Local models.'
             : draft.provider === null
             ? 'It is one of the architect’s own workers in every feature, on the architect’s model. Choose a provider to give it a model of its own.'
             : `In a feature that runs on ${provider?.label ?? 'this provider'} it is one of the architect’s own workers, on this model. In a feature that runs on another, Arbor runs it as an agent of its own on ${provider?.label ?? 'this provider'} and the architect hands it tasks through Arbor, so it keeps this model wherever it is used.`}
