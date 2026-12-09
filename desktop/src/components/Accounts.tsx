@@ -114,6 +114,20 @@ function Account({ provider }: { provider: ProviderInfo }) {
   );
 }
 
+/** When a limit starts over, as how long away and the date: " · resets in 3 days, December 11th". */
+function startsOver(at: number | null): string {
+  if (at === null) return '';
+  const minutes = Math.round((at * 1000 - Date.now()) / 60_000);
+  if (minutes <= 0) return '';
+  const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`;
+  const away = minutes < 60 ? count(minutes, 'minute') : minutes < 48 * 60 ? count(Math.round(minutes / 60), 'hour') : count(Math.round(minutes / (24 * 60)), 'day');
+  const date = new Date(at * 1000);
+  const day = date.getDate();
+  const ordinal = day % 100 >= 11 && day % 100 <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][day % 10] ?? 'th');
+  const time = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return ` · resets in ${away}, ${date.toLocaleDateString(undefined, { month: 'long' })} ${day}${ordinal} at ${time}`;
+}
+
 /** Which of an account's usage limits the sidebar shows. */
 function LimitsShown({ provider }: { provider: string }) {
   const limits = limitsOf(useStore((s) => s.usage[provider]));
@@ -130,7 +144,10 @@ function LimitsShown({ provider }: { provider: string }) {
             {limit.group ? `${limit.group}: ` : ''}
             {limit.label}
           </span>
-          <span className="check-note">{limit.used}% used</span>
+          <span className="check-note">
+            {limit.used}% used
+            {startsOver(limit.resets_at)}
+          </span>
         </label>
       ))}
     </div>

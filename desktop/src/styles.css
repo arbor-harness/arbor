@@ -2851,6 +2851,7 @@ body.is-resizing-rows .tree-splitter:active::after {
 }
 .account-limits .check-note {
   margin-left: auto;
+  text-align: right;
   font-variant-numeric: tabular-nums;
 }
 .account-problem {
