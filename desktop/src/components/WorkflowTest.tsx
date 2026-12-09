@@ -6,11 +6,11 @@
 import { ChevronDown, ChevronRight, ExternalLink, Play, Square } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
-import { rememberedMode } from '../team';
+import { rememberedFolder, rememberedMode } from '../team';
 import type { Schedule, Workflow } from '../types';
 import { Modal } from './Dialogs';
 import { SpeechArea, useAfterSpeech } from './Dictation';
-import { Runs, ago, lasted, useNow } from './Schedules';
+import { FolderField, Runs, ago, lasted, useNow } from './Schedules';
 import { Button, Field, Spinner } from './ui';
 
 /** The test that belongs to a workflow: there is none until it is first tested. */
@@ -69,8 +69,8 @@ export function TestReports({ workflow, showing, setShowing, small }: { workflow
 }
 
 /**
- * The button that runs `workflow` once. It asks first what the architect should know for this
- * run alone, which may be nothing. While a run is at work it only shows that run (`onRun`).
+ * The button that runs `workflow` once. It asks first which folder to run in, and what the
+ * architect should know for this run alone, which may be nothing. While a run is at work it only shows that run (`onRun`).
  */
 export function RunNow({ workflow, small, disabled, title, onRun }: { workflow: Pick<Workflow, 'id' | 'name'>; small?: boolean; disabled?: boolean; title?: string; onRun: () => void }) {
   const send = useStore((s) => s.send);
@@ -78,8 +78,12 @@ export function RunNow({ workflow, small, disabled, title, onRun }: { workflow: 
   const test = useTest(workflow.id);
   const [asking, setAsking] = useState(false);
   const [prompt, setPrompt] = useState('');
+  const project = useStore((s) => s.project);
+  // Until one is chosen: the project that is open, or where it ran the last time.
+  const [chosen, setCwd] = useState<string | null>(null);
+  const cwd = chosen ?? project ?? test?.job?.cwd ?? (rememberedFolder() || defaultCwd);
   const [run, waiting, speech] = useAfterSpeech(() => {
-    send({ type: 'test_workflow', id: workflow.id, cwd: defaultCwd, permission_mode: rememberedMode(), prompt: prompt.trim() });
+    send({ type: 'test_workflow', id: workflow.id, cwd: cwd.trim(), permission_mode: rememberedMode(), prompt: prompt.trim() });
     setAsking(false);
     setPrompt('');
     onRun();
@@ -101,13 +105,14 @@ export function RunNow({ workflow, small, disabled, title, onRun }: { workflow: 
           footer={
             <>
               <Button onClick={cancel}>Cancel</Button>
-              <Button variant="primary" icon={waiting ? <Spinner size={13} /> : <Play size={11} fill="currentColor" />} aria-busy={waiting !== null} onClick={() => run()}>
+              <Button variant="primary" icon={waiting ? <Spinner size={13} /> : <Play size={11} fill="currentColor" />} aria-busy={waiting !== null} disabled={cwd.trim() === ''} onClick={() => run()}>
                 Run
               </Button>
             </>
           }
         >
-          <p className="modal-text">It runs once as last saved, in the project’s folder, with nobody to ask. It takes real usage.</p>
+          <p className="modal-text">It runs once as last saved, with nobody to ask. It takes real usage.</p>
+          <FolderField cwd={cwd} setCwd={setCwd} hint="The team works inside this folder, as it is: not in a copy. What it changes is changed there." />
           <Field label="Anything to tell the architect" hint="Optional, and for this run alone: what to work on, how you want it done, or what to be aware of. Left empty, the architect goes by the workflow as it is.">
             <SpeechArea autoFocus rows={4} value={prompt} onValue={setPrompt} placeholder="Work on the open ticket about sign-in. Keep the change small, and do not touch the migrations." />
           </Field>
@@ -147,7 +152,7 @@ export function WorkflowTest({ workflow }: { workflow: Workflow }) {
           </Button>
         </div>
       )}
-      <p className="field-hint">Run now runs the workflow once as last saved, in the project’s folder, with nobody to ask, and with whatever you add for the architect for that run. It takes real usage.</p>
+      <p className="field-hint">Run now runs the workflow once as last saved, in a folder you choose, with nobody to ask, and with whatever you add for the architect for that run. It takes real usage.</p>
       {running && testRuns(test) > 0 && <p className="field-hint">{testRuns(test) === 1 ? 'The run before this one' : 'The runs before this one'}</p>}
       {test && test.job && testRuns(test) > 0 && <Runs schedule={test} folder={test.job.cwd} />}
     </section>
