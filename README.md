@@ -433,14 +433,17 @@ The agents stop before the goal is met when:
 - The architect says it cannot go on without you, with what it needs. Your answer sets it to
   work on the goal again.
 - You interrupt or stop them, they are waiting for you to approve something, or their turn
-  ended in an error such as a limit reached.
+  ended in an error such as a limit reached. Interrupting while a check runs calls the check
+  off.
 
 Saying anything to a feature whose goal was given up on starts the rounds afresh, and so does
 starting the feature again. A goal that is met stays met until you set another. An agent that
 adds a feature with `add_feature` can give it a goal, in words only. Goals are for features:
 a chat or a schedule's run has none.
 
-This has been run with stand-in agents only, in the tests.
+This has been run against the real Claude CLI for a goal with a check that was met on the
+first round, set both ways. Being sent back, the limit, and a goal without a check have been
+run with stand-in agents only, in the tests.
 
 ### Workflows
 

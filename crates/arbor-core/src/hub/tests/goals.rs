@@ -240,3 +240,29 @@ async fn only_a_feature_is_given_a_goal_and_a_goal_needs_words() {
     .unwrap();
     assert!(read.contains("\"goal\": null"), "{read}");
 }
+
+#[tokio::test]
+async fn interrupting_calls_a_running_check_off_and_a_copy_cannot_speak_for_the_goal() {
+    let mut f = fixture();
+    let id = f.create("Dark mode", false).await;
+    f.hub.command(Command::SetGoal {
+        id,
+        goal: goal("It is dark", Some("sleep 30"), 3),
+    });
+    f.hub.command(Command::StartCard { id });
+    f.told(id, "checking the goal with").await;
+    f.hub.command(Command::Interrupt { id });
+    // Handed to the person with the goal still open, and nobody sent back.
+    let card = f
+        .next(|change| match change {
+            Change::Board { cards } => cards
+                .first()
+                .filter(|card| card.column == Column::Review)
+                .cloned(),
+            _ => None,
+        })
+        .await;
+    let goal = card.goal.unwrap();
+    assert_eq!((goal.standing, goal.rounds), (Standing::Open, 0));
+    assert!(noticed(&f.root_entries(id).await, "check was called off"));
+}

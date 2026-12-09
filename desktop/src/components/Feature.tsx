@@ -69,7 +69,7 @@ export function Feature({ card }: { card: Card }) {
 
   // The moment agents start, show what they are doing; someone reading the notes stays on them.
   const hasRun = run !== undefined;
-  useEffect(() => setTab((t) => (t === 'notes' || t === 'spend' ? t : hasRun ? 'activity' : isRun ? 'changes' : 'design')), [hasRun, isRun]);
+  useEffect(() => setTab((t) => (t === 'notes' || t === 'spend' || t === 'goal' ? t : hasRun ? 'activity' : isRun ? 'changes' : 'design')), [hasRun, isRun]);
 
   // Pressed while the brief is still being talked into, it starts once the last words are in.
   const [start, starting] = useAfterSpeech(() => {

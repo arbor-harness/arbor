@@ -1692,6 +1692,8 @@ impl Tracked {
         self.run.is_live()
             && self.run.status == RunStatus::Idle
             && self.run.approvals.is_empty()
+            // A goal's check is running, or the architect is about to take the goal up again.
+            && self.goal_wait == goals::GoalWait::No
             && self
                 .run
                 .tree
@@ -2099,6 +2101,7 @@ impl State {
                         worker.interrupt();
                     }
                 }
+                self.goal_interrupted(id);
             }
             Command::AnswerApproval { id, request, allow } => {
                 self.answer_approval(id, &request, allow);
@@ -4681,6 +4684,11 @@ impl State {
                     "Only the agents of a feature can note where its work stands.".to_owned(),
                 )
             }
+            goal::TOOL if !caller.may_ask => ToolReply::error(
+                "This is a copy made to answer one question, so it cannot say where the goal \
+                 stands."
+                    .to_owned(),
+            ),
             goal::TOOL => self.goal_status(caller.card, arguments),
             "note_progress" => self.note_progress(caller.card, arguments),
             "note_shipped" => {

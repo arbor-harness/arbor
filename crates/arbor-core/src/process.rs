@@ -100,6 +100,20 @@ fn signal_group(child: &Child, force: bool) {
 #[cfg(not(unix))]
 fn signal_group(_child: &Child, _force: bool) {}
 
+/// Kill the process group headed by `pid`, a child that has not been waited for yet.
+#[cfg(unix)]
+pub(crate) fn kill_group(pid: u32) {
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::Pid;
+
+    if let Ok(pid) = i32::try_from(pid) {
+        let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn kill_group(_pid: u32) {}
+
 /// Stop an agent left running by an earlier run of the application that died before it could
 /// stop it: `pid`, which was started from the executable called `binary` at the head of a
 /// process group of its own. Checked against what is running now, so that a number since

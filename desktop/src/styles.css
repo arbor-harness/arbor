@@ -1243,6 +1243,12 @@ body.is-resizing-rows .tree-splitter:active::after {
 }
 
 /* Every note of a feature, newest first. */
+.goal-last {
+  margin-bottom: 12px;
+}
+.goal-rounds {
+  width: 6em;
+}
 .notes-tab {
   flex: 1;
   min-height: 0;

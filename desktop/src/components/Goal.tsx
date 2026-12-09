@@ -34,7 +34,7 @@ export function GoalTab({ card }: { card: Card }) {
     setLimit(String(goal?.limit ?? USUAL_ROUNDS));
   }, [goal?.text, goal?.check, goal?.limit]);
 
-  const rounds = Math.round(Number(limit)) || USUAL_ROUNDS;
+  const rounds = Math.min(100, Math.max(1, Math.round(Number(limit)) || USUAL_ROUNDS));
   const same = goal !== null && goal.text === text.trim() && (goal.check ?? '') === check.trim() && goal.limit === rounds;
   const set = () => send({ type: 'set_goal', id: card.id, goal: { text: text.trim(), check: check.trim() || null, limit: rounds } });
 
@@ -45,10 +45,10 @@ export function GoalTab({ card }: { card: Card }) {
           {goal && (
             <header className="notes-entry-head">
               <span className="notes-title">{goalLine(goal)}</span>
-              {goal.standing === 'open' && <span className="notes-time">sent back {goal.rounds} of {goal.limit} times</span>}
+              <span className="notes-time">sent back {goal.rounds} of {goal.limit} times</span>
             </header>
           )}
-          {goal?.last && <p className="notes-empty">{goal.last}</p>}
+          {goal?.last && <p className="notes-empty goal-last">{goal.last}</p>}
           <Field label="Goal" hint="The agents keep working until this is met, instead of stopping at their first report. Say something that can be seen to be true. Typing /goal and the goal in the message box does the same.">
             <textarea rows={4} value={text} placeholder="Every test passes and the new page works on a phone" onChange={(e) => setText(e.target.value)} />
           </Field>
@@ -56,7 +56,7 @@ export function GoalTab({ card }: { card: Card }) {
             <input className="mono" spellCheck={false} value={check} placeholder="cargo test" onChange={(e) => setCheck(e.target.value)} />
           </Field>
           <Field label="Rounds" hint="How often the agents are sent back before they are left to stop.">
-            <input type="number" min={1} max={100} value={limit} onChange={(e) => setLimit(e.target.value)} />
+            <input className="goal-rounds" type="number" min={1} max={100} value={limit} onChange={(e) => setLimit(e.target.value)} />
           </Field>
           <div className="row">
             <Button variant="primary" disabled={!text.trim() || same} onClick={set}>

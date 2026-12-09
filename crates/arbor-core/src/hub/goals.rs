@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::{Message, State, handed_over};
+use super::{Message, State, Switch, handed_over};
 use crate::board::Column;
 use crate::event::NoticeLevel;
 use crate::goal::{self, Asked, Checked, Goal, GoalDraft, Standing};
@@ -68,6 +68,12 @@ impl State {
             tracked.quiet_since = None;
             // A check still running was of the goal as it was.
             tracked.goal_wait = GoalWait::No;
+            if tracked.switch == Switch::Stopping {
+                // On its way out to be started again: the one that takes its place has the
+                // goal in its instructions, and is given this first thing.
+                tracked.held.push((shown.clone(), Vec::new()));
+                return true;
+            }
             tracked.run.send_as(&shown, &told)
         });
         if sent {
@@ -134,6 +140,36 @@ impl State {
             let was = goal.standing;
             goal.person_spoke();
             self.board_dirty |= was != goal.standing;
+        }
+        // What they said is taken up next, whatever a check still running comes to.
+        if let Some(tracked) = self.runs.get_mut(&id) {
+            tracked.goal_wait = GoalWait::No;
+        }
+    }
+
+    /// The person interrupted the agents of `id`. A check of its goal that is running no
+    /// longer sends them back to work: what they handed over goes to the person.
+    pub(super) fn goal_interrupted(&mut self, id: u64) {
+        let Some(tracked) = self.runs.get_mut(&id) else {
+            return;
+        };
+        if !matches!(tracked.goal_wait, GoalWait::Checking(_)) {
+            return;
+        }
+        tracked.goal_wait = GoalWait::No;
+        tracked.dirty = true;
+        tracked.run.notice(
+            NoticeLevel::Info,
+            "The goal's check was called off. Say something to have the agents go on.",
+        );
+        if handed_over(&tracked.run)
+            && self
+                .board
+                .card(id)
+                .is_some_and(|card| card.column == Column::InProgress)
+        {
+            self.board.move_card(id, Column::Review, None);
+            self.board_dirty = true;
         }
     }
 
@@ -325,13 +361,21 @@ async fn run_check(check: &str, place: &std::path::Path) -> Checked {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
+        // At the head of a group of its own, so that what it started can be stopped with it.
+        .process_group(0)
         .spawn();
     let child = match child {
         Ok(child) => child,
         Err(why) => return failed(format!("it could not be run: {why}")),
     };
+    let pid = child.id();
     match tokio::time::timeout(CHECK_MAY_TAKE, child.wait_with_output()).await {
-        Err(_) => failed("it ran for more than 15 minutes and was stopped".to_owned()),
+        Err(_) => {
+            if let Some(pid) = pid {
+                crate::process::kill_group(pid);
+            }
+            failed("it ran for more than 15 minutes and was stopped".to_owned())
+        }
         Ok(Err(why)) => failed(format!("it could not be run: {why}")),
         Ok(Ok(output)) => Checked {
             passed: output.status.success(),
