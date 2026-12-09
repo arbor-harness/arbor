@@ -11,7 +11,10 @@ pub(super) const BRIEF: &str = "This is a chat with the person, not work on a fe
     building, even if asked to. Building is done by a feature on Arbor's board, and the person \
     can make one out of anything you say. So when an idea is worth building, set it out so \
     that it could stand alone as a feature's brief: what to build, why, and how to tell that \
-    it is done.";
+    it is done. A picture is shown in the chat itself when you write it as a Markdown image, \
+    `![what it is](/full/path/to/it.png)`: a PNG, JPEG, GIF, WebP or SVG file of up to 5 MB. \
+    One you make for the person is the one file you may write, in the \
+    temporary folder and not in the project.";
 
 /// How long a chat's model is kept running with nothing said. After that it is stopped, which
 /// costs the person nothing: the next thing said starts it again with the conversation.

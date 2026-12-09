@@ -8,6 +8,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::oauth::{STANDARD, base64};
+
 /// The largest file handed over. A longer one is not something to read in a window.
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -60,6 +62,53 @@ pub async fn read(folder: &str, path: &str) -> Result<Document, String> {
         path: shown,
         text: String::from_utf8_lossy(&bytes).into_owned(),
     })
+}
+
+/// The largest picture handed over, in bytes: what an agent is shown at most, too.
+const MAX_PICTURE: u64 = crate::images::LARGEST as u64;
+
+/// The picture at `path`, which an agent made and wrote of as a Markdown image, as a `data:`
+/// address an interface can show. `path` may be relative to `folder` or begin with `~`. Only
+/// a picture is read, going by what is in the file rather than what it is called, and it is
+/// only ever drawn as an image, so nothing in a drawing is run. The error is a sentence for
+/// the person.
+pub async fn picture(folder: &str, path: &str) -> Result<String, String> {
+    let path = resolve(folder, path);
+    let shown = path.display().to_string();
+    let unread = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::NotFound => format!("There is no file at {shown}."),
+        _ => format!("{shown} could not be read: {error}."),
+    };
+    let details = tokio::fs::metadata(&path).await.map_err(unread)?;
+    if !details.is_file() {
+        return Err(format!("{shown} is not a file."));
+    }
+    if details.len() > MAX_PICTURE {
+        return Err(format!("{shown} is too large to show here."));
+    }
+    let bytes = tokio::fs::read(&path).await.map_err(unread)?;
+    let kind = match crate::images::kind_of(&bytes) {
+        Some("png") => "image/png",
+        Some("jpg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ if is_drawing(&path, &bytes) => "image/svg+xml",
+        _ => return Err(format!("{shown} is not a picture.")),
+    };
+    Ok(format!("data:{kind};base64,{}", base64(&bytes, STANDARD)))
+}
+
+/// Whether the file is an SVG drawing: called one, and beginning as one does.
+fn is_drawing(path: &Path, bytes: &[u8]) -> bool {
+    let called = path
+        .extension()
+        .is_some_and(|ending| ending.eq_ignore_ascii_case("svg"));
+    let start = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
+    let start = start.trim_start_matches('\u{feff}').trim_start();
+    called
+        && (start.starts_with("<svg")
+            || (start.starts_with("<?xml") && start.contains("<svg"))
+            || (start.starts_with("<!--") && start.contains("<svg")))
 }
 
 /// The full path meant by `path`, with `.` and `..` worked out without touching the disk.
@@ -153,5 +202,29 @@ mod tests {
         assert!(is_markdown(Path::new("notes/Plan.MARKDOWN")));
         assert!(!is_markdown(Path::new("main.rs")));
         assert!(!is_markdown(Path::new("md")));
+    }
+
+    #[tokio::test]
+    async fn reads_a_picture_by_what_is_in_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0];
+        std::fs::write(folder.path().join("chart.png"), png).unwrap();
+        std::fs::write(
+            folder.path().join("logo.svg"),
+            "<?xml version=\"1.0\"?>\n<svg/>",
+        )
+        .unwrap();
+        // Called pictures, but not: a secret is not handed over for being named one.
+        std::fs::write(folder.path().join("secret.png"), "hush").unwrap();
+        std::fs::write(folder.path().join("secret.svg"), "hush <svg").unwrap();
+        let base = folder.path().display().to_string();
+
+        let chart = picture(&base, "./chart.png").await.unwrap();
+        assert!(chart.starts_with("data:image/png;base64,iVBORw0KGgo"));
+        let logo = picture(&base, "logo.svg").await.unwrap();
+        assert!(logo.starts_with("data:image/svg+xml;base64,"));
+        for not in ["secret.png", "secret.svg", "missing.png", "."] {
+            assert!(picture(&base, not).await.is_err(), "{not}");
+        }
     }
 }

@@ -34,6 +34,8 @@ export interface Backend {
   subscribe(onUpdate: (update: Update) => void, onResync: () => void): () => void;
   /** A Markdown file, to show formatted. A relative `path` is relative to `folder`. */
   readDocument(folder: string, path: string): Promise<DocumentFile>;
+  /** A picture an agent made, as an address to show. A relative `path` is relative to `folder`. */
+  readPicture(folder: string, path: string): Promise<string>;
   /** What changed in the git repository `folder` is in. */
   readChanges(folder: string, scope: ChangeScope): Promise<Changes>;
   /** Keep a file, an image or any other, given in base64 with what it was called, to send with a prompt. */
@@ -84,6 +86,7 @@ async function desktop(): Promise<Backend> {
     snapshot: () => invoke<Snapshot>('snapshot'),
     command: (command) => invoke('command', { command }),
     readDocument: (folder, path) => invoke<DocumentFile>('read_document', { folder, path }),
+    readPicture: (folder, path) => invoke<string>('read_picture', { folder, path }),
     readChanges: (folder, scope) => invoke<Changes>('read_changes', { folder, scope }),
     keepImage: (name, data) => invoke<Image>('keep_image', { name, data }),
     readImage: (image) => invoke<string>('read_image', { image }),
@@ -222,6 +225,7 @@ function browser(): Promise<Backend> {
     snapshot: () => call<Snapshot>('snapshot'),
     command: (command) => call<void>('command', { command }),
     readDocument: (folder, path) => call<DocumentFile>('read_document', { folder, path }),
+    readPicture: (folder, path) => call<string>('read_picture', { folder, path }),
     readChanges: (folder, scope) => call<Changes>('read_changes', { folder, scope }),
     keepImage: (name, data) => call<Image>('keep_image', { name, data }),
     readImage: (image) => call<string>('read_image', { image }),

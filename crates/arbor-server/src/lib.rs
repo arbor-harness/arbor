@@ -389,6 +389,9 @@ async fn request(served: &Served, text: &str) -> Option<Value> {
         Some("read_document") => arbor_core::document::read(field("folder"), field("path"))
             .await
             .map(|document| serde_json::to_value(document).unwrap_or(Value::Null)),
+        Some("read_picture") => arbor_core::document::picture(field("folder"), field("path"))
+            .await
+            .map(Value::String),
         Some("keep_image") => hub
             .keep_image(field("name"), field("data"))
             .await

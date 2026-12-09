@@ -5,6 +5,7 @@ import type { Link, Root } from 'mdast';
 import { findAndReplace } from 'mdast-util-find-and-replace';
 
 const ENDING = /\.(?:md|markdown|mdx|mdown)$/i;
+const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
 /** `https:`, `mailto:` and the like: somewhere else, not a file here. */
 const SCHEME = /^[a-z][a-z0-9+.-]+:/i;
 
@@ -13,6 +14,15 @@ const SCHEME = /^[a-z][a-z0-9+.-]+:/i;
  * (`#setup`) or a line number (`:12`) after the name is dropped.
  */
 export function documentPath(href: string): string | null {
+  return filePath(href, ENDING);
+}
+
+/** The same for a picture on this machine, which is shown where it is written of. */
+export function picturePath(href: string): string | null {
+  return filePath(href, PICTURE);
+}
+
+function filePath(href: string, ending: RegExp): string | null {
   let path = href.trim();
   path = path.replace(/[#?].*$/, '').replace(/:\d+(?::\d+)?$/, '');
   if (/^file:\/\//i.test(path)) path = path.replace(/^file:\/\/(localhost)?/i, '');
@@ -22,7 +32,7 @@ export function documentPath(href: string): string | null {
   } catch {
     // Not encoded after all: taken as written.
   }
-  return ENDING.test(path) ? path : null;
+  return ending.test(path) ? path : null;
 }
 
 /**

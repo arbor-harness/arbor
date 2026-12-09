@@ -285,7 +285,7 @@ fn tidy(name: &str) -> String {
 }
 
 /// What kind of image `bytes` is, going by how it begins rather than by what it is called.
-fn kind_of(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn kind_of(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
         [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] => Some("png"),
         [0xff, 0xd8, 0xff, ..] => Some("jpg"),

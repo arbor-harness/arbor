@@ -1,11 +1,13 @@
 // Markdown, formatted. Agents write it without being asked, so everything they write that a
 // person reads goes through here: replies, answers, notes, and the Markdown files they keep.
 
-import { createContext, memo, useContext } from 'react';
+import { createContext, memo, type ReactNode, useContext, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Markdown, { type Components, defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { openExternal } from '../api';
-import { documentPath, featureOf, linkFeatures, mentionedDocument, nameOf } from '../markdown';
+import { documentPath, featureOf, linkFeatures, mentionedDocument, nameOf, picturePath } from '../markdown';
+import { Modal } from './Dialogs';
 import { projectOf } from '../projects';
 import { useStore } from '../store';
 import type { Card } from '../types';
@@ -25,6 +27,9 @@ const components: Components = {
     // A number that is no feature's was about something else: it stays as it was written.
     if (feature !== null && !card) return <>{children}</>;
     const file = href && folder !== null && !card ? documentPath(href) : null;
+    const picture = href && folder !== null && !card ? picturePath(href) : null;
+    // A link to a picture on this machine leads nowhere a window can go: the picture is shown.
+    if (picture && folder !== null) return <Picture folder={folder} path={picture} missing={<span title={picture}>{children}</span>} />;
     return (
       <a
         href={href}
@@ -78,11 +83,70 @@ const components: Components = {
     );
   },
   img({ src, alt }) {
-    // Only pictures from the web can be fetched; one beside the file is named instead of shown
-    // as a broken frame.
-    return typeof src === 'string' && /^(https?:|data:image\/)/i.test(src) ? <img src={src} alt={alt ?? ''} /> : <span className="prose-missing">[{alt || 'picture'}]</span>;
+    const folder = useContext(Folder);
+    if (typeof src === 'string' && /^(https?:|data:image\/)/i.test(src)) return <img src={src} alt={alt ?? ''} />;
+    // One on this machine is fetched from where it is; one that cannot be is named instead of
+    // shown as a broken frame.
+    const missing = <span className="prose-missing">[{alt || 'picture'}]</span>;
+    const path = typeof src === 'string' && folder !== null ? picturePath(src) : null;
+    return path && folder !== null ? <Picture folder={folder} path={path} alt={alt} missing={missing} /> : missing;
   },
 };
+
+/** What pictures on this machine look like, by folder and path: asked for once. */
+const pictures = new Map<string, Promise<string>>();
+
+/** A picture an agent made, shown where it wrote of it; `missing` stands in while there is none to show. */
+function Picture({ folder, path, alt, missing }: { folder: string; path: string; alt?: string; missing: ReactNode }) {
+  const backend = useStore((s) => s.backend);
+  const [address, setAddress] = useState<string | null>(null);
+  const [looking, setLooking] = useState(false);
+  useEffect(() => {
+    if (!backend) return;
+    let current = true;
+    const key = `${folder}\n${path}`;
+    let asked = pictures.get(key);
+    if (!asked) {
+      asked = backend.readPicture(folder, path);
+      pictures.set(key, asked);
+      // Not kept as a failure: the file may be there when asked for again.
+      asked.catch(() => pictures.delete(key));
+    }
+    asked.then(
+      (address) => current && setAddress(address),
+      () => current && setAddress(null),
+    );
+    return () => {
+      current = false;
+    };
+  }, [backend, folder, path]);
+  if (address === null) return <>{missing}</>;
+  const name = nameOf(path);
+  return (
+    <>
+      <img className="prose-picture" src={address} alt={alt || name} title={`${path}\nClick to look closer`} onClick={() => setLooking(true)} />
+      {/* Out of the text it is written in, which is no place for a window. */}
+      {looking &&
+        createPortal(
+        <Modal wide className="image-view" title={name} onClose={() => setLooking(false)} footer={null}>
+          <figure className="prose-picture-full">
+            <img src={address} alt={alt || name} />
+            <figcaption>
+              <span className="mono">{path}</span>
+              {/* On the desktop the file is already on this machine, at the path above. */}
+              {backend?.kind === 'browser' && (
+                <a href={address} download={name}>
+                  Save
+                </a>
+              )}
+            </figcaption>
+          </figure>
+        </Modal>,
+          document.body,
+        )}
+    </>
+  );
+}
 
 /** What hovering over a feature's name says of it: what it is, and whose board it is on. */
 export function featureTitle(card: Card): string {
@@ -115,8 +179,11 @@ function toHeading(link: HTMLElement, name: string): void {
 }
 
 const plugins = [remarkGfm, linkFeatures];
-/** The addresses of features are ours, and safe: every other one is checked as usual. */
-const address = (url: string) => (featureOf(url) !== null ? url : defaultUrlTransform(url));
+/**
+ * The addresses of features are ours, and safe, and a file on this machine is only ever read
+ * as a document or a picture: every other one is checked as usual.
+ */
+const address = (url: string) => (featureOf(url) !== null || /^file:\/\//i.test(url) ? url : defaultUrlTransform(url));
 
 export const Prose = memo(function Prose({ text, folder = null, className = '' }: { text: string; folder?: string | null; className?: string }) {
   return (

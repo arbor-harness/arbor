@@ -46,6 +46,13 @@ async fn read_document(
     arbor_core::document::read(&folder, &path).await
 }
 
+/// A picture an agent made, as a `data:` address to be shown. `folder` is what a relative
+/// `path` is relative to.
+#[tauri::command]
+async fn read_picture(folder: String, path: String) -> Result<String, String> {
+    arbor_core::document::picture(&folder, &path).await
+}
+
 /// Keep an image or other file the person put in with what they said: `data` is it in base64,
 /// `name` what their file was called.
 #[tauri::command]
@@ -294,6 +301,7 @@ fn main() {
             snapshot,
             command,
             read_document,
+            read_picture,
             read_changes,
             keep_image,
             read_image,
