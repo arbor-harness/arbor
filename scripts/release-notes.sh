@@ -10,7 +10,7 @@ set -euo pipefail
 
 tag=${1:?Say which tag, such as v0.2.6}
 cd "$(dirname "$0")/.."
-repo=${GH_REPO:-jacob-rede/arbor}
+repo=${GH_REPO:-arbor-harness/arbor}
 
 if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
   echo "There is no tag $tag here." >&2
