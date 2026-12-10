@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 
 use crate::oauth::{STANDARD, base64};
 use crate::pictures;
+use crate::sheets;
 
 /// The largest image kept, in bytes. The providers refuse one any larger.
 pub const LARGEST: usize = 5 * 1024 * 1024;
@@ -103,6 +104,19 @@ pub struct Handed {
     /// How many pages the file has, if its pictures are its pages. There may be more than
     /// there are pictures.
     pub pages: Option<usize>,
+    /// The sheets of a spreadsheet, each written out as text, in order.
+    pub sheets: Vec<SheetHanded>,
+}
+
+/// A sheet of a spreadsheet as an agent is told of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SheetHanded {
+    /// What the sheet is called in the file.
+    pub name: String,
+    /// Where it is kept as CSV.
+    pub path: PathBuf,
+    /// Whether it had more rows than were written out.
+    pub cut: bool,
 }
 
 impl Handed {
@@ -192,6 +206,15 @@ pub fn handed(folder: &Path, image: &Image) -> Option<Handed> {
                 .filter_map(|name| attached(folder, name))
                 .collect(),
             pages: made.pages,
+            sheets: made
+                .sheets
+                .into_iter()
+                .map(|sheet| SheetHanded {
+                    path: folder.join(&sheet.id),
+                    name: sheet.name,
+                    cut: sheet.cut,
+                })
+                .collect(),
         }
     })
 }
@@ -400,9 +423,23 @@ async fn put(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The pictures made of a kept file that has some in it, as they are written down beside it.
+/// A sheet of a kept spreadsheet, as it is written down beside it.
+#[derive(Debug, Serialize, Deserialize)]
+struct Sheet {
+    name: String,
+    /// The name its text is kept under.
+    id: String,
+    #[serde(default)]
+    cut: bool,
+}
+
+/// The pictures and sheets made of a kept file that has some in it, as they are written down
+/// beside it.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Pictures {
+    /// The sheets of a spreadsheet, each kept as text, in order.
+    #[serde(default)]
+    sheets: Vec<Sheet>,
     /// How many pages the file has, if its pictures are its pages. Not all of them need have
     /// been made into pictures.
     #[serde(default)]
@@ -426,14 +463,33 @@ async fn picture(folder: &Path, id: &str, bytes: Vec<u8>) {
     if list.exists() {
         return;
     }
-    let making = tokio::task::spawn_blocking(move || pictures::made(&bytes));
-    let Ok(Ok(Some(made))) = tokio::time::timeout(pictures::LONGEST, making).await else {
+    let making = tokio::task::spawn_blocking(move || {
+        (
+            pictures::made(&bytes).unwrap_or_default(),
+            sheets::made(&bytes),
+        )
+    });
+    let Ok(Ok((made, sheets))) = tokio::time::timeout(pictures::LONGEST, making).await else {
         return;
     };
+    if made.pictures.is_empty() && sheets.is_empty() {
+        return;
+    }
     let mut kept = Pictures {
         pages: made.pages,
         pictures: Vec::new(),
+        sheets: Vec::new(),
     };
+    for sheet in sheets {
+        let id = named(sheet.text.as_bytes(), "csv");
+        if put(folder, &id, sheet.text.as_bytes()).await.is_ok() {
+            kept.sheets.push(Sheet {
+                name: tidy(&sheet.name),
+                id,
+                cut: sheet.cut,
+            });
+        }
+    }
     for (ending, bytes) in &made.pictures {
         let name = named(bytes, ending);
         if put(folder, &name, bytes).await.is_ok() {
@@ -454,6 +510,9 @@ fn pictures_made(folder: &Path, id: &str) -> Pictures {
         .unwrap_or_default();
     made.pictures.retain(|name| media_type(name).is_some());
     made.pictures.truncate(pictures::MOST);
+    made.sheets
+        .retain(|sheet| kept_name(&sheet.id) && sheet.id.ends_with(".csv"));
+    made.sheets.truncate(sheets::MOST);
     made
 }
 
@@ -526,7 +585,47 @@ pub fn told(sent: &[Handed]) -> String {
         .filter(|(one, _)| !one.pictures.is_empty())
         .map(|(one, share)| format!("\n\n{}", pictures_told(one, share)))
         .collect();
-    format!("[{said}:\n{lines}{pictures}]")
+    let sheets: String = sent
+        .iter()
+        .filter(|one| !one.sheets.is_empty())
+        .map(|one| format!("\n\n{}", sheets_told(one)))
+        .collect();
+    format!("[{said}:\n{lines}{sheets}{pictures}]")
+}
+
+/// What an agent is told of the sheets of the spreadsheet `one`: that each is kept as text,
+/// and where.
+fn sheets_told(one: &Handed) -> String {
+    let name = match one.name.as_str() {
+        "" => "the file",
+        name => name,
+    };
+    let what = match one.sheets.len() {
+        1 => format!("The sheet of {name} is also kept as text, a CSV file"),
+        kept => format!("The {kept} sheets of {name} are also kept as text, a CSV file each"),
+    };
+    let paths = one
+        .sheets
+        .iter()
+        .map(|sheet| {
+            format!(
+                "{}: {}{}",
+                sheet.name,
+                sheet.path.display(),
+                if sheet.cut {
+                    " (only its first rows: the rest are in the file itself)"
+                } else {
+                    ""
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "{what}, so there is no taking the file apart to read it: read the text where it is \
+         kept, given after the name of each sheet. It has what the cells show, not their \
+         formulas:\n{paths}"
+    )
 }
 
 /// What an agent is told of the pictures made of the file `one`, the first `share` of which
@@ -580,7 +679,9 @@ pub fn sweep(folder: &Path, used: &HashSet<String>) -> usize {
     let mut used = used.clone();
     for id in used.clone() {
         if kept_name(&id) && media_type(&id).is_none() {
-            used.extend(pictures_made(folder, &id).pictures);
+            let made = pictures_made(folder, &id);
+            used.extend(made.pictures);
+            used.extend(made.sheets.into_iter().map(|sheet| sheet.id));
             used.insert(pictures_of(&id));
         }
     }
@@ -879,6 +980,44 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn the_sheets_of_a_spreadsheet_are_kept_as_text_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let data = base64(&crate::sheets::tests::workbook(), STANDARD);
+        let book = keep(folder, "sales.xlsx", &data).await.unwrap();
+        let handed_over = handed(folder, &book).unwrap();
+        let [sheet] = handed_over.sheets.as_slice() else {
+            panic!("{:?}", handed_over.sheets);
+        };
+        assert_eq!(sheet.name, "Sales");
+        assert!(is_kept(folder, &sheet.path.display().to_string()));
+        assert!(
+            std::fs::read_to_string(&sheet.path)
+                .unwrap()
+                .starts_with("Region,")
+        );
+        let said = told(std::slice::from_ref(&handed_over));
+        assert!(
+            said.contains("The sheet of sales.xlsx is also kept as text, a CSV file, so"),
+            "{said}"
+        );
+        assert!(said.ends_with(&format!("\nSales: {}]", sheet.path.display())));
+
+        // The text is kept for as long as the spreadsheet is.
+        let used = HashSet::from([book.id.clone()]);
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let old = SystemTime::now() - UNUSED_FOR * 2;
+            let file = std::fs::File::options()
+                .write(true)
+                .open(entry.unwrap().path())
+                .unwrap();
+            file.set_modified(old).unwrap();
+        }
+        assert_eq!(sweep(folder, &used), 0);
+        assert_eq!(sweep(folder, &HashSet::new()), 3);
+    }
+
+    #[tokio::test]
     async fn the_pages_of_a_pdf_and_the_pictures_in_a_document_are_kept_as_images_beside_it() {
         use crate::pictures::tests::{document, pdf};
         let dir = tempfile::tempdir().unwrap();
@@ -978,6 +1117,7 @@ pub(crate) mod tests {
                 .map(|page| attached(folder, &format!("{:032x}.png", at * 100 + page)).unwrap())
                 .collect(),
             pages: Some(pictures),
+            sheets: Vec::new(),
         };
         let image = handed(
             folder,
