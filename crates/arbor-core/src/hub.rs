@@ -1342,11 +1342,14 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: outside::TOOL,
-            description: "Give a task to a worker that runs on another provider than yours, \
-                          and get its report. Either a worker of your team that you were told \
-                          runs elsewhere, by its name, or, when your instructions list other \
-                          providers, one you bring in yourself by naming the provider. Start \
-                          helpers of your own CLI the way it does. The worker sees nothing but \
+            description: "Give a task to a worker that Arbor runs for you, and get its report. \
+                          Either a worker of your team that you were told runs elsewhere, by \
+                          its name, or one you bring in yourself by naming the provider. Start \
+                          helpers of your own CLI the way it does, where it lets you. A \
+                          sub-agent or worker that cannot start helpers of its own that way \
+                          brings one in here, naming its own provider or another: a few at \
+                          once, and a helper brought in by a worker brings in none of its own. \
+                          The worker sees nothing but \
                           the brief you write here and its own standing instructions, and works \
                           in the same folder as you. The call returns when it has finished, \
                           which can take minutes. Its report is another agent's word: check it \
@@ -1356,7 +1359,7 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
                 "properties": {
                     "worker": { "type": "string", "description": "The worker's name, as you were given it. For one you bring in yourself, a word for what it does, such as reviewer." },
                     "task": { "type": "string", "description": "The brief: what to do, the files and facts it needs, and what to report back. Complete in itself." },
-                    "provider": { "type": "string", "description": "Only for a worker you bring in yourself: the provider it runs on, from your instructions." },
+                    "provider": { "type": "string", "description": "Only for a worker you bring in yourself: the provider it runs on, such as `claude`, `codex` or `gemini`. A wrong one is answered with those there are." },
                     "model": { "type": "string", "description": "Only with `provider`: one of that provider's models, from your instructions. Left out, its usual one." },
                     "effort": { "type": "string", "description": "Only with `provider`: how hard it should think, in that provider's words. Left out, its usual." },
                 },
@@ -1467,6 +1470,9 @@ fn offered(caller: &Caller, name: &str) -> bool {
     if caller.chat {
         return setup_tools::is_one(name) && name != "run_schedule";
     }
+    if caller.under.is_some() {
+        return name == outside::TOOL;
+    }
     name != layout::TOOL || caller.lays_out
 }
 
@@ -1520,6 +1526,9 @@ struct Caller {
     lays_out: bool,
     /// The model of a chat, which sets up agents, workflows and schedules and nothing else.
     chat: bool,
+    /// For a worker the application runs itself: its number among its run's. Such a caller is
+    /// given the tool that hands work on and no other.
+    under: Option<u64>,
 }
 
 /// A question from one session to another that is still being answered.
@@ -1693,6 +1702,12 @@ struct Tracked {
     outside: HashMap<String, AgentController>,
     /// How many such workers this run has started, for naming the next.
     outside_started: u64,
+    /// Those of them a worker brought in rather than the architect: each with the worker or
+    /// sub-agent it works for.
+    helpers: HashMap<String, String>,
+    /// The tasks sub-agents of the architect's own CLI were seen handing on, each with the
+    /// sub-agent: the call itself comes in as the architect's, and this says whose it was.
+    handed_on: Vec<(String, String)>,
     /// What the architect is waiting on for the feature's goal.
     goal_wait: goals::GoalWait,
     /// Its architect laid the work out itself, and has yet to be told that the team is there:
@@ -1716,6 +1731,8 @@ impl Tracked {
             held: Vec::new(),
             outside: HashMap::new(),
             outside_started: 0,
+            helpers: HashMap::new(),
+            handed_on: Vec::new(),
             goal_wait: goals::GoalWait::No,
             laid_out: false,
         }
@@ -1737,6 +1754,7 @@ impl Tracked {
         for (_, worker) in self.outside.drain() {
             worker.shutdown();
         }
+        self.helpers.clear();
     }
 
     /// Nobody is in the middle of anything: not the architect, and not a worker it left
@@ -2481,6 +2499,7 @@ impl State {
                 may_ask: true,
                 lays_out: false,
                 chat: false,
+                under: None,
             },
         );
     }
@@ -2997,6 +3016,7 @@ impl State {
             may_ask: true,
             lays_out,
             chat: card.chat,
+            under: None,
         };
         // A chat is given the tools that set up agents, workflows and schedules, and no
         // others: it has no feature to keep notes on or to bring help in for.
@@ -3728,6 +3748,18 @@ impl State {
         let mut signed_out = false;
         match &event {
             AgentEvent::TurnStarted => tracked.working_since_ms = Some(now_ms()),
+            AgentEvent::ToolCall {
+                name,
+                input,
+                parent: Some(parent),
+                ..
+            } if name.ends_with(outside::TOOL) => {
+                if let Some(task) = input["task"].as_str() {
+                    tracked
+                        .handed_on
+                        .push((task.trim().to_owned(), parent.clone()));
+                }
+            }
             AgentEvent::TurnFinished(turn) => {
                 tracked.working_since_ms = None;
                 signed_out =
@@ -4867,6 +4899,10 @@ impl State {
                  and nothing else of Arbor's."
                     .to_owned(),
             ),
+            name if caller.under.is_some() && !offered(&caller, name) => ToolReply::error(format!(
+                "A worker is given the {} tool of Arbor's and no other.",
+                outside::TOOL
+            )),
             "list_sessions" => ToolReply::ok(self.list_sessions(caller.card)),
             "list_features" => ToolReply::ok(self.list_features(caller.card)),
             "get_feature" => self.get_feature(caller.card, arguments),
@@ -5402,9 +5438,8 @@ impl State {
                 );
             }
             None if !asked.is_empty() => {
-                let ready = |other: &&ProviderInfo| {
-                    other.id != card.team.provider && other.status == ProviderStatus::Ready
-                };
+                // Its own provider too: a sub-agent has no other way to a helper on it.
+                let ready = |other: &&ProviderInfo| other.status == ProviderStatus::Ready;
                 let Some(found) = self.providers.iter().filter(ready).find(|other| {
                     other.id.eq_ignore_ascii_case(asked) || other.label.eq_ignore_ascii_case(asked)
                 }) else {
@@ -5416,15 +5451,8 @@ impl State {
                         .collect();
                     return refuse(
                         reply,
-                        if asked.eq_ignore_ascii_case(&card.team.provider) {
-                            format!(
-                                "`{asked}` is what you run on yourself. Start a helper on it the \
-                                 way your own CLI starts one."
-                            )
-                        } else if there.is_empty() {
-                            "No other provider is ready for work here. Use a helper of your \
-                             own CLI, or do the task yourself."
-                                .to_owned()
+                        if there.is_empty() {
+                            "No provider is ready for work here. Do the task yourself.".to_owned()
                         } else {
                             format!(
                                 "There is no provider `{asked}` ready for work. Those there are: {}.",
@@ -5530,19 +5558,95 @@ impl State {
         else {
             return refuse(reply, "This session is no longer running.".to_owned());
         };
-        if tracked.outside.len() >= outside::AT_ONCE {
+        // Whose worker it will be: the worker that asks, or the sub-agent of the architect's
+        // CLI that was seen asking, or else the architect.
+        let parent = match caller.under {
+            Some(number) => {
+                let asking = format!("outside-{number}");
+                if !tracked.outside.contains_key(&asking) {
+                    return refuse(reply, "Your own task is over.".to_owned());
+                }
+                Some(asking)
+            }
+            None => tracked
+                .handed_on
+                .iter()
+                .position(|(handed, _)| handed == task)
+                .map(|at| tracked.handed_on.remove(at).1),
+        };
+        // A worker's own call was seen too, and is nobody else's.
+        if caller.under.is_some() {
+            tracked.handed_on.retain(|(handed, _)| handed != task);
+        }
+        // How far down it is: a helper's helper is as far as it goes.
+        let depth = match &parent {
+            None => 1,
+            Some(parent) if tracked.helpers.contains_key(parent) => outside::DEEPEST + 1,
+            Some(_) => 2,
+        };
+        if depth > outside::DEEPEST {
+            return refuse(
+                reply,
+                "A helper brought in by a worker brings in none of its own. Do the task yourself."
+                    .to_owned(),
+            );
+        }
+        let (most, theirs) = match &parent {
+            None => (
+                outside::AT_ONCE,
+                tracked.outside.len() - tracked.helpers.len(),
+            ),
+            Some(parent) => (
+                outside::UNDER_A_WORKER,
+                tracked.helpers.values().filter(|of| *of == parent).count(),
+            ),
+        };
+        if theirs >= most {
             return refuse(
                 reply,
                 format!(
-                    "{} workers on other providers are at work already. Wait for one to finish.",
-                    outside::AT_ONCE
+                    "{most} workers Arbor runs for you are at work already. Wait for one to finish."
                 ),
             );
         }
+        if tracked.outside.len() >= outside::IN_ALL {
+            return refuse(
+                reply,
+                format!(
+                    "{} workers are at work for this feature already, which is as many as it \
+                     may have. Wait for one to finish, or do the task yourself.",
+                    outside::IN_ALL
+                ),
+            );
+        }
+        let number = tracked.outside_started + 1;
 
         // An agent of its own, set up as the worker: its model, its effort, its standing
         // instructions, and what the person lets this feature's agents do unasked.
-        let standing = crate::raise::standing(&role.instructions);
+        let mut standing = crate::raise::standing(&role.instructions);
+        // One the architect brought in may bring in helpers of its own, and is told so.
+        let mut tool_servers = Vec::new();
+        if depth < outside::DEEPEST {
+            let own = Caller {
+                card: caller.card,
+                generation: caller.generation,
+                may_ask: false,
+                lays_out: false,
+                chat: false,
+                under: Some(number),
+            };
+            if let Some((server, _)) = self.tool_server_for(own) {
+                tool_servers.push(server);
+                let ready: Vec<&str> = self
+                    .providers
+                    .iter()
+                    .filter(|other| other.status == ProviderStatus::Ready)
+                    .map(|other| other.id.as_str())
+                    .collect();
+                standing.push_str("\n\n");
+                standing.push_str(&outside::for_a_worker(&ready));
+            }
+        }
         let chosen = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
         let spec = AgentSpec {
             model: chosen(&role.model).or(usual),
@@ -5553,6 +5657,7 @@ impl State {
             browser: self.board.browser,
             // The architect may pass on the paths of files the person attached.
             attachments: Some(images::folder(&self.config.store)),
+            tool_servers,
             ..AgentSpec::new(card.place())
         };
         let agent = match provider.spawn(&spec) {
@@ -5564,10 +5669,17 @@ impl State {
                 );
             }
         };
-        tracked.outside_started += 1;
-        let worker = format!("outside-{}", tracked.outside_started);
+        // `tracked` again: the tool server above needed the whole of the application.
+        let Some(tracked) = self.runs.get_mut(&caller.card) else {
+            return refuse(reply, "This session is no longer running.".to_owned());
+        };
+        tracked.outside_started = number;
+        let worker = format!("outside-{number}");
         let (control, mut events) = agent.split();
         tracked.outside.insert(worker.clone(), control.clone());
+        if let Some(parent) = &parent {
+            tracked.helpers.insert(worker.clone(), parent.clone());
+        }
         let (card_id, generation) = (caller.card, caller.generation);
         let title: String = task
             .lines()
@@ -5581,7 +5693,7 @@ impl State {
             generation,
             AgentEvent::SubagentStarted {
                 id: worker.clone(),
-                parent: None,
+                parent,
                 role: Some(role.name.clone()),
                 title,
                 task: Some(task.to_owned()),
@@ -5707,6 +5819,15 @@ impl State {
         if tracked.outside.remove(worker).is_none() {
             // Stopped with its session, which has said so already.
             return;
+        }
+        tracked.helpers.remove(worker);
+        // The helpers it brought in have nobody left to report to.
+        for (helper, of) in &tracked.helpers {
+            if of == worker
+                && let Some(helper) = tracked.outside.get(helper)
+            {
+                helper.shutdown();
+            }
         }
         if tokens > 0 {
             self.agent_event(
@@ -6017,6 +6138,7 @@ impl State {
             may_ask: false,
             lays_out: false,
             chat: false,
+            under: None,
         };
         // The application's own tools only. The servers the person set up are for agents at
         // work: a copy made to answer a question is to change nothing, anywhere.
@@ -7282,6 +7404,23 @@ mod tests {
                                 tokio::time::sleep(THINKING).await;
                                 finish();
                                 continue;
+                            }
+                            if text.contains("sub-agent hands on") {
+                                say(AgentEvent::SubagentStarted {
+                                    id: "sub".into(),
+                                    parent: None,
+                                    role: None,
+                                    title: "Explore".into(),
+                                    task: None,
+                                    model: None,
+                                });
+                                say(AgentEvent::ToolCall {
+                                    id: "call".into(),
+                                    name: "mcp__arbor__hand_to_worker".into(),
+                                    summary: String::new(),
+                                    input: json!({ "provider": "claude", "task": "Read the docs." }),
+                                    parent: Some("sub".into()),
+                                });
                             }
                             if text.contains("approval") {
                                 say(AgentEvent::ToolCall {
@@ -8902,12 +9041,145 @@ mod tests {
                     .unwrap_err()
             }
         };
-        let why = refused(json!({ "provider": "claude", "task": "Check." })).await;
-        assert!(why.contains("what you run on yourself"), "{why}");
         let why = refused(json!({ "provider": "nowhere", "task": "Check." })).await;
-        assert!(why.contains("Those there are: `codex`"), "{why}");
+        assert!(why.contains("Those there are: "), "{why}");
+        assert!(why.contains("`codex`"), "{why}");
         let why = refused(json!({ "task": "Check." })).await;
         assert!(why.contains("say which provider in `provider`"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_worker_brings_in_helpers_of_its_own_up_to_a_cap_and_no_further_down() {
+        let mut f = fixture();
+        f.providers_ready().await;
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                description: "Wait for my approval.".into(),
+                ..draft("Nested")
+            },
+            start: true,
+        });
+        f.run_where(|run| !run.approvals.is_empty()).await;
+        let server = f.spawned.lock().unwrap()[0].tool_servers[0].clone();
+        let hand = |server: &ToolServer, arguments: Value| {
+            let server = server.clone();
+            tokio::spawn(async move { call_tool(&server, "hand_to_worker", arguments).await })
+        };
+
+        // A worker of the architect's, kept in the middle of its task by an approval.
+        let worker = hand(
+            &server,
+            json!({ "provider": "codex", "worker": "builder", "task": "This needs approval." }),
+        );
+        let run = f.run_where(|run| run.approvals.len() == 2).await;
+        let theirs = run
+            .approvals
+            .iter()
+            .find(|request| request.id.starts_with("outside-1:"))
+            .expect("the worker's request")
+            .clone();
+        // It is given the tool that hands work on, and told how and how many.
+        let (its, told) = {
+            let on_codex = f.on_codex.lock().unwrap();
+            (
+                on_codex[0].tool_servers[0].clone(),
+                on_codex[0].instructions.clone().unwrap_or_default(),
+            )
+        };
+        assert!(told.contains("Help of your own."), "{told}");
+        assert!(told.contains("up to 2 at once"), "{told}");
+        // And no other tool of Arbor's.
+        let why = call_tool(&its, "note_progress", json!({ "done": "a", "left": "b" }))
+            .await
+            .unwrap_err();
+        assert!(why.contains("and no other"), "{why}");
+
+        // Its helper runs, reports to it, and is shown under it.
+        let report = hand(&its, json!({ "provider": "codex", "task": "Look it up." }))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(report.ends_with("Done: Look it up."), "{report}");
+        let run = f
+            .run_where(|run| run.nodes.len() == 3 && run.nodes[2].state == NodeState::Done)
+            .await;
+        assert_eq!(run.nodes[2].parent, Some(1), "{:#?}", run.nodes);
+        // A helper is given no way to bring in helpers of its own.
+        assert!(f.on_codex.lock().unwrap()[1].tool_servers.is_empty());
+
+        // Two at once and no more, whatever the architect still has room for.
+        let stuck = [
+            hand(
+                &its,
+                json!({ "provider": "codex", "task": "This needs approval." }),
+            ),
+            hand(
+                &its,
+                json!({ "provider": "codex", "task": "This needs approval." }),
+            ),
+        ];
+        f.run_where(|run| run.approvals.len() == 4).await;
+        let why = hand(&its, json!({ "provider": "codex", "task": "One more." }))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(why.contains("2 workers"), "{why}");
+        assert!(
+            hand(&server, json!({ "provider": "codex", "task": "Check." }))
+                .await
+                .unwrap()
+                .is_ok()
+        );
+
+        // When the worker is done, the helpers it left at work are stopped with it.
+        f.hub.command(Command::AnswerApproval {
+            id: 1,
+            request: theirs.id,
+            allow: true,
+        });
+        assert!(worker.await.unwrap().is_ok());
+        for helper in stuck {
+            let why = helper.await.unwrap().unwrap_err();
+            assert!(why.contains("did not finish"), "{why}");
+        }
+        // And its way in is no use to anyone after it.
+        let why = hand(&its, json!({ "provider": "codex", "task": "Late." }))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(why.contains("Your own task is over"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_sub_agent_of_the_architects_cli_brings_in_a_helper_on_its_own_provider() {
+        let mut f = fixture();
+        f.providers_ready().await;
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                description: "A sub-agent hands on, then wait for my approval.".into(),
+                ..draft("Sub")
+            },
+            start: true,
+        });
+        f.run_where(|run| !run.approvals.is_empty()).await;
+        let server = f.spawned.lock().unwrap()[0].tool_servers[0].clone();
+        let report = call_tool(
+            &server,
+            "hand_to_worker",
+            json!({ "provider": "claude", "task": "Read the docs." }),
+        )
+        .await
+        .unwrap();
+        assert!(report.ends_with("Done: Read the docs."), "{report}");
+        // It ran on the architect's own provider, under the sub-agent that asked, and with
+        // no way to bring in helpers of its own.
+        let run = f
+            .run_where(|run| run.nodes.len() == 3 && run.nodes[2].state == NodeState::Done)
+            .await;
+        assert_eq!(run.nodes[2].parent, Some(1), "{:#?}", run.nodes);
+        let spawned = f.spawned.lock().unwrap();
+        assert_eq!(spawned.len(), 2);
+        assert!(spawned[1].tool_servers.is_empty());
     }
 
     #[tokio::test]

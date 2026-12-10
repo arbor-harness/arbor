@@ -140,6 +140,13 @@ impl ClaudeCode {
             command.args(["--allowedTools", &format!("mcp__{}", server.name)]);
         }
         if !spec.team.is_empty() {
+            // A sub-agent cannot start sub-agents the CLI's way, so one that has the
+            // application's tools is told how to bring a helper in with them.
+            let helpers = spec
+                .tool_servers
+                .iter()
+                .any(|server| server.name == crate::servers::OWN)
+                .then(crate::outside::for_a_sub_agent);
             // Claude Code's custom sub-agents: the agent delegates to these by name.
             let agents: serde_json::Map<String, serde_json::Value> = spec
                 .team
@@ -150,6 +157,13 @@ impl ClaudeCode {
                         // Its own instructions, then what to do when a task is beyond it.
                         "prompt": crate::raise::standing(&role.instructions),
                     });
+                    if let Some(helpers) = &helpers {
+                        agent["prompt"] = format!(
+                            "{}\n\n{helpers}",
+                            agent["prompt"].as_str().unwrap_or_default()
+                        )
+                        .into();
+                    }
                     if let Some(model) = role.model.as_deref().filter(|m| *m != "default") {
                         agent["model"] = model.into();
                     }
