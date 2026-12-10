@@ -82,6 +82,8 @@ interface State {
   archiveAfterDays: number | null;
   /** Whether agents started from now on may work in the person's own browser. */
   browser: boolean;
+  /** Whether agents may use the computer: its screen, mouse and keyboard. Null where this Arbor cannot. */
+  computer: boolean | null;
   runs: Record<number, RunView>;
   /** Per card, each agent's terminal, indexed by node id. */
   transcripts: Record<number, Entry[][]>;
@@ -246,6 +248,7 @@ export const useStore = create<State>()((set, get) => ({
   archived: [],
   archiveAfterDays: 7,
   browser: false,
+  computer: null,
   runs: {},
   transcripts: {},
   schedules: [],
@@ -474,6 +477,7 @@ function fromSnapshot(snapshot: Snapshot): Partial<State> {
     // A copy of Arbor from before there was an archive says nothing of it.
     archiveAfterDays: snapshot.archive_after_days === undefined ? 7 : snapshot.archive_after_days,
     browser: snapshot.browser === true,
+    computer: snapshot.computer ?? null,
     sessionPrompt: snapshot.session_prompt,
     servers: snapshot.servers,
     ownServer: snapshot.own_server,
@@ -536,6 +540,8 @@ function applyUpdate(state: State, update: Update): Partial<State> {
       return { seq, archiveAfterDays: update.after_days };
     case 'browser':
       return { seq, browser: update.on };
+    case 'computer':
+      return { seq, computer: update.on };
     case 'run_removed': {
       const { [update.card]: _run, ...runs } = state.runs;
       const { [update.card]: _said, ...transcripts } = state.transcripts;

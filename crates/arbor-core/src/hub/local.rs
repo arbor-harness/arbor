@@ -252,7 +252,7 @@ impl State {
                 at: self.local_endpoint(model),
                 strength: model.strength,
                 effort: model.effort.clone(),
-                sees: model.sees == Some(true),
+                sees: model.sees == Some(true) && self.board.computer,
             })
             .collect();
         let sessions = self.config.store.parent().map_or_else(
@@ -419,7 +419,7 @@ impl State {
             servers,
             without,
             attachments: Some(images::folder(&self.config.store)),
-            sees: model.sees == Some(true),
+            sees: model.sees == Some(true) && self.board.computer,
         };
         Ok((http, job, model.name.clone()))
     }
@@ -1122,7 +1122,7 @@ impl State {
             servers,
             without,
             attachments: Some(images::folder(&self.config.store)),
-            sees: model.sees == Some(true),
+            sees: model.sees == Some(true) && self.board.computer,
         };
         let (name, called) = (model.name.clone(), model.model.clone());
         let who = worker.map(|worker| worker.name.clone());

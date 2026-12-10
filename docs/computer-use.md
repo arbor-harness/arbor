@@ -4,8 +4,10 @@
 
 Every agent Arbor runs can see the screen and work the mouse and keyboard, whichever model it
 runs on: Claude Code, Codex, Gemini, or a model on your own computer. It is one more of Arbor's
-own tools, `computer`, and nothing has to be installed or set up for it. Ask for what you want
-done in a window ("open the app and check the sign-in page looks right") and the agent does it.
+own tools, `computer`, and nothing has to be installed for it. It is off until you switch it
+on: *Settings → Computer use*. Then ask for what you want done in a window ("open the app and
+check the sign-in page looks right") and the agent does it. Switched off again, the next call of
+the tool is refused, and the agent is told why.
 
 Each call does one thing and answers with a picture of the screen as it is afterwards:
 

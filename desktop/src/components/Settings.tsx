@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { ChevronRight, Cpu, Globe, Mic, Plug, ScrollText, Smartphone } from 'lucide-react';
+import { ChevronRight, Cpu, Globe, Mic, MousePointerClick, Plug, ScrollText, Smartphone } from 'lucide-react';
 import { DICTATION_HERE, chosenModel, dictationProblem, useDictation } from '../dictation';
 import { useStore } from '../store';
 import { inOrder } from '../team';
@@ -63,6 +63,19 @@ export function useSettings(): { arbor: Setting[]; accounts: Setting[] } {
     on: browser,
     open: () => send({ type: 'set_browser', on: !browser }),
   });
+
+  const computer = useStore((s) => s.computer);
+  if (computer !== null) {
+    arbor.push({
+      key: 'computer',
+      icon: <MousePointerClick size={16} />,
+      name: 'Computer use',
+      about: 'Let agents see your screen and work the mouse and keyboard, whichever model they run on. It is your own desktop, with everything you are signed in to.',
+      detail: computer ? 'on' : 'off',
+      on: computer,
+      open: () => send({ type: 'set_computer', on: !computer }),
+    });
+  }
 
   const models = useStore((s) => s.local.models);
   const allOff = useStore((s) => s.local.off === true);
