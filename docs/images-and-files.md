@@ -30,6 +30,12 @@ seen as designs by Claude Code, Codex and Gemini alike, not read as a file with 
 it. A file whose pictures cannot be made, such as a PDF that needs a password, is still handed
 over as the file it is.
 
+A spreadsheet is not left for the agent to take apart with a program of its own. When an Excel
+file (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`) or an OpenDocument one (`.ods`) is attached, Arbor
+writes each sheet out as a CSV file beside it, up to thirty sheets and 2 MB of text for each,
+and tells the agent where each one is, to read as it reads any text. The text has what the
+cells show, not the formulas behind them, and dates as dates.
+
 Whether something is an image goes by what is in it, not by what it is called. PNG, JPEG, GIF
 and WebP are taken as they are. Anything else the window can draw is redrawn as a PNG, and one
 larger than providers take (over about 2,400 pixels on its longer side, or 4.5 MB) is made
