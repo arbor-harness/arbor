@@ -205,6 +205,7 @@ impl State {
                 .of(model.id)
                 .and_then(|kept| kept.get(KEY))
                 .cloned(),
+            at_once: model.at_once,
         }
     }
 

@@ -635,6 +635,8 @@ impl Hands {
             plain: self.plain,
         };
         let within = self.limits.answer_time;
+        // No more requests at once than its server is to be sent, whoever else is asking.
+        let _place = chat::place(&self.at).await;
         let answered = tokio::time::timeout(
             within,
             chat::complete(&self.http, &self.at, ask, &mut heard),

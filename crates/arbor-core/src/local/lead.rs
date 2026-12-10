@@ -1057,6 +1057,7 @@ mod tests {
                 url: "http://127.0.0.1:1/v1".into(),
                 model: format!("{name}:7b"),
                 key: None,
+                at_once: 1,
             },
             strength: Strength::Small,
             effort: None,

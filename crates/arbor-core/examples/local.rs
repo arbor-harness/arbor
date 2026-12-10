@@ -96,6 +96,7 @@ async fn main() {
         url: url.clone(),
         model: model.clone(),
         key,
+        at_once: 1,
     };
 
     if brief {

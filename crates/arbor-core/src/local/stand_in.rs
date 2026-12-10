@@ -115,6 +115,7 @@ impl StandIn {
             url: self.url.clone(),
             model: "stand-in".into(),
             key: Some("s3cret".into()),
+            at_once: 1,
         }
     }
 
