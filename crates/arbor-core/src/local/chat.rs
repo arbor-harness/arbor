@@ -7,11 +7,14 @@
 //! thinking arrives as `reasoning_content`, as `reasoning`, or inside `<think>` in the text; a
 //! tool call arrives in pieces or whole; its arguments as text or already as an object.
 
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use reqwest::Client;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 
 /// How long a server gets to begin answering. A model that has to be loaded into memory first
 /// can take minutes over it.
@@ -28,6 +31,32 @@ pub struct Endpoint {
     pub model: String,
     /// The key the server wants, if it wants one.
     pub key: Option<String>,
+    /// How many requests its server is sent at once: see [`place`].
+    pub at_once: u32,
+}
+
+/// Every place a server has, in parts that any number of requests at once from 1 to 16
+/// divides evenly.
+const PLACES: u32 = 720_720;
+
+/// A place at the server of `at`, waited for while the server already has as many requests
+/// as it is to be sent at once. Whoever asks a model holds one for as long as the request
+/// lasts, whatever it asks for: a task handed over, a team's lead, a schedule's agent. The
+/// longest waiting go first. Dropping it gives the place up.
+pub async fn place(at: &Endpoint) -> tokio::sync::OwnedSemaphorePermit {
+    static SERVERS: LazyLock<Mutex<HashMap<String, Arc<Semaphore>>>> =
+        LazyLock::new(Mutex::default);
+    let server = SERVERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(super::server(&at.url))
+        .or_insert_with(|| Arc::new(Semaphore::new(PLACES as usize)))
+        .clone();
+    let taken = PLACES / at.at_once.clamp(1, super::MOST_AT_ONCE);
+    server
+        .acquire_many_owned(taken)
+        .await
+        .expect("the places of a server are never closed")
 }
 
 /// Without the key, and with the address cut back to its site.
@@ -783,6 +812,34 @@ pub(crate) mod tests {
         assert!(Failure::plain("x").unreachable());
     }
 
+    /// A server is sent no more requests at once than it is set to take, whoever asks, and
+    /// by whichever of its names.
+    #[tokio::test]
+    async fn a_server_has_only_so_many_places() {
+        let at = |url: &str, at_once| Endpoint {
+            url: url.into(),
+            model: "m".into(),
+            key: None,
+            at_once,
+        };
+        let wait = Duration::from_millis(50);
+        let first = place(&at("http://localhost:47001/v1", 1)).await;
+        let same = at("http://127.0.0.1:47001/v1", 1);
+        let second = place(&same);
+        tokio::pin!(second);
+        assert!(tokio::time::timeout(wait, &mut second).await.is_err());
+        // Another server is not held up by it.
+        let _other = place(&at("http://127.0.0.1:47002/v1", 1)).await;
+        drop(first);
+        let second = tokio::time::timeout(wait, second).await.unwrap();
+        drop(second);
+
+        let _one = place(&at("http://127.0.0.1:47001/v1", 2)).await;
+        let _two = place(&at("http://127.0.0.1:47001/v1", 2)).await;
+        let two = at("http://127.0.0.1:47001/v1", 2);
+        assert!(tokio::time::timeout(wait, place(&two)).await.is_err());
+    }
+
     #[tokio::test]
     async fn a_server_is_asked_and_its_answer_read() {
         let server = stand_in::serve(vec![
@@ -920,6 +977,7 @@ pub(crate) mod tests {
             url: "http://127.0.0.1:1/v1".into(),
             model: "m".into(),
             key: None,
+            at_once: 1,
         };
         let failed = complete(&http, &nowhere, ask, &mut |_| {})
             .await
@@ -939,6 +997,7 @@ pub(crate) mod tests {
             url: "http://me:pa55@box.example/v1".into(),
             model: "m".into(),
             key: Some("s3cret".into()),
+            at_once: 1,
         };
         let printed = format!("{at:?}");
         assert!(

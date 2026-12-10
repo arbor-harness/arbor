@@ -550,6 +550,7 @@ mod tests {
             url: url.clone(),
             model: model.into(),
             key: None,
+            at_once: 1,
         };
         assert_eq!(reach(&http, &at("qwen3:4b")).await, Ok(()));
         // With or without the tag Ollama leaves off.
@@ -566,6 +567,7 @@ mod tests {
             url: "http://127.0.0.1:1/v1".into(),
             model: "m".into(),
             key: None,
+            at_once: 1,
         };
         assert!(
             reach(&http, &gone)
@@ -675,6 +677,7 @@ mod tests {
             url: ollama(room),
             model: "stand-in".into(),
             key: None,
+            at_once: 1,
         };
         assert_eq!(room_of(&http, &at(4096)).await, Some(4096));
         assert_eq!(
