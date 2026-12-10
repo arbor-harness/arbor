@@ -106,6 +106,7 @@ async fn main() {
             tasks: String::new(),
             effort: effort.clone(),
             tools: None,
+            sees: None,
             at_once: 1,
         };
         println!(
@@ -157,6 +158,7 @@ async fn main() {
         servers: Vec::new(),
         without: Vec::new(),
         attachments: None,
+        sees: false,
     };
     let printing = tokio::spawn(async move {
         while let Some(event) = events.recv().await {

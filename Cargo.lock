@@ -179,6 +179,7 @@ dependencies = [
 name = "arbor-core"
 version = "0.2.6"
 dependencies = [
+ "arbor-computer",
  "axum",
  "chrono",
  "croner",

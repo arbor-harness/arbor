@@ -45,6 +45,8 @@ pub(crate) struct ToolCall<Caller> {
 pub(crate) struct ToolReply {
     pub text: String,
     pub is_error: bool,
+    /// A picture given with the words: a PNG file, in base64.
+    pub picture: Option<String>,
 }
 
 impl ToolReply {
@@ -52,6 +54,7 @@ impl ToolReply {
         Self {
             text: text.into(),
             is_error: false,
+            picture: None,
         }
     }
 
@@ -59,6 +62,16 @@ impl ToolReply {
         Self {
             text: text.into(),
             is_error: true,
+            picture: None,
+        }
+    }
+
+    /// What a tool says, with a picture for the agent to look at.
+    #[cfg_attr(not(any(feature = "computer", test)), allow(dead_code))]
+    pub fn shown(text: impl Into<String>, png: &[u8]) -> Self {
+        Self {
+            picture: Some(crate::oauth::base64(png, crate::oauth::STANDARD)),
+            ..Self::ok(text)
         }
     }
 }
@@ -175,10 +188,11 @@ where
             };
             // A tool that fails still answers: the agent should read why, not see a transport error.
             let answer = answer.unwrap_or_else(|| ToolReply::error("Arbor is shutting down."));
-            json!({
-                "content": [{ "type": "text", "text": answer.text }],
-                "isError": answer.is_error,
-            })
+            let mut content = vec![json!({ "type": "text", "text": answer.text })];
+            if let Some(picture) = answer.picture {
+                content.push(json!({ "type": "image", "data": picture, "mimeType": "image/png" }));
+            }
+            json!({ "content": content, "isError": answer.is_error })
         }
         _ => return rpc_error(id, -32601, "Method not found"),
     };
@@ -236,6 +250,7 @@ pub(crate) mod tests {
                     "echo" => {
                         ToolReply::ok(format!("{} said {}", call.caller, call.arguments["text"]))
                     }
+                    "look" => ToolReply::shown("A picture.", b"png"),
                     other => ToolReply::error(format!("no tool named {other}")),
                 };
                 let _ = call.reply.send(reply);
@@ -299,6 +314,14 @@ pub(crate) mod tests {
         let (_, called) = post(&url, &[AUTH], &call("echo")).await;
         assert_eq!(called["result"]["isError"], false);
         assert_eq!(called["result"]["content"][0]["text"], "alice said \"hi\"");
+
+        // A picture is given after the words, as the protocol has images.
+        let (_, shown) = post(&url, &[AUTH], &call("look")).await;
+        assert_eq!(shown["result"]["content"][0]["text"], "A picture.");
+        assert_eq!(
+            shown["result"]["content"][1],
+            json!({ "type": "image", "data": "cG5n", "mimeType": "image/png" })
+        );
 
         let (_, failed) = post(&url, &[AUTH], &call("nope")).await;
         assert_eq!(failed["result"]["isError"], true);

@@ -64,7 +64,9 @@ mod tests {
     use super::*;
 
     fn decoded(shot: &Shot) -> Vec<u8> {
-        let mut reader = png::Decoder::new(std::io::Cursor::new(&shot.png)).read_info().unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(&shot.png))
+            .read_info()
+            .unwrap();
         let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut pixels).unwrap();
         pixels.truncate(info.buffer_size());
@@ -86,13 +88,21 @@ mod tests {
 
     #[test]
     fn a_picture_of_the_size_asked_for_is_kept_as_it_is() {
-        let whole = Whole { width: 2, height: 1, rgb: vec![1, 2, 3, 4, 5, 6] };
+        let whole = Whole {
+            width: 2,
+            height: 1,
+            rgb: vec![1, 2, 3, 4, 5, 6],
+        };
         assert_eq!(decoded(&small(&whole, 2, 1).unwrap()), [1, 2, 3, 4, 5, 6]);
     }
 
     #[test]
     fn a_picture_with_nothing_in_it_is_refused() {
-        let whole = Whole { width: 0, height: 0, rgb: Vec::new() };
+        let whole = Whole {
+            width: 0,
+            height: 0,
+            rgb: Vec::new(),
+        };
         assert!(small(&whole, 1, 1).is_err());
     }
 }

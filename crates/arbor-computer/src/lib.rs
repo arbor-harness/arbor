@@ -89,6 +89,11 @@ impl Shot {
 /// Do what `arguments` ask and take a picture of the screen afterwards. `Err` says what went
 /// wrong in words for the agent, and for the person where it is theirs to put right.
 pub fn run(arguments: &Value) -> Result<Shot, String> {
+    // There is one mouse: two agents at it together would each undo the other.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _only = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let action = arguments["action"]
         .as_str()
         .ok_or("`action` is missing: say what to do.")?;
@@ -125,9 +130,9 @@ fn act(action: &str, arguments: &Value, picture: (u32, u32)) -> Result<(), Strin
     let (wide, high) = hands.main_display().map_err(failed)?;
     let place = |x: &str, y: &str| -> Result<(i32, i32), String> {
         let at = |name: &str, shown: u32, real: i32| -> Result<i32, String> {
-            let given = arguments[name]
-                .as_i64()
-                .ok_or(format!("`{name}` is missing: say where, in the picture's pixels."))?;
+            let given = arguments[name].as_i64().ok_or(format!(
+                "`{name}` is missing: say where, in the picture's pixels."
+            ))?;
             if given < 0 || given >= i64::from(shown) {
                 return Err(format!(
                     "`{name}` is {given}, which is outside the picture: it is {} by {} pixels.",
@@ -163,12 +168,16 @@ fn act(action: &str, arguments: &Value, picture: (u32, u32)) -> Result<(), Strin
         "drag" => {
             let (from, to) = (place("x", "y")?, place("to_x", "to_y")?);
             go(&mut hands, from)?;
-            hands.button(Button::Left, Direction::Press).map_err(failed)?;
+            hands
+                .button(Button::Left, Direction::Press)
+                .map_err(failed)?;
             pause();
             // By way of the middle: what is dragged often does not follow a single jump.
             let moved = go(&mut hands, ((from.0 + to.0) / 2, (from.1 + to.1) / 2))
                 .and_then(|()| go(&mut hands, to));
-            hands.button(Button::Left, Direction::Release).map_err(failed)?;
+            hands
+                .button(Button::Left, Direction::Release)
+                .map_err(failed)?;
             moved
         }
         "scroll" => {
@@ -180,17 +189,23 @@ fn act(action: &str, arguments: &Value, picture: (u32, u32)) -> Result<(), Strin
                 Some("left") => (-amount, Axis::Horizontal),
                 Some("right") => (amount, Axis::Horizontal),
                 Some(other) => {
-                    return Err(format!("`direction` is {other}: it is up, down, left or right."));
+                    return Err(format!(
+                        "`direction` is {other}: it is up, down, left or right."
+                    ));
                 }
             };
             hands.scroll(length, axis).map_err(failed)
         }
         "type" => {
-            let text = arguments["text"].as_str().ok_or("`text` is missing: say what to type.")?;
+            let text = arguments["text"]
+                .as_str()
+                .ok_or("`text` is missing: say what to type.")?;
             hands.text(text).map_err(failed)
         }
         "key" => {
-            let keys = arguments["keys"].as_str().ok_or("`keys` is missing: say which.")?;
+            let keys = arguments["keys"]
+                .as_str()
+                .ok_or("`keys` is missing: say which.")?;
             let keys = chord(keys)?;
             let Some((last, held)) = keys.split_last() else {
                 return Err("`keys` is empty: say which.".to_owned());
@@ -231,7 +246,13 @@ fn chord(keys: &str) -> Result<Vec<Key>, String> {
         .map(|name| key(name).ok_or(format!("There is no key called {name}.")))
         .collect::<Result<Vec<_>, _>>()
         // A lone `+` is the key itself.
-        .map(|found| if found.is_empty() && keys.contains('+') { vec![Key::Unicode('+')] } else { found })
+        .map(|found| {
+            if found.is_empty() && keys.contains('+') {
+                vec![Key::Unicode('+')]
+            } else {
+                found
+            }
+        })
 }
 
 fn key(name: &str) -> Option<Key> {
@@ -299,7 +320,10 @@ mod tests {
         );
         assert_eq!(chord("cmd+space").unwrap(), [Key::Meta, Key::Space]);
         assert_eq!(chord("+").unwrap(), [Key::Unicode('+')]);
-        assert_eq!(chord("ctrl+nothing").unwrap_err(), "There is no key called nothing.");
+        assert_eq!(
+            chord("ctrl+nothing").unwrap_err(),
+            "There is no key called nothing."
+        );
     }
 
     #[test]

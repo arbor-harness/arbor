@@ -44,6 +44,14 @@ const LARGEST_FILE: u64 = 5_000_000;
 const ROOM: usize = 60_000;
 /// How many times running the model may make the very same call before it is stopped.
 pub(super) const MOST_REPEATS: u32 = 3;
+/// About how much of the conversation's room a picture takes, in characters: some 1,500
+/// tokens, at the three characters to a token that [`Limits::fitted`] reckons with. What its
+/// base64 runs to has nothing to do with it.
+const PICTURE_ROOM: usize = 4_500;
+/// How many pictures the model is shown at a time: the newest. Older ones are left out.
+const PICTURES_KEPT: usize = 2;
+/// What stands in place of a picture that was left out.
+const PICTURE_LEFT_OUT: &str = "[an earlier picture, left out]";
 
 /// A task for a local model.
 #[derive(Debug, Clone)]
@@ -73,6 +81,9 @@ pub struct Job {
     pub without: Vec<String>,
     /// The folder of files the person attached, which it reads without asking.
     pub attachments: Option<PathBuf>,
+    /// The model reads pictures: it is shown those its tools give back, and given the
+    /// computer when Arbor has it.
+    pub sees: bool,
 }
 
 /// What bounds a task.
@@ -425,6 +436,11 @@ pub(super) struct Hands {
     pub servers: Servers,
     /// The folder of files the person attached, which it reads without asking.
     pub attachments: Option<PathBuf>,
+    /// The model reads pictures: see [`Job::sees`].
+    pub sees: bool,
+    /// The pictures its calls gave back that it has not been shown yet, as data URLs, each
+    /// with the tool it came from.
+    pub pictures: Vec<(String, String)>,
     /// How many blocks of text and tool calls have been told, for giving each a name.
     blocks: u64,
     /// The question to the person that is waiting for its answer.
@@ -455,6 +471,7 @@ impl Hands {
         );
         hands.parent = Some(job.id.clone());
         hands.attachments = job.attachments.clone();
+        hands.sees = job.sees;
         hands
     }
 
@@ -491,6 +508,8 @@ impl Hands {
             tool_uses: 0,
             servers: Servers::default(),
             attachments: None,
+            sees: false,
+            pictures: Vec::new(),
             blocks: 0,
             asking: None,
             plain: false,
@@ -559,8 +578,23 @@ impl Hands {
     /// tool it looks those up with and the ones it found.
     pub fn tools(&self) -> Vec<Value> {
         let mut tools = tool_definitions();
+        tools.extend(self.computer());
         tools.extend(self.servers.tools().iter().cloned());
         tools
+    }
+
+    /// The computer, as a tool definition, for a model that reads pictures, when this copy of
+    /// Arbor can use the computer at all.
+    pub fn computer(&self) -> Option<Value> {
+        #[cfg(feature = "computer")]
+        if self.sees {
+            return Some(served::definition(
+                arbor_computer::NAME,
+                arbor_computer::DESCRIPTION,
+                &arbor_computer::schema(),
+            ));
+        }
+        None
     }
 
     /// Ask the model what comes next, telling what it says as it says it. `Err` says why there
@@ -662,6 +696,10 @@ impl Hands {
     /// Do one thing the model asked for, and return what it is told came of it, and whether
     /// that is a mistake of its own making: something it could put right.
     pub async fn call(&mut self, tool: &str, arguments: &str) -> (String, bool) {
+        #[cfg(feature = "computer")]
+        if self.sees && tool.trim() == arbor_computer::NAME {
+            return self.use_computer(arguments).await;
+        }
         // Looking up the tools of the person's servers. Some other name for it will do too,
         // unless one of their tools goes by that name. A tool of theirs called `find_tools`
         // itself is reached by the name it is offered under, `mcp__server__find_tools`.
@@ -851,7 +889,13 @@ impl Hands {
         let goes = self.permission() == PermissionMode::Bypass || !found.asks_first;
         let detail = serde_json::to_string_pretty(&input).unwrap_or_default();
         let (output, failed) = if goes || self.allowed(&id, &found.name, &summary, &detail).await {
-            let (output, failed) = self.servers.call(found.at, input).await;
+            let mut shown = Vec::new();
+            let (output, failed) = self
+                .servers
+                .call(found.at, input, self.sees.then_some(&mut shown))
+                .await;
+            self.pictures
+                .extend(shown.into_iter().map(|url| (found.name.clone(), url)));
             self.did.push(format!(
                 "called `{}` of `{}`{}",
                 found.tool,
@@ -861,6 +905,89 @@ impl Hands {
             (shortened(&output, self.limits.output_shown()), failed)
         } else {
             (NOT_ALLOWED.to_owned(), true)
+        };
+        self.say(AgentEvent::ToolResult {
+            id,
+            output: output.clone(),
+            is_error: failed,
+        });
+        (output, false)
+    }
+
+    /// Use the computer as the model asks in `arguments`: one action, then a look at the
+    /// screen, which it is shown after the results of all its calls. It goes ahead as a command
+    /// that changes things would: only when the feature lets everything through, or the person
+    /// says yes.
+    #[cfg(feature = "computer")]
+    async fn use_computer(&mut self, arguments: &str) -> (String, bool) {
+        use arbor_computer::NAME;
+        let id = self.name("t");
+        self.tool_uses += 1;
+        let input = match serde_json::from_str::<Value>(arguments.trim()) {
+            Ok(input @ Value::Object(_)) => input,
+            _ => {
+                let why = format!(
+                    "The arguments to `{NAME}` were not a JSON object, so nothing was done. Call \
+                     the tool again."
+                );
+                self.say(AgentEvent::ToolCall {
+                    id: id.clone(),
+                    name: NAME.to_owned(),
+                    summary: one_line(arguments, 120),
+                    input: Value::Null,
+                    parent: self.parent.clone(),
+                });
+                self.say(AgentEvent::ToolResult {
+                    id,
+                    output: why.clone(),
+                    is_error: true,
+                });
+                return (why, true);
+            }
+        };
+        let summary = one_line(&input.to_string(), 120);
+        self.say(AgentEvent::ToolCall {
+            id: id.clone(),
+            name: NAME.to_owned(),
+            summary: summary.clone(),
+            input: input.clone(),
+            parent: self.parent.clone(),
+        });
+        let action = input["action"].as_str().unwrap_or_default().to_owned();
+        self.doing(format!("Using the computer: {}", one_line(&action, 40)));
+        let (output, failed) = match self.permission() {
+            PermissionMode::Plan => (
+                "This is not allowed here: the feature is set to change nothing, and the \
+                 computer is not used."
+                    .to_owned(),
+                true,
+            ),
+            mode => {
+                let detail = serde_json::to_string_pretty(&input).unwrap_or_default();
+                if mode == PermissionMode::Bypass
+                    || self.allowed(&id, NAME, &summary, &detail).await
+                {
+                    let done = tokio::task::spawn_blocking(move || arbor_computer::run(&input))
+                        .await
+                        .unwrap_or_else(|_| Err("The computer could not be used.".to_owned()));
+                    self.did.push(format!(
+                        "used the computer: {}{}",
+                        one_line(&action, 40),
+                        if done.is_err() { ": it failed" } else { "" }
+                    ));
+                    match done {
+                        Ok(shot) => {
+                            let png = crate::oauth::base64(&shot.png, crate::oauth::STANDARD);
+                            self.pictures
+                                .push((NAME.to_owned(), format!("data:image/png;base64,{png}")));
+                            (shot.told(), false)
+                        }
+                        Err(why) => (why, true),
+                    }
+                } else {
+                    (NOT_ALLOWED.to_owned(), true)
+                }
+            }
         };
         self.say(AgentEvent::ToolResult {
             id,
@@ -1108,6 +1235,7 @@ impl Worker {
                     "content": result,
                 }));
             }
+            show(&mut self.messages, std::mem::take(&mut self.hands.pictures));
             make_room(&mut self.messages, self.hands.limits.room);
         }
     }
@@ -1330,10 +1458,50 @@ pub(super) fn one_line(text: &str, most: usize) -> String {
 
 /// How much of the conversation `message` takes up, in characters.
 pub(super) fn size(message: &Value) -> usize {
-    let said = message["content"].as_str().map_or(0, str::len);
+    let said = match &message["content"] {
+        Value::String(said) => said.len(),
+        // Words and pictures: a picture takes what the model reads it as.
+        Value::Array(parts) => parts
+            .iter()
+            .map(|part| match part["type"].as_str() {
+                Some("image_url") => PICTURE_ROOM,
+                _ => part["text"].as_str().map_or(0, str::len),
+            })
+            .sum(),
+        _ => 0,
+    };
     said + message
         .get("tool_calls")
         .map_or(0, |calls| calls.to_string().len())
+}
+
+/// Show the model the pictures its last calls gave back, `(tool, data URL)` each. They go after
+/// the results of all those calls, since a server wants every result straight after the answer
+/// that made the calls. Only the newest few pictures of the conversation stay; the older ones
+/// are left out, to save room.
+pub(super) fn show(messages: &mut Vec<Value>, pictures: Vec<(String, String)>) {
+    if pictures.is_empty() {
+        return;
+    }
+    for (tool, url) in pictures {
+        messages.push(json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": format!("The picture `{tool}` gave back:") },
+                { "type": "image_url", "image_url": { "url": url } },
+            ],
+        }));
+    }
+    let older = messages
+        .iter_mut()
+        .rev()
+        .filter_map(|message| message["content"].as_array_mut())
+        .flat_map(|parts| parts.iter_mut().rev())
+        .filter(|part| part["type"] == "image_url")
+        .skip(PICTURES_KEPT);
+    for part in older {
+        *part = json!({ "type": "text", "text": PICTURE_LEFT_OUT });
+    }
 }
 
 /// Leave old output out of `messages` until they fit in `room` characters. The task itself and
@@ -2304,6 +2472,7 @@ mod tests {
                 servers: Vec::new(),
                 without: Vec::new(),
                 attachments: None,
+                sees: false,
             }
         }
 
@@ -3076,6 +3245,87 @@ mod tests {
                 "milk\n"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_model_that_reads_pictures_is_shown_them_after_the_results_of_all_its_calls() {
+        let mut bench = set_up(vec![
+            Turn::calls(&[
+                ("mcp__notes__picture", json!({})),
+                ("run", json!({ "command": "echo looked" })),
+            ]),
+            Turn::says("It is a cat."),
+        ]);
+        let mut job = bench.job(PermissionMode::Bypass);
+        job.servers = vec![served::stub::server(bench.dir.path(), "notes", true)];
+        job.sees = true;
+        let done = bench.run(job).await;
+        assert_eq!(done.report, "It is a cat.");
+        let asked = bench.server.asked();
+        let messages = asked[1]["messages"].as_array().unwrap();
+        let roles: Vec<&str> = messages
+            .iter()
+            .map(|message| message["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            roles,
+            ["system", "user", "assistant", "tool", "tool", "user"]
+        );
+        assert_eq!(messages[3]["content"], "[an image, shown below]\na cat");
+        let picture = &messages[5]["content"];
+        assert_eq!(
+            picture[0]["text"],
+            "The picture `mcp__notes__picture` gave back:"
+        );
+        assert_eq!(picture[1]["image_url"]["url"], "data:image/png;base64,AAAA");
+
+        // One that does not is told the picture was left out, and is shown nothing.
+        let mut bench = set_up(vec![
+            Turn::calls(&[("mcp__notes__picture", json!({}))]),
+            Turn::says("Something."),
+        ]);
+        let mut job = bench.job(PermissionMode::Bypass);
+        job.servers = vec![served::stub::server(bench.dir.path(), "notes", true)];
+        bench.run(job).await;
+        let asked = bench.server.asked();
+        let messages = asked[1]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[3]["content"], "[an image, left out]\na cat");
+    }
+
+    #[test]
+    fn only_the_newest_pictures_are_kept_and_each_counts_as_what_the_model_reads() {
+        let picture = |n: u8| {
+            (
+                "computer".to_owned(),
+                format!(
+                    "data:image/png;base64,{}",
+                    "A".repeat(100_000 + usize::from(n))
+                ),
+            )
+        };
+        let mut messages = vec![json!({ "role": "user", "content": "Look." })];
+        show(&mut messages, Vec::new());
+        assert_eq!(messages.len(), 1, "nothing to show");
+        show(&mut messages, vec![picture(1)]);
+        show(&mut messages, vec![picture(2), picture(3)]);
+        assert_eq!(messages.len(), 4);
+        // The oldest made way; the two newest stay.
+        assert_eq!(
+            messages[1]["content"][1],
+            json!({ "type": "text", "text": "[an earlier picture, left out]" })
+        );
+        assert_eq!(messages[2]["content"][1]["image_url"]["url"], picture(2).1);
+        assert_eq!(messages[3]["content"][1]["image_url"]["url"], picture(3).1);
+
+        // A picture takes the room the model reads it in, not that of its base64.
+        let words = "The picture `computer` gave back:".len();
+        assert_eq!(size(&messages[3]), words + PICTURE_ROOM);
+        assert_eq!(size(&messages[1]), words + PICTURE_LEFT_OUT.len());
+        // And leaving out old output to save room passes such messages by.
+        let before = messages.clone();
+        make_room(&mut messages, 0);
+        assert_eq!(messages, before);
     }
 
     #[tokio::test]

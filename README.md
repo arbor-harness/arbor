@@ -301,8 +301,9 @@ than one account per CLI can be added, and each feature says which one it runs o
 </details>
 
 Also there: [tool servers (MCP)](docs/mcp.md) set up once for every provider,
-[dictation](docs/dictation.md) that turns speech into text on your own computer, and
-[images and files](docs/images-and-files.md) in any prompt.
+[dictation](docs/dictation.md) that turns speech into text on your own computer,
+[images and files](docs/images-and-files.md) in any prompt, and
+[the screen, mouse and keyboard](docs/computer-use.md) for any agent that needs a window.
 
 ## Your first feature in 5 minutes
 
@@ -418,6 +419,7 @@ pages.
 | [Tool servers (MCP)](docs/mcp.md) | Your own tool servers, signing in to one, and Arbor as a tool server for other programs |
 | [Schedules](docs/schedules.md) | Workflows, agents and questions on a timer |
 | [Images and files](docs/images-and-files.md) | Screenshots, PDFs and other files in a prompt |
+| [Using the computer](docs/computer-use.md) | Agents that see the screen and work the mouse and keyboard, on Linux and macOS |
 | [Dictation](docs/dictation.md) | Talking instead of typing, on your own computer |
 | [From your phone](docs/phone.md) | Switching it on, more than one computer, who gets in |
 | [The archive](docs/archive.md) | What is kept, searching, bringing a feature back |

@@ -26,10 +26,12 @@ mod x11 {
         if set("WAYLAND_DISPLAY")
             || std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind == "wayland")
         {
-            return Err("This is a Wayland session, which lets no program see the screen or \
+            return Err(
+                "This is a Wayland session, which lets no program see the screen or \
                         work the mouse for another. The computer can be used from an X11 \
                         session: the person chooses it where they sign in (\"Xorg\")."
-                .to_owned());
+                    .to_owned(),
+            );
         }
         if !set("DISPLAY") {
             return Err("There is no screen here: Arbor is running without a display.".to_owned());
@@ -47,7 +49,10 @@ mod x11 {
 
     pub(crate) fn size() -> Result<(u32, u32), String> {
         let (_, screen) = connect()?;
-        Ok((screen.width_in_pixels.into(), screen.height_in_pixels.into()))
+        Ok((
+            screen.width_in_pixels.into(),
+            screen.height_in_pixels.into(),
+        ))
     }
 
     pub(crate) fn capture() -> Result<Whole, String> {
@@ -66,7 +71,12 @@ mod x11 {
             .find(|format| format.depth == image.depth)
             .map(|format| usize::from(format.bits_per_pixel) / 8)
             .filter(|bytes| (3..=4).contains(bytes))
-            .ok_or_else(|| failed(format!("a screen of depth {} is not understood", image.depth)))?;
+            .ok_or_else(|| {
+                failed(format!(
+                    "a screen of depth {} is not understood",
+                    image.depth
+                ))
+            })?;
         // Where each colour is in a pixel, which the screen's own visual says.
         let visual = screen
             .allowed_depths
@@ -93,7 +103,11 @@ mod x11 {
             };
             rgb.extend(shifts.map(|shift| (value >> shift) as u8));
         }
-        Ok(Whole { width: width.into(), height: height.into(), rgb })
+        Ok(Whole {
+            width: width.into(),
+            height: height.into(),
+            rgb,
+        })
     }
 }
 
@@ -117,10 +131,12 @@ mod mac {
         if unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() } {
             return Ok(());
         }
-        Err("Arbor may not see this Mac's screen yet. The person has to allow it: System \
+        Err(
+            "Arbor may not see this Mac's screen yet. The person has to allow it: System \
              Settings, Privacy & Security, Screen & System Audio Recording, switch Arbor on, \
              then open Arbor again."
-            .to_owned())
+                .to_owned(),
+        )
     }
 
     pub(crate) fn size() -> Result<(u32, u32), String> {
@@ -139,31 +155,49 @@ mod mac {
             .output()
             .map_err(|error| failed(error.to_string()))?;
         if !taken.status.success() {
-            return Err(failed(String::from_utf8_lossy(&taken.stderr).trim().to_owned()));
+            return Err(failed(
+                String::from_utf8_lossy(&taken.stderr).trim().to_owned(),
+            ));
         }
         let opened = std::fs::File::open(&file).map_err(|error| failed(error.to_string()))?;
         let mut decoder = png::Decoder::new(std::io::BufReader::new(opened));
         // Eight bits a colour, whatever the screen keeps.
         decoder.set_transformations(png::Transformations::normalize_to_color8());
-        let mut reader = decoder.read_info().map_err(|error| failed(error.to_string()))?;
+        let mut reader = decoder
+            .read_info()
+            .map_err(|error| failed(error.to_string()))?;
         let size = reader
             .output_buffer_size()
             .ok_or_else(|| failed("it is too large".to_owned()))?;
         let mut pixels = vec![0; size];
-        let info = reader.next_frame(&mut pixels).map_err(|error| failed(error.to_string()))?;
+        let info = reader
+            .next_frame(&mut pixels)
+            .map_err(|error| failed(error.to_string()))?;
         pixels.truncate(info.buffer_size());
         let each = match info.color_type {
             png::ColorType::Rgb => 3,
             png::ColorType::Rgba => 4,
             png::ColorType::Grayscale => 1,
             png::ColorType::GrayscaleAlpha => 2,
-            png::ColorType::Indexed => return Err(failed("its colours are not understood".to_owned())),
+            png::ColorType::Indexed => {
+                return Err(failed("its colours are not understood".to_owned()));
+            }
         };
         let rgb = pixels
             .chunks_exact(each)
-            .flat_map(|pixel| if each < 3 { [pixel[0]; 3] } else { [pixel[0], pixel[1], pixel[2]] })
+            .flat_map(|pixel| {
+                if each < 3 {
+                    [pixel[0]; 3]
+                } else {
+                    [pixel[0], pixel[1], pixel[2]]
+                }
+            })
             .collect();
-        Ok(Whole { width: info.width, height: info.height, rgb })
+        Ok(Whole {
+            width: info.width,
+            height: info.height,
+            rgb,
+        })
     }
 }
 

@@ -603,6 +603,8 @@ export interface LocalTried {
   problem: string | null;
   /** Whether it called the tool it was offered. Null when it never got that far. */
   tools: boolean | null;
+  /** Whether it read the picture it was shown. Null when it never got that far. */
+  sees: boolean | null;
   tokens_per_second: number | null;
   /** Things worth knowing that do not stand in its way. */
   notes: string[];
@@ -628,6 +630,8 @@ export interface LocalModel {
   effort: string | null;
   /** Whether it used a tool when last tried; null until it has been. */
   tools: boolean | null;
+  /** Whether it read a picture when last tried; null until it has been. One that does can use the computer. */
+  sees: boolean | null;
   /** How many tasks its server is given at once. One beyond that waits its turn. */
   at_once: number;
   has_key: boolean;

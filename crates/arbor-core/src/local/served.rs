@@ -191,7 +191,7 @@ impl Connection {
     /// Call its tool `tool`: what it said, and whether that is a failure.
     pub async fn call(&mut self, tool: &str, arguments: Value) -> (String, bool) {
         let result = self.call_whole(tool, arguments).await;
-        (said(&result), result["isError"] == true)
+        (said(&result, None), result["isError"] == true)
     }
 
     /// Call its tool `tool` and return what it gave back as it gave it, pictures and all, for
@@ -444,15 +444,22 @@ fn start(
     })
 }
 
-/// What a tool gave back, as the model is told it.
-fn said(result: &Value) -> String {
+/// What a tool gave back, as the model is told it. With `shown`, its pictures are put there as
+/// data URLs, for a model that reads pictures to be shown after; without, they are left out.
+fn said(result: &Value, mut shown: Option<&mut Vec<String>>) -> String {
     let parts: Vec<String> = result["content"]
         .as_array()
         .into_iter()
         .flatten()
         .map(|part| match part["type"].as_str() {
             Some("text") => part["text"].as_str().unwrap_or_default().to_owned(),
-            Some("image") => "[an image, left out]".to_owned(),
+            Some("image") => match (&mut shown, part["mimeType"].as_str(), part["data"].as_str()) {
+                (Some(shown), Some(kind), Some(data)) => {
+                    shown.push(format!("data:{kind};base64,{data}"));
+                    "[an image, shown below]".to_owned()
+                }
+                _ => "[an image, left out]".to_owned(),
+            },
             Some("audio") => "[a sound recording, left out]".to_owned(),
             Some("resource") => match part["resource"]["text"].as_str() {
                 Some(text) => text.to_owned(),
@@ -1172,9 +1179,15 @@ impl Servers {
     }
 
     /// Call the tool at `at`, as [`Servers::find`] found it, with `arguments`: what it said,
-    /// and whether that is a failure. When the model looks tools up, it is offered this one
-    /// from now on.
-    pub async fn call(&mut self, at: usize, arguments: Value) -> (String, bool) {
+    /// and whether that is a failure. Pictures it gave back are put in `shown`, if there is
+    /// somewhere to put them: see [`said`]. When the model looks tools up, it is offered this
+    /// one from now on.
+    pub async fn call(
+        &mut self,
+        at: usize,
+        arguments: Value,
+        shown: Option<&mut Vec<String>>,
+    ) -> (String, bool) {
         let Some(tool) = self.tools.get(at) else {
             return ("There is no such tool.".to_owned(), true);
         };
@@ -1183,7 +1196,10 @@ impl Servers {
             self.used(at);
             self.offer();
         }
-        self.connections[server].call(&called, arguments).await
+        let result = self.connections[server]
+            .call_whole(&called, arguments)
+            .await;
+        (said(&result, shown), result["isError"] == true)
     }
 }
 
@@ -1467,7 +1483,9 @@ mod tests {
         // What the server asks of this end on the way is answered, and what it tells it, or
         // writes that is no message at all, is passed over. Its environment is what it was
         // given, and it runs in the folder.
-        let (said, failed) = servers.call(search.at, json!({ "text": "cats" })).await;
+        let (said, failed) = servers
+            .call(search.at, json!({ "text": "cats" }), None)
+            .await;
         assert!(!failed);
         assert_eq!(
             said,
@@ -1475,7 +1493,7 @@ mod tests {
         );
         let add = servers.find("mcp__notes__add_note", false).unwrap();
         assert_eq!(
-            servers.call(add.at, json!({ "text": "milk" })).await,
+            servers.call(add.at, json!({ "text": "milk" }), None).await,
             ("added: milk".to_owned(), false)
         );
         assert_eq!(
@@ -1484,16 +1502,29 @@ mod tests {
         );
         let fail = servers.find("mcp__notes__fail", false).unwrap();
         assert_eq!(
-            servers.call(fail.at, json!({})).await,
+            servers.call(fail.at, json!({}), None).await,
             ("no such note".to_owned(), true)
         );
         let picture = servers.find("mcp__notes__picture", false).unwrap();
         assert_eq!(
-            servers.call(picture.at, json!({})).await.0,
+            servers.call(picture.at, json!({}), None).await.0,
             "[an image, left out]\na cat"
         );
+        // A model that reads pictures is shown it instead.
+        let mut shown = Vec::new();
+        assert_eq!(
+            servers
+                .call(picture.at, json!({}), Some(&mut shown))
+                .await
+                .0,
+            "[an image, shown below]\na cat"
+        );
+        assert_eq!(shown, ["data:image/png;base64,AAAA"]);
         let shape = servers.find("mcp__notes__shape", false).unwrap();
-        assert_eq!(servers.call(shape.at, json!({})).await.0, r#"{"sides":3}"#);
+        assert_eq!(
+            servers.call(shape.at, json!({}), None).await.0,
+            r#"{"sides":3}"#
+        );
     }
 
     #[tokio::test]
@@ -1506,7 +1537,9 @@ mod tests {
         assert_eq!(names(&servers), ["mcp__tracker__create_issue"]);
         let found = servers.find("mcp__tracker__create_issue", false).unwrap();
         assert!(found.asks_first);
-        let (said, failed) = servers.call(found.at, json!({ "title": "Fix it" })).await;
+        let (said, failed) = servers
+            .call(found.at, json!({ "title": "Fix it" }), None)
+            .await;
         assert!(!failed);
         assert_eq!(said, r#"called create_issue with {"title":"Fix it"}"#);
         // What the server refuses is said, with its reason.
@@ -1587,7 +1620,12 @@ mod tests {
         );
         assert_eq!(servers.named(), ["notes"]);
         let search = servers.find("mcp__notes__search", false).unwrap();
-        assert!(!servers.call(search.at, json!({ "text": "x" })).await.1);
+        assert!(
+            !servers
+                .call(search.at, json!({ "text": "x" }), None)
+                .await
+                .1
+        );
 
         // One that stops while in use says so, then and every time after.
         let (mut connection, _) = Connection::open(
@@ -1824,7 +1862,7 @@ mod tests {
         // One called is used last, so another goes in its place.
         let first = kept[0].clone();
         let called = servers.find("mcp__tracker__tool_0", false).unwrap();
-        servers.call(called.at, json!({})).await;
+        servers.call(called.at, json!({}), None).await;
         let now = loaded(&servers);
         assert!(now.contains(&"mcp__tracker__tool_0".to_owned()));
         assert!(!now.contains(&first), "{now:?}");
@@ -1966,7 +2004,7 @@ mod tests {
         assert_eq!(names(&servers), [FIND]);
         let found = servers.find("tracker.close_issue", true).unwrap();
         assert_eq!(found.name, "mcp__tracker__close_issue");
-        let (said, failed) = servers.call(found.at, json!({ "title": "x" })).await;
+        let (said, failed) = servers.call(found.at, json!({ "title": "x" }), None).await;
         assert_eq!(
             (said.as_str(), failed),
             (r#"called close_issue with {"title":"x"}"#, false)

@@ -13,6 +13,8 @@ default = ["dictation"]
 dictation = ["dep:arbor-voice"]
 # OpenSSL built in, for a program that runs where there may be none: see `bench/build.sh`.
 vendored-tls = ["arbor-core/vendored-tls"]
+# Let agents use the computer this runs on: see `computer` in arbor-core.
+computer = ["arbor-core/computer"]
 
 [dependencies]
 anyhow = "1.0.105"

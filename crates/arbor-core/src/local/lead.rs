@@ -59,6 +59,9 @@ pub struct Model {
     pub at: Endpoint,
     pub strength: Strength,
     pub effort: Option<String>,
+    /// It reads pictures: it is shown those the person attaches and its tools give back, and
+    /// given the computer when Arbor has it.
+    pub sees: bool,
 }
 
 impl Model {
@@ -525,6 +528,7 @@ impl Conversation {
     /// again at every step, since what it found changes.
     fn tools(&self) -> Vec<Value> {
         let mut tools = worker::tool_definitions();
+        tools.extend(self.hands.computer());
         if let Some(arbor) = &self.arbor {
             tools.extend(arbor.tools.iter().cloned());
         }
@@ -543,10 +547,24 @@ impl Conversation {
         }
     }
 
-    /// Work on the person's message `text` until the model has answered it.
-    async fn turn(&mut self, text: String) -> TurnOutcome {
+    /// Work on the person's message `text`, with the `pictures` they attached as data URLs,
+    /// until the model has answered it.
+    async fn turn(&mut self, text: String, pictures: Vec<String>) -> TurnOutcome {
+        // What a turn cut short got back and did not show goes with it.
+        self.hands.pictures.clear();
+        let content = if pictures.is_empty() {
+            json!(text)
+        } else {
+            let mut parts = vec![json!({ "type": "text", "text": text })];
+            parts.extend(
+                pictures
+                    .into_iter()
+                    .map(|url| json!({ "type": "image_url", "image_url": { "url": url } })),
+            );
+            json!(parts)
+        };
         self.messages
-            .push(json!({ "role": "user", "content": text }));
+            .push(json!({ "role": "user", "content": content }));
         let steps = self.hands.limits.steps;
         let mut taken = 0;
         let mut repeated = (String::new(), 0u32);
@@ -605,6 +623,10 @@ impl Conversation {
                     "name": call.name,
                     "content": result,
                 }));
+                self.keep();
+            }
+            if !self.hands.pictures.is_empty() {
+                worker::show(&mut self.messages, std::mem::take(&mut self.hands.pictures));
                 self.keep();
             }
             worker::make_room(&mut self.messages, self.hands.limits.room);
@@ -796,6 +818,7 @@ async fn session(
     );
     hands.servers = servers;
     hands.attachments = spec.attachments.clone();
+    hands.sees = model.sees;
     // The person can change what it may do while it works, a turn under way included.
     let (permit, permitted) = watch::channel(spec.permission_mode);
     hands.repermitted = Some(permitted);
@@ -835,8 +858,21 @@ async fn session(
             },
         };
         // Only images are shown: a file that is not one is in the words already, as where it is
-        // kept, and is read from there like any other.
-        if !prompt.images.is_empty() {
+        // kept, and is read from there like any other. A model that does not read pictures is
+        // told only where they are kept.
+        let pictures: Vec<String> = prompt
+            .images
+            .iter()
+            .filter(|_| model.sees)
+            .filter_map(|image| {
+                Some(format!(
+                    "data:{};base64,{}",
+                    image.media_type,
+                    image.encoded().ok()?
+                ))
+            })
+            .collect();
+        if !prompt.images.is_empty() && !model.sees {
             say(AgentEvent::Notice {
                 level: NoticeLevel::Warn,
                 text: "A local lead is not shown images, so it was told only where they are kept."
@@ -856,7 +892,7 @@ async fn session(
                          to the model. Switch them back on and send it again."
                             .to_owned(),
                     ),
-                    false => conversation.turn(prompt.text).await,
+                    false => conversation.turn(prompt.text, pictures).await,
                 }
             };
             tokio::pin!(turn);
@@ -1024,6 +1060,7 @@ mod tests {
             },
             strength: Strength::Small,
             effort: None,
+            sees: false,
         };
         let http = super::super::chat::client().unwrap();
         let one = Lead::new(

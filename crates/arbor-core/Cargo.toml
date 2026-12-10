@@ -10,8 +10,12 @@ rust-version.workspace = true
 # Build OpenSSL into the program instead of using the system's. For a program that has to run
 # on a machine that may have none, such as the container a benchmark runs a task in.
 vendored-tls = ["reqwest/native-tls-vendored"]
+# Let agents see the screen and work the mouse and keyboard. For a build that runs where the
+# person sits: it needs the system's keyboard library on Linux, which a container has not got.
+computer = ["dep:arbor-computer"]
 
 [dependencies]
+arbor-computer = { version = "0.2.6", path = "../arbor-computer", optional = true }
 axum = "0.8.9"
 chrono = "0.4.45"
 croner = "5.0.1"

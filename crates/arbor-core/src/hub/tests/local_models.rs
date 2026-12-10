@@ -19,11 +19,13 @@ pub(super) fn local_draft(name: &str, url: &str) -> LocalDraft {
     }
 }
 
-/// What a model that works answers when it is tried: the tool call, and something to time.
+/// What a model that works answers when it is tried: the tool call, something to time, and a
+/// colour it does not see.
 pub(super) fn tried_well() -> Vec<Turn> {
     vec![
         Turn::calls(&[("report", json!({ "answer": "5" }))]),
         Turn::says("1 2 3 4 5 6 7 8 9 10"),
+        Turn::says("I cannot see pictures."),
     ]
 }
 
@@ -116,11 +118,15 @@ async fn a_local_model_is_set_up_tried_and_told_to_every_architect() {
     );
     let model = &tried.models[0];
     assert_eq!(
-        (model.problem.as_deref(), model.model.tools),
-        (None, Some(true))
+        (
+            model.problem.as_deref(),
+            model.model.tools,
+            model.model.sees
+        ),
+        (None, Some(true), Some(false))
     );
     assert!(model.has_key && model.on_this_computer && !model.trying);
-    assert_eq!(server.keys(), ["Bearer s3cret", "Bearer s3cret"]);
+    assert_eq!(server.keys(), ["Bearer s3cret"; 3]);
     // The person is shown what architects will be told of it.
     let brief = tried.brief.clone().unwrap();
     assert!(brief.contains("- `tiny` (stand-in), small"), "{brief}");
@@ -621,7 +627,7 @@ async fn a_task_handed_to_a_local_model_carries_the_tool_servers_that_are_switch
     assert!(told.contains("- called `search` of `notes`\n"), "{told}");
     // Its own four, and the tools of the server that is switched on. Not Arbor's own: a
     // worker hands nothing on.
-    let tools = offered(&server, 2);
+    let tools = offered(&server, 3);
     assert_eq!(tools[..4], ["run", "read", "write", "edit"]);
     assert!(
         tools[4..]
@@ -927,7 +933,7 @@ async fn a_schedule_runs_an_agent_on_a_local_model_and_refuses_what_it_would_ask
         run.steps
     );
     assert!(!f.dir.path().join("out.txt").exists());
-    let standing = server.asked()[2]["messages"][0]["content"]
+    let standing = server.asked()[3]["messages"][0]["content"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1190,6 +1196,7 @@ fn what_is_sent_about_local_models_has_the_shape_the_interface_expects() {
                 tried: Some(crate::local::find::Tried {
                     problem: None,
                     tools: Some(true),
+                    sees: Some(false),
                     tokens_per_second: Some(42),
                     notes: vec!["Slow.".into()],
                 }),
@@ -1216,10 +1223,10 @@ fn what_is_sent_about_local_models_has_the_shape_the_interface_expects() {
                 "models": [{
                     "id": 3, "name": "tiny", "url": "http://127.0.0.1:11434/v1", "model": "stand-in",
                     "enabled": true, "strength": "small", "tasks": "Git, and running the tests.",
-                    "effort": null, "tools": null, "at_once": 1,
+                    "effort": null, "tools": null, "sees": null, "at_once": 1,
                     "has_key": true, "on_this_computer": true, "checking": false, "problem": null,
                     "trying": false,
-                    "tried": { "problem": null, "tools": true, "tokens_per_second": 42, "notes": ["Slow."] },
+                    "tried": { "problem": null, "tools": true, "sees": false, "tokens_per_second": 42, "notes": ["Slow."] },
                 }],
                 "found": [{ "label": "Ollama", "url": "http://127.0.0.1:11434/v1",
                             "models": [{ "id": "qwen3:4b", "note": "4.0B", "elsewhere": false }] }],
