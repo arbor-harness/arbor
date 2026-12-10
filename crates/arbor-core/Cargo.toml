@@ -22,6 +22,7 @@ chrono = "0.4.45"
 croner = "5.0.1"
 getrandom = "0.4.3"
 hayro = "0.10"
+regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "stream"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }

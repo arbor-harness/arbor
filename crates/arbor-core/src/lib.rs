@@ -71,6 +71,7 @@ mod tools;
 pub mod transcript;
 pub mod tree;
 pub mod unattended;
+pub mod watch;
 mod wire;
 pub mod workflow;
 
