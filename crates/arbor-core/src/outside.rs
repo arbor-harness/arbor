@@ -23,8 +23,34 @@ pub const LAY_OUT: &str = "lay_out_work";
 /// How long one task may take before the architect is told the worker did not finish.
 pub const DEADLINE_SECS: u64 = 45 * 60;
 
-/// How many of a feature's outside workers may be at work at once.
+/// How many workers the architect of a feature may have at work this way at once.
 pub const AT_ONCE: usize = 4;
+
+/// How many helpers one worker or sub-agent may have at work at once.
+pub const UNDER_A_WORKER: usize = 2;
+
+/// How many there may be at work at once for one feature, whoever brought them in.
+pub const IN_ALL: usize = 8;
+
+/// How far below the architect such a worker may be: its worker's helper, and no further.
+pub const DEEPEST: usize = 2;
+
+/// What a worker the application runs is told about bringing in helpers of its own, on the
+/// `providers` that are ready for work.
+pub fn for_a_worker(providers: &[&str]) -> String {
+    let there: Vec<String> = providers.iter().map(|id| format!("`{id}`")).collect();
+    format!(
+        "Help of your own. Most tasks need none, and a helper starts knowing nothing. When a \
+         piece of your task is large, stands by itself and can be spelled out, you may hand it \
+         to a helper: call the {TOOL} tool of the arbor tools with `provider` (one of {}), with \
+         `model` unless its usual one will do, with a name for it in `worker`, and with a brief \
+         in `task` that is complete in itself. The call returns its report when it has \
+         finished. To have helpers work side by side, make the calls together: up to \
+         {UNDER_A_WORKER} at once. A helper brings in none of its own. Check what comes back \
+         before relying on it.",
+        there.join(", ")
+    )
+}
 
 /// What an architect is told about the workers of its team that run elsewhere, each with the
 /// provider it runs on as people call it. `None` when there are none.
@@ -386,6 +412,20 @@ pub fn own_id<'a>(worker: &str, id: &'a str) -> &'a str {
     id.strip_prefix(worker)
         .and_then(|rest| rest.strip_prefix(':'))
         .unwrap_or(id)
+}
+
+/// What a sub-agent of a CLI that lets sub-agents start none of their own is told about
+/// bringing in a helper through the application instead.
+pub fn for_a_sub_agent() -> String {
+    format!(
+        "Help of your own. Most tasks need none. When a piece of your task is large, stands by \
+         itself and can be spelled out, you may hand it to a helper: call the {TOOL} tool of the \
+         arbor tools (look it up by that name if it is not among your tools yet) with \
+         `provider` (your own, `claude`, or another), with `model` unless its usual one will \
+         do, with a name for it in `worker`, and with a brief in `task` that is complete in \
+         itself. To have helpers work side by side, make the calls together: up to \
+         {UNDER_A_WORKER} at once. A helper brings in none of its own."
+    )
 }
 
 #[cfg(test)]

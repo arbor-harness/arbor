@@ -39,7 +39,13 @@ changed this way.
 What to know before leaning on it:
 
 - The worker starts fresh for every task. It knows only what the architect writes in the task.
-- At most four run at once for one feature, and a task is given up after 45 minutes.
+- The architect has at most four at work at once, and a task is given up after 45 minutes.
+- A worker can bring in helpers of its own. A worker Arbor runs is given the same tool and told
+  how to use it. A sub-agent of the architect's own CLI, which that CLI lets start no
+  sub-agents itself, calls the tool too, and may name its own provider. Helpers show under
+  whoever brought them in. The caps: two helpers at once for each worker or sub-agent, eight
+  workers at once for a feature whoever brought them in, and a helper brings in none of its
+  own. When a worker finishes or is stopped, helpers it left at work are stopped with it.
 - With no model picked, the worker runs on the model its provider lists as the default.
 - Tool servers you added in Arbor are not yet passed to these workers.
 - "Runs on" is set in the feature's team, not in the New feature dialog: add the feature to the
