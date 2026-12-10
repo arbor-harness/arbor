@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/arbor-core", "crates/arbor-voice", "crates/arbor-server", "crates/arbor-tui", "desktop/src-tauri"]
+members = ["crates/arbor-core", "crates/arbor-computer", "crates/arbor-voice", "crates/arbor-server", "crates/arbor-tui", "desktop/src-tauri"]
 # Plain `cargo build` and `cargo test` leave the desktop window out: it needs the built
 # interface and, on Linux, WebKitGTK. Build it with `npm run tauri` in `desktop`.
-default-members = ["crates/arbor-core", "crates/arbor-voice", "crates/arbor-server", "crates/arbor-tui"]
+default-members = ["crates/arbor-core", "crates/arbor-computer", "crates/arbor-computer", "crates/arbor-voice", "crates/arbor-server", "crates/arbor-tui"]
 
 [workspace.package]
 version = "0.2.6"

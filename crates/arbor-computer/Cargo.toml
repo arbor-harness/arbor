@@ -1,0 +1,18 @@
+[package]
+name = "arbor-computer"
+description = "Seeing the screen and working the mouse and keyboard, for agents that use the computer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+enigo = "0.6.1"
+png = "0.18.1"
+serde_json = "1.0.154"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11rb = "0.13"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tempfile = "3.27.0"
