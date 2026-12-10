@@ -151,6 +151,11 @@ pub enum Command {
     SetBrowser {
         on: bool,
     },
+    /// Let agents see the screen and work the mouse and keyboard, or stop letting them: see
+    /// [`Snapshot::computer`]. It holds from the next call of the tool on.
+    SetComputer {
+        on: bool,
+    },
     /// Bring what a feature committed in its own copy of the project into the project, by
     /// merging the copy's branch into the branch checked out there.
     MergeCopy {
@@ -480,6 +485,10 @@ pub enum Change {
     Archiving {
         after_days: Option<u32>,
     },
+    /// Whether agents may now use the computer: see [`Snapshot::computer`].
+    Computer {
+        on: bool,
+    },
     /// Whether agents are now let into the person's browser: see [`Snapshot::browser`].
     Browser {
         on: bool,
@@ -785,6 +794,10 @@ pub struct Snapshot {
     /// CLI has a way to.
     #[serde(default)]
     pub browser: bool,
+    /// Whether agents may see the screen and work the mouse and keyboard. `None` where this
+    /// build of Arbor cannot do that at all, and there is nothing to switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<bool>,
 }
 
 /// The room left on the disk the board and the agents' history are kept on.
@@ -2084,6 +2097,13 @@ impl State {
                     self.board.browser = on;
                     self.board_dirty = true;
                     self.outbox.push(Change::Browser { on });
+                }
+            }
+            Command::SetComputer { on } => {
+                if self.board.computer != on {
+                    self.board.computer = on;
+                    self.board_dirty = true;
+                    self.outbox.push(Change::Computer { on });
                 }
             }
             Command::SetArchiveAfter { days } => {
@@ -4872,6 +4892,12 @@ impl State {
             layout::TOOL => self.lay_out(caller, arguments),
             local::TOOL => return self.local_task(caller, arguments, call.reply),
             #[cfg(feature = "computer")]
+            arbor_computer::NAME if !self.board.computer => ToolReply::error(
+                "The person has not let agents use the computer. They switch it on in Arbor's \
+                 settings, under \"Computer use\"; say so if the task needs it."
+                    .to_owned(),
+            ),
+            #[cfg(feature = "computer")]
             arbor_computer::NAME => {
                 // It takes as long as the screen does, so it is not waited for here.
                 let (arguments, reply) = (call.arguments, call.reply);
@@ -6621,6 +6647,7 @@ impl State {
             disk: self.disk,
             archive_after_days: self.board.archive_after_days(),
             browser: self.board.browser,
+            computer: cfg!(feature = "computer").then_some(self.board.computer),
         }
     }
 
@@ -10192,6 +10219,29 @@ mod tests {
             })
             .await
         }
+    }
+
+    #[cfg(feature = "computer")]
+    #[tokio::test]
+    async fn agents_use_the_computer_only_once_the_person_says_so() {
+        let mut f = fixture();
+        let server = outside_of(&mut f, true).await;
+        assert_eq!(f.hub.snapshot().await.unwrap().computer, Some(false));
+        // Nothing is asked of the screen: the arguments are wrong, and that is said first.
+        let refused = call_tool(&server, "computer", json!({})).await.unwrap_err();
+        assert!(
+            refused.contains("has not let agents use the computer"),
+            "{refused}"
+        );
+
+        let said: Command = serde_json::from_value(json!({"type": "set_computer", "on": true}))
+            .expect("what the window sends");
+        f.hub.command(said);
+        f.next(|change| matches!(change, Change::Computer { on: true }).then_some(()))
+            .await;
+        assert_eq!(f.hub.snapshot().await.unwrap().computer, Some(true));
+        let let_in = call_tool(&server, "computer", json!({})).await.unwrap_err();
+        assert!(let_in.contains("`action` is missing"), "{let_in}");
     }
 
     #[tokio::test]

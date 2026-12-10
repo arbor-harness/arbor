@@ -551,6 +551,10 @@ pub struct Board {
     /// see [`crate::AgentSpec::browser`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub browser: bool,
+    /// The person lets agents see the screen and work the mouse and keyboard: the `computer`
+    /// tool, where this build of Arbor has it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub computer: bool,
     #[serde(default)]
     next_id: u64,
     #[serde(default)]
