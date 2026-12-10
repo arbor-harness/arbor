@@ -246,6 +246,7 @@ function ModelRow({ model, onEdit }: { model: LocalModel; onEdit(): void }) {
           <span className="dot dot-waiting" />
           <span>
             <b>It works.</b> It used the tool it was offered{tried.tokens_per_second ? `, and writes about ${tried.tokens_per_second} tokens a second` : ''}.
+            {tried.sees ? ' It reads pictures, so it can use the computer.' : tried.sees === false ? ' It did not read the picture it was shown, so it cannot use the computer.' : ''}
           </span>
         </p>
       ) : (
@@ -254,6 +255,7 @@ function ModelRow({ model, onEdit }: { model: LocalModel; onEdit(): void }) {
           <span>
             It is there.{' '}
             {model.tools ? 'It used tools when it was last tried.' : 'It has not been tried yet.'}{' '}
+            {model.sees ? 'It reads pictures, so it can use the computer. ' : ''}
             <button type="button" className="link" onClick={() => send({ type: 'try_local_model', id: model.id })}>
               Try it now
             </button>

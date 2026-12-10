@@ -70,6 +70,8 @@ pub struct Tried {
     pub problem: Option<String>,
     /// Whether it called the tool it was offered. `None` when it never got that far.
     pub tools: Option<bool>,
+    /// Whether it read the picture it was shown. `None` when it never got that far.
+    pub sees: Option<bool>,
     /// How fast it writes, in tokens a second, when its server says how much it wrote.
     pub tokens_per_second: Option<u32>,
     /// Things worth knowing that do not stand in its way.
@@ -269,6 +271,7 @@ pub async fn try_model(http: &Client, at: &Endpoint, effort: Option<&str>) -> Tr
     let mut tried = Tried {
         problem: None,
         tools: None,
+        sees: None,
         tokens_per_second: None,
         notes: Vec::new(),
     };
@@ -379,7 +382,39 @@ pub async fn try_model(http: &Client, at: &Endpoint, effort: Option<&str>) -> Tr
              \"Context length\" in Ollama's settings to 16,000 or more."
         ));
     }
+    tried.sees = Some(sees(http, at, effort).await);
     tried
+}
+
+/// A small square of plain red, as a PNG in base64: what a model is shown to find out whether
+/// it reads pictures.
+const RED: &str = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAAgEsIty/dMYyQi+hcEKLNO+FgEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGBywI6LQEAwyG+sAAAAABJRU5ErkJggg==";
+
+/// Whether the model at `at` reads a picture: it is shown a red square and asked its colour. A
+/// server that will not take the picture, or a wrong answer, is a no.
+async fn sees(http: &Client, at: &Endpoint, effort: Option<&str>) -> bool {
+    let question = [json!({
+        "role": "user",
+        "content": [
+            { "type": "text", "text": "What colour is this picture? Answer in one word." },
+            { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{RED}") } },
+        ],
+    })];
+    let ask = Ask {
+        messages: &question,
+        tools: &[],
+        most_tokens: 1_024,
+        effort,
+        plain: false,
+    };
+    matches!(
+        tokio::time::timeout(TRY, chat::complete(http, at, ask, &mut |_| {})).await,
+        Ok(Ok(reply)) if reply
+            .text
+            .to_lowercase()
+            .split(|c: char| !c.is_alphabetic())
+            .any(|word| word == "red")
+    )
 }
 
 /// How much room the model's server has given it, in tokens, when the server says. Only
@@ -554,6 +589,8 @@ mod tests {
         assert_eq!(asked[0]["tools"][0]["function"]["name"], "report");
         assert_eq!(asked[0]["reasoning_effort"], "low");
         assert!(asked[1].get("tools").is_none());
+        // Its server had nothing to say to the picture: it is taken not to see.
+        assert_eq!(tried.sees, Some(false));
 
         // Offered the tool, it answered in words.
         let server = stand_in::serve(vec![Turn::says("The answer is 5.")]);
@@ -582,6 +619,53 @@ mod tests {
             tried.problem.as_deref(),
             Some("out of memory (the server answered 500)")
         );
+    }
+
+    #[tokio::test]
+    async fn trying_a_model_says_whether_it_reads_pictures() {
+        let http = chat::client().unwrap();
+        let works = || {
+            vec![
+                Turn::calls(&[("report", json!({ "answer": "5" }))]),
+                Turn::says("1 2 3 4 5 6 7 8 9 10"),
+            ]
+        };
+
+        let mut turns = works();
+        turns.push(Turn::says("Red."));
+        let server = stand_in::serve(turns);
+        let tried = try_model(&http, &server.endpoint(), None).await;
+        assert_eq!((tried.problem.as_deref(), tried.sees), (None, Some(true)));
+        let shown = &server.asked()[2]["messages"][0]["content"];
+        assert_eq!(shown[0]["type"], "text");
+        assert!(
+            shown[1]["image_url"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,iVBOR")
+        );
+
+        // It answered, but not with the colour.
+        let mut turns = works();
+        turns.push(Turn::says("It is a blue square."));
+        let server = stand_in::serve(turns);
+        let tried = try_model(&http, &server.endpoint(), None).await;
+        assert_eq!((tried.problem.as_deref(), tried.sees), (None, Some(false)));
+
+        // Its server will not take pictures: the model still works, without the computer.
+        let mut turns = works();
+        turns.push(Turn::Fails(
+            400,
+            r#"{"error":{"message":"this model does not support images"}}"#.into(),
+        ));
+        let server = stand_in::serve(turns);
+        let tried = try_model(&http, &server.endpoint(), None).await;
+        assert_eq!((tried.problem.as_deref(), tried.tools), (None, Some(true)));
+        assert_eq!(tried.sees, Some(false));
+
+        // One that was never asked has not been tried for it.
+        let server = stand_in::serve(vec![Turn::says("The answer is 5.")]);
+        assert_eq!(try_model(&http, &server.endpoint(), None).await.sees, None);
     }
 
     #[tokio::test]

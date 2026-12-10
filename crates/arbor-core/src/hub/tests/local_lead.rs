@@ -130,7 +130,7 @@ async fn a_feature_led_by_a_local_model_hands_work_to_a_local_worker_and_carries
         "{shown}"
     );
     // It was offered its own four tools and four of Arbor's, and told of its worker.
-    let asked = &boss.asked()[2];
+    let asked = &boss.asked()[3];
     let mut tools: Vec<&str> = asked["tools"]
         .as_array()
         .unwrap()
@@ -268,7 +268,7 @@ async fn a_local_lead_is_given_the_persons_tool_servers_after_arbors_own() {
     .await;
 
     // Its own four tools, then Arbor's, then those of the server that is switched on.
-    let tools = offered(&boss, 2);
+    let tools = offered(&boss, 3);
     assert_eq!(tools[..4], ["run", "read", "write", "edit"]);
     let theirs = tools
         .iter()
@@ -289,7 +289,7 @@ async fn a_local_lead_is_given_the_persons_tool_servers_after_arbors_own() {
             .all(|tool| tool.starts_with("mcp__notes__")),
         "{tools:?}"
     );
-    let standing = boss.asked()[2]["messages"][0]["content"]
+    let standing = boss.asked()[3]["messages"][0]["content"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -636,7 +636,7 @@ async fn library_agents_in_a_team_a_local_model_leads_are_its_workers() {
         "{shown}"
     );
     // The reviewer was asked on the lead's own model, as a worker and not as the lead.
-    let reviewer = &boss.asked()[4];
+    let reviewer = &boss.asked()[5];
     assert_eq!(reviewer["messages"][1]["content"], "Review it.");
 }
 

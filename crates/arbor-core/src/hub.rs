@@ -1429,6 +1429,12 @@ fn tool_specs(outside: bool) -> Vec<ToolSpec> {
             }),
         },
     ];
+    #[cfg(feature = "computer")]
+    specs.push(ToolSpec {
+        name: arbor_computer::NAME,
+        description: arbor_computer::DESCRIPTION,
+        input: arbor_computer::schema(),
+    });
     specs.extend(setup_tools::specs());
     if outside {
         // What belongs to a feature's own agents: its notes, its local helpers and its layout.
@@ -4865,6 +4871,18 @@ impl State {
             outside::TOOL => return self.hand_to_worker(caller, arguments, call.reply),
             layout::TOOL => self.lay_out(caller, arguments),
             local::TOOL => return self.local_task(caller, arguments, call.reply),
+            #[cfg(feature = "computer")]
+            arbor_computer::NAME => {
+                // It takes as long as the screen does, so it is not waited for here.
+                let (arguments, reply) = (call.arguments, call.reply);
+                tokio::task::spawn_blocking(move || {
+                    let _ = reply.send(match arbor_computer::run(&arguments) {
+                        Ok(shot) => ToolReply::shown(shot.told(), &shot.png),
+                        Err(why) => ToolReply::error(why),
+                    });
+                });
+                return;
+            }
             "add_feature" | "update_feature" | "move_feature" | "message_feature"
                 if !caller.may_ask =>
             {

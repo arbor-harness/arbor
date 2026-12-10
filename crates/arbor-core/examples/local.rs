@@ -16,6 +16,7 @@
 //! `--mode default|accept-edits|plan|bypass`, `--allow` or `--deny` (how to answer when the
 //! worker asks; without either it is refused), `--effort LEVEL` (how hard to think, in the
 //! server's words), `--capable` (the limits of a capable model rather than a small one),
+//! `--sees` (it reads pictures, so with the `computer` feature it may use the computer),
 //! `--try` (find out whether the model uses tools and how fast it is), `--brief` (print what an
 //! architect is told about such a model).
 
@@ -37,6 +38,7 @@ async fn main() {
     let mut mode = PermissionMode::Default;
     let mut answer = false;
     let mut strength = Strength::Small;
+    let mut sees = false;
     let (mut try_it, mut brief) = (false, false);
     let mut task = None;
 
@@ -63,6 +65,7 @@ async fn main() {
             "--allow" => answer = true,
             "--deny" => answer = false,
             "--capable" => strength = Strength::Capable,
+            "--sees" => sees = true,
             "--try" => try_it = true,
             "--brief" => brief = true,
             flag if flag.starts_with("--") => usage(&format!("unknown option {flag}")),
@@ -106,6 +109,7 @@ async fn main() {
             tasks: String::new(),
             effort: effort.clone(),
             tools: None,
+            sees: None,
             at_once: 1,
         };
         println!(
@@ -157,6 +161,7 @@ async fn main() {
         servers: Vec::new(),
         without: Vec::new(),
         attachments: None,
+        sees,
     };
     let printing = tokio::spawn(async move {
         while let Some(event) = events.recv().await {
@@ -198,7 +203,7 @@ fn print_server(server: &find::Found) {
 fn usage(problem: &str) -> ! {
     eprintln!(
         "{problem}\nusage: local [--url ADDRESS] [--model NAME] [--key KEY] [--cwd DIR] \
-         [--mode default|accept-edits|plan|bypass] [--allow|--deny] [--effort LEVEL] [--capable] \
+         [--mode default|accept-edits|plan|bypass] [--allow|--deny] [--effort LEVEL] [--capable] [--sees] \
          [--try] [--brief] [TASK]"
     );
     std::process::exit(2);

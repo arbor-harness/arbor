@@ -20,7 +20,7 @@ default = ["dictation"]
 dictation = ["dep:arbor-voice"]
 
 [dependencies]
-arbor-core = { version = "0.2.6", path = "../../crates/arbor-core" }
+arbor-core = { version = "0.2.6", path = "../../crates/arbor-core", features = ["computer"] }
 arbor-server = { version = "0.2.6", path = "../../crates/arbor-server", default-features = false }
 arbor-voice = { version = "0.2.6", path = "../../crates/arbor-voice", optional = true }
 if-addrs = "0.15.0"

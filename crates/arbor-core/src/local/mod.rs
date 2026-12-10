@@ -66,6 +66,10 @@ pub struct LocalModel {
     /// that does not cannot run a command or open a file, and is given no tasks.
     #[serde(default)]
     pub tools: Option<bool>,
+    /// Whether it read a picture when it was last tried. `None` until it has been tried. One
+    /// that does is given the computer: it is shown the screen, and works the mouse and keys.
+    #[serde(default)]
+    pub sees: Option<bool>,
     /// How many tasks its server is given at once. The tasks of every model at that server
     /// count, and one handed over beyond that waits its turn.
     #[serde(default = "one")]
@@ -180,9 +184,11 @@ impl LocalDraft {
         // Checked by `problem` before anything is settled.
         let url = address(&self.url).unwrap_or_else(|_| self.url.trim().to_owned());
         let model = self.model.trim().to_owned();
-        let tools = was
-            .filter(|was| was.url == url && was.model == model)
-            .and_then(|was| was.tools);
+        let same = was.filter(|was| was.url == url && was.model == model);
+        let (tools, sees) = (
+            same.and_then(|was| was.tools),
+            same.and_then(|was| was.sees),
+        );
         LocalModel {
             id,
             name: self.name.trim().to_owned(),
@@ -198,6 +204,7 @@ impl LocalDraft {
                 .filter(|effort| !effort.is_empty())
                 .map(str::to_owned),
             tools,
+            sees,
             at_once: self.at_once,
         }
     }
@@ -616,6 +623,7 @@ mod tests {
             tasks: tasks.into(),
             effort: None,
             tools: None,
+            sees: None,
             at_once: 1,
         }
     }
