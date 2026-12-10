@@ -1035,6 +1035,7 @@ impl Hub {
             sign_ins: HashMap::new(),
             next_sign_in: 0,
             usage: Vec::new(),
+            spent: Vec::new(),
             warnings,
             seq: 0,
             generation,
@@ -1692,6 +1693,9 @@ struct Tracked {
     sent_revisions: Vec<u64>,
     /// Whether these agents are to be started again for a change of model, effort or provider.
     switch: Switch,
+    /// Whether they are being started again because a usage limit cut their turn off, and so
+    /// are to be told to go on with it once they are back.
+    carry_on: bool,
     /// Since when they have had nothing under way with that still to do.
     quiet_since: Option<Instant>,
     /// For a chat: since when nothing has been said in it, as far as has been noticed.
@@ -1726,6 +1730,7 @@ impl Tracked {
             sent: None,
             sent_revisions: Vec::new(),
             switch: Switch::No,
+            carry_on: false,
             quiet_since: None,
             chat_idle_since: None,
             held: Vec::new(),
@@ -1786,6 +1791,20 @@ enum Switch {
     Stopping,
 }
 
+/// A model that ran into its usage limit, or with no model every model of a provider.
+struct Spent {
+    provider: String,
+    model: Option<String>,
+    until_ms: u64,
+}
+
+/// What an architect is told once it runs on something else because a usage limit cut it off.
+const CARRY_ON: &str = "[Sent automatically by Arbor, not typed by the person.] Your last turn \
+    was cut off because what you ran on had reached its usage limit. Arbor has moved you to \
+    another model, and nothing you had finished is lost: it is in this conversation and on \
+    disk. Look at the state of the files first, then carry on from where it stopped. Do not \
+    start the work over, and do not wait to be asked.";
+
 struct State {
     config: HubConfig,
     board: Board,
@@ -1801,6 +1820,8 @@ struct State {
     sign_ins: HashMap<String, (u64, signin::Running)>,
     next_sign_in: u64,
     usage: Vec<UsageView>,
+    /// What has run into its usage limit, and is not tried again until it has room.
+    spent: Vec<Spent>,
     warnings: Vec<String>,
     seq: u64,
     generation: u64,
@@ -3241,6 +3262,7 @@ impl State {
             // terminals pick up where they left off.
             (true, Some(mut previous)) if run.is_live() => {
                 let switched = previous.switch == Switch::Stopping;
+                let carry_on = switched && previous.carry_on;
                 let held = std::mem::take(&mut previous.held);
                 // Its architect laid the work out, and is told that this is now how it is.
                 let laid_out = std::mem::take(&mut previous.laid_out)
@@ -3289,6 +3311,13 @@ impl State {
                             "The agents are back, as the team the architect laid out. Arbor \
                              told it to carry on with the work under that. The conversation \
                              carries on from where it was.",
+                        );
+                    }
+                    None if carry_on => {
+                        run.remind(
+                            CARRY_ON,
+                            "The agents are back, on what has room. Arbor told the architect \
+                             to carry on from where the limit cut it off.",
                         );
                     }
                     None if switched => run.notice(
@@ -3746,6 +3775,7 @@ impl State {
         };
         tracked.dirty = true;
         let mut signed_out = false;
+        let mut limited = false;
         match &event {
             AgentEvent::TurnStarted => tracked.working_since_ms = Some(now_ms()),
             AgentEvent::ToolCall {
@@ -3764,6 +3794,15 @@ impl State {
                 tracked.working_since_ms = None;
                 signed_out =
                     matches!(&turn.outcome, TurnOutcome::Failed(why) if is_about_signing_in(why));
+                let rejected = tracked
+                    .run
+                    .rate_limit
+                    .as_ref()
+                    .is_some_and(|limit| limit.status.as_deref() == Some("rejected"));
+                limited = matches!(
+                    &turn.outcome,
+                    TurnOutcome::Failed(why) if rejected || is_about_a_limit(why)
+                );
             }
             AgentEvent::Exited { .. } => {
                 tracked.working_since_ms = None;
@@ -3881,6 +3920,9 @@ impl State {
             }
             self.keep_card(card);
             self.notify(NoticeLevel::Error, &why);
+        }
+        if limited {
+            self.limit_reached(card);
         }
         if signed_out {
             // The CLI's sign-in ran out since it was last asked. Looking again is what turns
@@ -4320,6 +4362,166 @@ impl State {
             tracked.quiet_since = None;
         }
         self.keep_card(id);
+    }
+
+    /// The turn of the feature `id` failed because what its architect runs on has reached its
+    /// usage limit. The feature is moved to what still has room, and its architect told to go
+    /// on with the work: another model of the same provider while only the model is out,
+    /// and otherwise another provider, an account of the same CLI before a different one.
+    fn limit_reached(&mut self, id: u64) {
+        /// How long something is left alone when its provider does not say when it resets.
+        const UNKNOWN_MS: u64 = 60 * 60 * 1000;
+        let Some(card) = self.board.card(id) else {
+            return;
+        };
+        let from = card.team.provider.clone();
+        let model = card.team.architect_model.clone();
+        let effort = card.team.architect_effort.clone();
+        // Agents already on their way to something else are not moved a second time.
+        let Some(tracked) = self.runs.get_mut(&id) else {
+            return;
+        };
+        if tracked.provider != from || tracked.switch != Switch::No {
+            return;
+        }
+        // What the provider said of its limit has been acted on, and is not news next turn.
+        tracked.run.rate_limit = None;
+        let now = now_ms();
+        self.spent.retain(|spent| spent.until_ms > now);
+        let models = self
+            .providers
+            .iter()
+            .find(|known| known.id == from)
+            .map(|known| known.models.clone())
+            .unwrap_or_default();
+        let is = |choice: &crate::agent::ModelChoice, name: &str| {
+            choice.id == name || choice.resolved.as_deref() == Some(name)
+        };
+        let current = match &model {
+            Some(name) => models.iter().find(|choice| is(choice, name)),
+            None => models.iter().find(|choice| choice.default),
+        };
+        let out = |spent: &[Spent], choice: &crate::agent::ModelChoice| {
+            spent.iter().any(|spent| {
+                spent.provider == from && spent.model.as_deref().is_none_or(|name| is(choice, name))
+            })
+        };
+        // The whole subscription is out if the provider says so, or if this is the second of
+        // its models to run into a limit: one limit on one model is believed, two are not.
+        let full = self.full_until(&from, now);
+        let second = self.spent.iter().any(|spent| {
+            spent.provider == from
+                && current.is_none_or(|choice| !out(std::slice::from_ref(spent), choice))
+        });
+        let whole = full.is_some() || second || current.is_none();
+        self.spent.push(Spent {
+            provider: from.clone(),
+            model: current.filter(|_| !whole).map(|choice| choice.id.clone()),
+            until_ms: full.unwrap_or(now + UNKNOWN_MS),
+        });
+        let label = self.label_of(&from);
+        let what = match current {
+            Some(choice) if !whole => format!("{} on {label}", choice.label),
+            _ => label,
+        };
+
+        // The provider's usual model first, then the others in the order it lists them.
+        let next = models
+            .iter()
+            .filter(|choice| !out(&self.spent, choice))
+            .min_by_key(|choice| !choice.default)
+            .cloned();
+        if let Some(next) = next {
+            let effort = effort.filter(|effort| next.efforts.contains(effort));
+            let live = self
+                .provider(&from)
+                .is_some_and(|provider| provider.switches_live());
+            if let Some(tracked) = self.runs.get_mut(&id) {
+                tracked.run.notice(
+                    NoticeLevel::Warn,
+                    &format!(
+                        "{what} has reached its usage limit, so Arbor carries on with {}.",
+                        next.label
+                    ),
+                );
+            }
+            self.set_agent_model(id, None, Some(next.id), effort);
+            if let Some(tracked) = self.runs.get_mut(&id) {
+                if tracked.switch == Switch::Pending {
+                    tracked.carry_on = true;
+                } else if live {
+                    tracked.run.remind(
+                        CARRY_ON,
+                        "Arbor told the architect to carry on from where the limit cut it off.",
+                    );
+                }
+            }
+            return;
+        }
+
+        let room = |known: &&ProviderInfo| {
+            known.id != from
+                && known.id != crate::local::PROVIDER
+                && known.status == crate::agent::ProviderStatus::Ready
+                && self.full_until(&known.id, now).is_none()
+                && !self
+                    .spent
+                    .iter()
+                    .any(|spent| spent.provider == known.id && spent.model.is_none())
+        };
+        let other = self
+            .providers
+            .iter()
+            .filter(room)
+            .min_by_key(|known| !self.same_kind(&from, &known.id))
+            .map(|known| known.id.clone());
+        let Some(tracked) = self.runs.get_mut(&id) else {
+            return;
+        };
+        tracked.dirty = true;
+        let Some(to) = other else {
+            return tracked.run.notice(
+                NoticeLevel::Warn,
+                &format!(
+                    "{what} has reached its usage limit, and nothing else that is signed in to \
+                     has room. Continue this feature once the limit has reset, or choose what \
+                     it is to run on."
+                ),
+            );
+        };
+        tracked.run.notice(
+            NoticeLevel::Warn,
+            &format!("{what} has reached its usage limit, so Arbor carries on elsewhere."),
+        );
+        // Another account of the same CLI has the same models. A different CLI has its own.
+        let same = self.same_kind(&from, &to);
+        self.set_provider(id, &to, model.filter(|_| same), effort.filter(|_| same));
+        if let Some(tracked) = self.runs.get_mut(&id) {
+            tracked.carry_on = tracked.switch == Switch::Pending;
+        }
+    }
+
+    /// Until when, in milliseconds, `provider` has nothing left for any of its models, going
+    /// by the limits it last reported. `None` if it has room as far as is known.
+    fn full_until(&self, provider: &str, now: u64) -> Option<u64> {
+        let usage = self.usage.iter().find(|known| known.provider == provider)?;
+        usage
+            .rate_limit
+            .windows
+            .iter()
+            // A limit on one model, or on one group of them, leaves the rest with room.
+            .filter(|window| {
+                window.group.is_none()
+                    && window.label.is_none()
+                    && window.name != "seven_day_overage_included"
+                    && window.utilization.is_some_and(|used| used >= 0.999)
+            })
+            .map(|window| match window.resets_at {
+                Some(at) => (at.max(0) as u64).saturating_mul(1000),
+                None => now + 60 * 60 * 1000,
+            })
+            .filter(|until| *until > now)
+            .max()
     }
 
     /// Between events: agents that are to be started again for a change of model, and have
@@ -6859,6 +7061,22 @@ fn unchecked(provider: &dyn Provider) -> ProviderInfo {
     info
 }
 
+/// Whether a turn failed because the subscription, or the model's share of it, is used up,
+/// going by what the CLI said. Being asked to slow down for a moment is not that.
+fn is_about_a_limit(why: &str) -> bool {
+    let why = why.to_lowercase();
+    let has = |signs: &[&str]| signs.iter().any(|sign| why.contains(sign));
+    if has(&["rate limit", "rate_limit"]) && !has(&["usage", "quota"]) {
+        return false;
+    }
+    has(&[
+        "quota",
+        "resource_exhausted",
+        "exhausted your",
+        "out of credits",
+    ]) || (why.contains("limit") && has(&["hit your", "usage", "reached", "exceeded"]))
+}
+
 /// Whether a turn failed because the CLI is not signed in, going by what it said.
 fn is_about_signing_in(why: &str) -> bool {
     let why = why.to_lowercase();
@@ -7102,6 +7320,20 @@ mod tests {
             Box::pin(async move {
                 info.status = crate::agent::ProviderStatus::Ready;
                 info.account = Some(format!("{name} subscription"));
+                // The first has two models to choose from, the second only its usual one.
+                if name == "claude" {
+                    let model = |id: &str, default| crate::agent::ModelChoice {
+                        id: id.into(),
+                        label: id.into(),
+                        note: None,
+                        default,
+                        delegates: true,
+                        resolved: None,
+                        efforts: Vec::new(),
+                        default_effort: None,
+                    };
+                    info.models = vec![model("big", false), model("usual", true)];
+                }
                 info
             })
         }
@@ -7229,6 +7461,7 @@ mod tests {
             };
             let copy_of = spec.resume.clone().filter(|_| spec.fork);
             let name = self.name;
+            let mut model = spec.model.clone();
             // An agent whose standing instructions say so never finishes, whatever it is asked.
             let stuck_by_instructions = spec
                 .instructions
@@ -7260,12 +7493,31 @@ mod tests {
                     }));
                 };
                 let mut turn = 0;
+                let mut all_out = false;
                 while let Some(command) = inbox.recv().await {
                     match command {
                         AgentCommand::Prompt(Prompt { text, images }) => {
                             turn += 1;
                             say(AgentEvent::TurnStarted);
                             tokio::time::sleep(THINKING).await;
+                            // Its big model has a limit of its own, and so has the whole of
+                            // the first provider's subscription.
+                            let model_out =
+                                text.contains("hits its limit") && model.as_deref() == Some("big");
+                            all_out |= text.contains("subscription runs out") && name == "claude";
+                            if model_out || all_out {
+                                say(AgentEvent::TurnFinished(TurnSummary {
+                                    outcome: TurnOutcome::Failed(
+                                        "You've hit your limit · resets 3pm".into(),
+                                    ),
+                                    duration_ms: Some(1),
+                                    session_cost_usd: None,
+                                    input_tokens: 1,
+                                    output_tokens: 0,
+                                    cache_read_tokens: 0,
+                                }));
+                                continue;
+                            }
                             if let Some(original) = &copy_of {
                                 // A copy made to answer a question from another session.
                                 say(AgentEvent::Text {
@@ -7471,7 +7723,10 @@ mod tests {
                         }
                         AgentCommand::Interrupt => {}
                         // It says what it now runs on, as it did when it started.
-                        AgentCommand::SetModel { model, .. } => started(model),
+                        AgentCommand::SetModel { model: to, .. } => {
+                            model = to.clone();
+                            started(to);
+                        }
                         AgentCommand::SetPermissionMode(mode) => say(AgentEvent::Notice {
                             level: NoticeLevel::Info,
                             text: format!("The CLI was told: {mode:?}."),
@@ -8690,6 +8945,78 @@ mod tests {
     fn noticed(said: &[Entry], part: &str) -> bool {
         said.iter()
             .any(|entry| matches!(entry, Entry::Notice { text, .. } if text.contains(part)))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_architect_whose_model_hits_its_limit_carries_on_with_another() {
+        let mut f = fixture();
+        f.providers_ready().await;
+        let mut draft = draft("Add search");
+        draft.description = "This hits its limit.".into();
+        draft.team.architect_model = Some("big".into());
+        f.hub.command(Command::CreateCard { draft, start: true });
+        let card = f.card_in(Column::Review).await;
+        // The work was gone on with, on the provider's usual model, without a new agent.
+        f.told(card.id, "Arbor told the architect to carry on")
+            .await;
+        f.run_where(|run| run.status == RunStatus::Idle).await;
+        let said = f.root_entries(card.id).await;
+        assert!(noticed(
+            &said,
+            "big on Fake has reached its usage limit, so Arbor carries on with usual."
+        ));
+        assert!(said.iter().any(|entry| {
+            matches!(entry, Entry::Text { text, .. } if text.starts_with("Done: [Sent automatically"))
+        }));
+        let saved = f.hub.snapshot().await.unwrap().cards[0].team.clone();
+        assert_eq!(saved.architect_model.as_deref(), Some("usual"));
+        assert_eq!(f.spawned.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_feature_whose_subscription_runs_out_carries_on_with_another_provider() {
+        let mut f = fixture();
+        f.providers_ready().await;
+        let mut draft = draft("Add search");
+        draft.description = "The subscription runs out.".into();
+        f.hub.command(Command::CreateCard { draft, start: true });
+        // Its usual model is out, then its other one: the subscription is, so it goes across.
+        let on_codex = f.on_codex.clone();
+        f.run_where(|run| run.live && !on_codex.lock().unwrap().is_empty())
+            .await;
+        let card = f.hub.snapshot().await.unwrap().cards[0].clone();
+        assert_eq!(card.team.provider, "codex");
+        assert_eq!(card.team.architect_model, None);
+        f.told(card.id, "Now on Fake.").await;
+        let said = f.root_entries(card.id).await;
+        assert!(noticed(
+            &said,
+            "Fake has reached its usage limit, so Arbor carries on elsewhere."
+        ));
+        // The architect there was told what was said, and to go on with it.
+        let told = f.on_codex.lock().unwrap().len();
+        assert_eq!(told, 1);
+        f.run_where(|run| run.status == RunStatus::Idle).await;
+    }
+
+    #[test]
+    fn a_turn_that_failed_on_a_usage_limit_is_told_from_other_failures() {
+        for why in [
+            "You've hit your limit · resets 3pm",
+            "Claude usage limit reached",
+            "You've hit your usage limit. Upgrade to Pro or try again in 3 days.",
+            "You have exhausted your capacity on this model. Your quota will reset after 2h.",
+            "RESOURCE_EXHAUSTED",
+        ] {
+            assert!(is_about_a_limit(why), "{why}");
+        }
+        for why in [
+            "Rate limit reached for requests. Please try again in 1.2s.",
+            "the turn failed",
+            "The file is over the size limit.",
+        ] {
+            assert!(!is_about_a_limit(why), "{why}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
