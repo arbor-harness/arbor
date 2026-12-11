@@ -5303,3 +5303,26 @@ section > .spend-tab > .spend-column {
 .chat-head .rename {
   flex: 1;
 }
+/* On a phone a row of a list is stacked: what it is, then how it ran, then what can be done with it. */
+@media (max-width: 760px) {
+  .library-agent {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .schedule {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 10px 12px;
+  }
+  .schedule > .schedule-times,
+  .schedule > .schedule-actions {
+    grid-column: 2;
+  }
+  .library-runs,
+  .schedule-times {
+    max-width: none;
+  }
+  .library-agent > .schedule-actions,
+  .schedule > .schedule-actions {
+    flex-wrap: wrap;
+  }
+}
