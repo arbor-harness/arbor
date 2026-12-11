@@ -464,6 +464,20 @@ export interface WatchDraft {
 export type WatchStored = Pick<Watch, 'id' | 'name' | 'source' | 'words' | 'reading' | 'counts' | 'every_secs' | 'brief' | 'triage' | 'start' | 'enabled' | 'examples'>;
 
 /** A watch set up from words: a draft, never saved until the person says so, told in sentences. */
+/** What the person has said towards a watch and what came of it, kept until a watch is made of it. */
+export interface WatchWords {
+  text: string;
+  /** What was said since the draft shown was made, and answered with no draft. */
+  held: string[];
+  asked: { request: number; said: string[]; typed: boolean } | null;
+  /** The request whose answer has been taken in, and the one whose answer brought the draft shown. */
+  taken: number | null;
+  drafted: number | null;
+  /** The latest answer that brought a draft, and the latest of all. */
+  shown: WatchSetUp | null;
+  last: WatchSetUp | null;
+}
+
 export interface WatchSetUp {
   /** Its id is 0 for a new one. */
   watch: WatchStored | null;
@@ -984,7 +998,7 @@ export type Command =
   | { type: 'delete_watch'; id: number }
   | { type: 'check_watch'; id: number }
   | { type: 'try_watch'; request: number; source: WatchSourceDraft; reading: WatchReading; watch?: number; cwd?: string }
-  | { type: 'set_up_watch'; request: number; said: string[]; draft?: WatchDraft; watch?: number; confirmed?: boolean }
+  | { type: 'set_up_watch'; request: number; model?: WatchModel; said: string[]; draft?: WatchDraft; watch?: number; confirmed?: boolean }
   | { type: 'work_out_watch'; request: number; source: WatchSourceDraft; words: string; model: WatchModel; watch?: number; cwd?: string }
   | { type: 'list_watch_tools'; request: number; server: number }
   | { type: 'mark_watch_verdict'; id: number; line: number; should: WatchVerdict | null }

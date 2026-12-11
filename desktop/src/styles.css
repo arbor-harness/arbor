@@ -2390,6 +2390,13 @@ body.is-resizing-rows .tree-splitter:active::after {
 .watch-wrong select {
   width: auto;
 }
+.watch-set-up-with {
+  width: auto;
+  max-width: 280px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  font-size: 12px;
+}
 .watch-set-up {
   display: flex;
   flex-direction: column;

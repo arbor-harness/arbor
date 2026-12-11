@@ -5,7 +5,7 @@ import { type Backend, type Computers, type PhoneStatus, connect } from './api';
 import { useDictation } from './dictation';
 import { limitKey, rememberLimits, rememberedLimits } from './limits';
 import { projectOf, rememberProject, rememberProjects, rememberedProject, rememberedProjects } from './projects';
-import type { Card, Column, Command, Disk, Entry, FoundServer, Level, LibraryAgent, LocalView, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamDesign, TeamSuggestion, Update, Watch, WatchSetUp, WatchTool, WatchTry, Workflow } from './types';
+import type { Card, Column, Command, Disk, Entry, FoundServer, Level, LibraryAgent, LocalView, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamDesign, TeamSuggestion, Update, Watch, WatchSetUp, WatchTool, WatchTry, WatchWords, Workflow } from './types';
 
 export type View =
   | { kind: 'board' }
@@ -96,6 +96,9 @@ interface State {
   /** What setting a watch up from words is doing, and then what it set up, by the asker's own number. */
   watchSettingUp: Record<number, string>;
   watchSetUp: Record<number, WatchSetUp>;
+  /** What was said towards a watch not yet made, by `new` or the id of the watch being changed. It outlives the dialog. */
+  watchWords: Record<string, WatchWords>;
+  keepWatchWords(key: string, words: WatchWords | null): void;
   /** The read-only tools of each server a watch's form asked about, by the form's own number. */
   watchTools: Record<number, { server: number; tools: WatchTool[]; problem: string | null }>;
   /** Subscription usage, by provider id. */
@@ -266,6 +269,11 @@ export const useStore = create<State>()((set, get) => ({
   watchTried: {},
   watchSettingUp: {},
   watchSetUp: {},
+  watchWords: {},
+  keepWatchWords(key, words) {
+    const { [key]: _, ...rest } = get().watchWords;
+    set({ watchWords: words ? { ...rest, [key]: words } : rest });
+  },
   watchTools: {},
   usage: {},
   limitsShown: rememberedLimits(),

@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { effortOn, usualModel } from '../models';
 import { useStore } from '../store';
 import { LOCAL, firstProvider, inOrder, providerLabel, rememberedFolder, rememberedMode } from '../team';
-import type { PermissionMode, Watch, WatchCounts, WatchDraft, WatchHappened, WatchLogged, WatchModel, WatchReading, WatchRun, WatchSetUp, WatchSource, WatchSourceDraft, WatchStart, WatchStored, WatchTry, WatchVerdict } from '../types';
+import type { PermissionMode, Watch, WatchCounts, WatchDraft, WatchHappened, WatchLogged, WatchModel, WatchReading, WatchRun, WatchSetUp, WatchSource, WatchSourceDraft, WatchStart, WatchStored, WatchTry, WatchVerdict, WatchWords } from '../types';
 import { Modal } from './Dialogs';
 import { SpeechArea } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
@@ -47,14 +47,25 @@ export function Watches() {
   const watches = useStore((s) => s.watches);
   // The form that is open: for a new watch, or to change the one with this id.
   const [form, setForm] = useState<'new' | number | null>(null);
-  // Whether the whole form is open in place of the words, and the draft it is filled from, if any.
-  const [details, setDetails] = useState<{ filled: WatchStored | null } | null>(null);
+  // Whether the whole form is open in place of the words.
+  const [details, setDetails] = useState(false);
   const changing = watches.find((watch) => watch.id === form);
+  // What was said towards it, and the draft that came of it: the form is filled from that draft, and again when one arrives.
+  const words = useStore((s) => (form === null ? undefined : s.watchWords[String(form)]));
+  const filled = words?.shown?.watch ?? undefined;
+  const keepWords = useStore((s) => s.keepWatchWords);
+  // What was said stays for the next time the dialog is opened, until a watch is made of it.
   const close = () => {
     setForm(null);
-    setDetails(null);
+    setDetails(false);
   };
-  const showDetails = (filled: WatchStored | null) => setDetails({ filled });
+  const made = () => {
+    if (form !== null) keepWords(String(form), null);
+    close();
+  };
+  const showDetails = () => setDetails(true);
+  const back = () => setDetails(false);
+  const drafted = words?.drafted ?? 0;
   const now = useNow(watches.some((watch) => watch.checking || watch.sorting || watch.runs.some((run) => run.state === 'at_work')));
 
   return (
@@ -83,12 +94,17 @@ export function Watches() {
           <WatchRow key={watch.id} watch={watch} now={now} onChange={() => setForm(watch.id)} />
         ))}
       </div>
-      {form === 'new' && (details ? <WatchForm filled={details.filled ?? undefined} onClose={close} /> : <WatchSetUpForm onClose={close} onDetails={showDetails} />)}
+      {form === 'new' &&
+        (details ? (
+          <WatchForm key={`new:${drafted}`} filled={filled} onClose={close} onSaved={made} onBack={back} />
+        ) : (
+          <WatchSetUpForm onClose={close} onSaved={made} onDetails={showDetails} />
+        ))}
       {changing &&
         (details ? (
-          <WatchForm key={changing.id} changing={changing} filled={details.filled ?? undefined} onClose={close} />
+          <WatchForm key={`${changing.id}:${drafted}`} changing={changing} filled={filled} onClose={close} onSaved={made} onBack={back} />
         ) : (
-          <WatchSetUpForm key={changing.id} changing={changing} onClose={close} onDetails={showDetails} />
+          <WatchSetUpForm key={changing.id} changing={changing} onClose={close} onSaved={made} onDetails={showDetails} />
         ))}
     </div>
   );
@@ -354,6 +370,47 @@ const savedRows = (names: string[]): Row[] => names.map((name) => ({ name, value
 /** Every name, with a value only where one was typed: one left empty keeps the saved value. */
 const secrets = (rows: Row[]) => begun(rows).map((row) => (row.value !== '' ? { name: row.name.trim(), value: row.value } : { name: row.name.trim() }));
 
+const NOTHING_SAID: WatchWords = { text: '', held: [], asked: null, taken: null, drafted: null, shown: null, last: null };
+
+/**
+ * What was said towards the new watch, or towards changing the one `changing`, and what is
+ * being made of it. It is kept outside the dialog, so that closing it or opening the details
+ * loses nothing that was said, and an answer that comes meanwhile is taken in all the same.
+ */
+function useWatchWords(changing?: Watch) {
+  const key = String(changing?.id ?? 'new');
+  const words = useStore((s) => s.watchWords[key]) ?? NOTHING_SAID;
+  const keepWords = useStore((s) => s.keepWatchWords);
+  const keep = (change: Partial<WatchWords>) => keepWords(key, { ...(useStore.getState().watchWords[key] ?? NOTHING_SAID), ...change });
+  const { asked } = words;
+  const answer = useStore((s) => (asked ? s.watchSetUp[asked.request] : undefined));
+  const doing = useStore((s) => (asked ? s.watchSettingUp[asked.request] : undefined));
+  useEffect(() => {
+    // Once for each answer: one already taken in must not clear what was typed since.
+    if (!answer || !asked || words.taken === asked.request) return;
+    const taken = { taken: asked.request, last: answer };
+    if (answer.watch) keep({ ...taken, drafted: asked.request, shown: answer, held: [], text: '' });
+    else if (answer.missing) keep({ ...taken, held: asked.said, ...(asked.typed ? { text: '' } : {}) });
+    else keep(taken);
+  }, [answer]);
+  const pending = asked !== null && !answer;
+  // Everything said that no draft holds yet.
+  const said = [...(pending && asked ? asked.said : words.held), ...(pending && asked?.typed ? [] : [words.text.trim()])].filter((line) => line !== '').join('\n');
+  return { words, keep, forget: () => keepWords(key, null), pending, doing, said };
+}
+
+const SET_UP_WITH = 'arbor.watch.setUpWith';
+
+/** The model the person last chose to set watches up with. `null` leaves it to Arbor. */
+function setUpWith(): WatchModel | null {
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(SET_UP_WITH) ?? 'null');
+    return isObject(kept) && typeof kept.provider === 'string' ? { provider: kept.provider, model: typeof kept.model === 'string' ? kept.model : null } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A kept watch as a form sends it: its secrets by name only, which keeps their values. */
 function draftOf(watch: WatchStored): WatchDraft {
   const was = watch.source;
@@ -366,43 +423,39 @@ function draftOf(watch: WatchStored): WatchDraft {
  * A watch set up from what the person says, or with `changing` a saved one changed so: each
  * answer a draft told in sentences, saved only when the person says so.
  */
-function WatchSetUpForm({ changing, onClose, onDetails }: { changing?: Watch; onClose(): void; onDetails(filled: WatchStored | null): void }) {
+function WatchSetUpForm({ changing, onClose, onSaved, onDetails }: { changing?: Watch; onClose(): void; onSaved(): void; onDetails(): void }) {
   const send = useStore((s) => s.send);
-  const [text, setText] = useState('');
-  // What was said since the draft shown was made, and answered with no draft.
-  const [held, setHeld] = useState<string[]>([]);
-  const [asked, setAsked] = useState<{ request: number; said: string[]; typed: boolean } | null>(null);
-  const answer = useStore((s) => (asked ? s.watchSetUp[asked.request] : undefined));
-  const doing = useStore((s) => (asked ? s.watchSettingUp[asked.request] : undefined));
-  const pending = asked !== null && !answer;
-  // The latest answer that brought a draft, and the latest of all.
-  const [shown, setShown] = useState<WatchSetUp | null>(null);
-  const [last, setLast] = useState<WatchSetUp | null>(null);
-  useEffect(() => {
-    if (!answer || !asked) return;
-    setLast(answer);
-    if (answer.watch) {
-      setShown(answer);
-      setHeld([]);
-      setText('');
-    } else if (answer.missing) {
-      setHeld(asked.said);
-      if (asked.typed) setText('');
-    }
-  }, [answer]);
+  const providers = useStore((s) => s.providers);
+  const local = useStore((s) => s.local.models);
+  const { words, keep, forget, pending, doing } = useWatchWords(changing);
+  const { text, held, shown, last } = words;
+  const setText = (text: string) => keep({ text });
+  // The model that sets it up: the person's choice, kept for next time, or Arbor's.
+  const [model, setModel] = useState(setUpWith);
+  const choose = (chosen: string) => {
+    const at = chosen.indexOf('|');
+    const model = chosen === '' ? null : { provider: chosen.slice(0, at), model: chosen.slice(at + 1) || null };
+    setModel(model);
+    if (model) localStorage.setItem(SET_UP_WITH, JSON.stringify(model));
+    else localStorage.removeItem(SET_UP_WITH);
+  };
+  const ready = inOrder(providers).filter((p) => p.status === 'ready');
+  const usable = local.filter((m) => m.enabled && !m.problem);
+  const chosen = model ? `${model.provider}|${model.model ?? ''}` : '';
+  const offered = chosen === '' || (model?.provider === LOCAL ? usable.some((m) => m.name === model.model) : ready.some((p) => p.id === model?.provider && (model.model === null || p.models.some((m) => m.id === model.model))));
 
   const draft = shown?.watch ?? changing;
   const ask = (said: string[], typed: boolean, confirmed?: true) => {
     const request = newRequest();
-    setAsked({ request, said, typed });
-    send({ type: 'set_up_watch', request, said, ...(draft ? { draft: draftOf(draft) } : {}), ...(changing ? { watch: changing.id } : {}), ...(confirmed ? { confirmed } : {}) });
+    keep({ asked: { request, said, typed } });
+    send({ type: 'set_up_watch', request, ...(model ? { model } : {}), said, ...(draft ? { draft: draftOf(draft) } : {}), ...(changing ? { watch: changing.id } : {}), ...(confirmed ? { confirmed } : {}) });
   };
   const say = () => text.trim() !== '' && !pending && ask([...held, text.trim()], true);
   const save = () => {
     if (!shown?.watch) return;
     const draft = draftOf(shown.watch);
     send(changing ? { type: 'update_watch', id: changing.id, draft } : { type: 'create_watch', draft });
-    onClose();
+    onSaved();
   };
   const command = shown?.watch?.source.kind === 'command';
 
@@ -413,9 +466,14 @@ function WatchSetUpForm({ changing, onClose, onDetails }: { changing?: Watch; on
       onClose={onClose}
       footer={
         <>
-          <Button variant="ghost" onClick={() => onDetails(shown?.watch ?? null)}>
+          <Button variant="ghost" title="The whole form. What you said stays, and what is being set up fills it in." onClick={onDetails}>
             Show details
           </Button>
+          {words !== NOTHING_SAID && !pending && (
+            <Button variant="ghost" title="Forget what was said here and begin again" onClick={forget}>
+              Start over
+            </Button>
+          )}
           <span className="modal-foot-gap" />
           <Button onClick={onClose}>Cancel</Button>
           {shown && (
@@ -470,6 +528,29 @@ function WatchSetUpForm({ changing, onClose, onDetails }: { changing?: Watch; on
           <Button small variant={shown ? 'default' : 'primary'} disabled={pending || text.trim() === ''} onClick={say}>
             {shown ? 'Correct it' : changing ? 'Change it' : 'Set it up'}
           </Button>
+          <select className="watch-set-up-with" aria-label="The model that sets it up" title="The model that sets it up. It is asked once, so a strong one is worth it." value={chosen} disabled={pending} onChange={(e) => choose(e.target.value)}>
+            <option value="">With the strongest model ready</option>
+            {!offered && model && <option value={chosen}>With {model.model ?? model.provider} (not ready)</option>}
+            {ready.map((p) => (
+              <optgroup key={p.id} label={p.label}>
+                <option value={`${p.id}|`}>With {p.label}, its usual model</option>
+                {p.models.map((m) => (
+                  <option key={m.id} value={`${p.id}|${m.id}`}>
+                    With {m.label}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+            {usable.length > 0 && (
+              <optgroup label="Local models">
+                {usable.map((m) => (
+                  <option key={m.id} value={`${LOCAL}|${m.name}`}>
+                    With {m.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
           {pending && (
             <span className="field-hint schedule-running">
               <Spinner size={11} /> {doing ?? 'Setting it up…'}
@@ -507,8 +588,15 @@ function SetUp({ set_up }: { set_up: WatchSetUp }) {
   );
 }
 
-/** The form a watch is made with, or with `changing` the one it is changed with; with `filled`, filled from that draft. */
-function WatchForm({ changing, filled, onClose }: { changing?: Watch; filled?: WatchStored; onClose(): void }) {
+/**
+ * The form a watch is made with, or with `changing` the one it is changed with; with `filled`,
+ * filled from that draft. Until there is a draft, what to watch for is what the person has
+ * said so far, and what is being set up from it is shown at work.
+ */
+function WatchForm({ changing, filled, onClose, onSaved, onBack }: { changing?: Watch; filled?: WatchStored; onClose(): void; onSaved(): void; onBack(): void }) {
+  const settingUp = useWatchWords(changing);
+  const { said } = settingUp;
+  const unsettled = settingUp.words.last && !settingUp.words.last.watch ? (settingUp.words.last.problem ?? settingUp.words.last.missing) : null;
   const send = useStore((s) => s.send);
   const servers = useStore((s) => s.servers);
   const agents = useStore((s) => s.agents);
@@ -529,7 +617,7 @@ function WatchForm({ changing, filled, onClose }: { changing?: Watch; filled?: W
   const [headers, setHeaders] = useState<Row[]>(src?.kind === 'address' ? savedRows(src.headers) : []);
   const [command, setCommand] = useState(src?.kind === 'command' ? src.command : '');
   const [env, setEnv] = useState<Row[]>(src?.kind === 'command' ? savedRows(src.env) : []);
-  const [words, setWords] = useState(kept?.words ?? '');
+  const [words, setWords] = useState(filled?.words ?? (said || changing?.words) ?? '');
   const [reading, setReading] = useState(kept ? JSON.stringify(kept.reading, null, 2) : '');
   // The reading is the precise form: kept out of the way once there is one, open while there is none.
   const [readingOpen, setReadingOpen] = useState(!kept);
@@ -634,7 +722,7 @@ function WatchForm({ changing, filled, onClose }: { changing?: Watch; filled?: W
       runs === 'workflow' ? { runs, workflow, ...base } : runs === 'agent' ? { runs, agent, ...base } : { runs, provider: lead, model: leadModel, effort: leadEffort, ...base };
     const draft = { name: name.trim(), source, words: words.trim(), reading: readingValue, counts, every_secs: seconds, brief: brief.trim(), triage, start };
     send(changing ? { type: 'update_watch', id: changing.id, draft } : { type: 'create_watch', draft });
-    onClose();
+    onSaved();
   };
 
   return (
@@ -644,6 +732,10 @@ function WatchForm({ changing, filled, onClose }: { changing?: Watch; filled?: W
       onClose={onClose}
       footer={
         <>
+          <Button variant="ghost" title="Back to saying it in words. What you said is still there." onClick={onBack}>
+            Back to words
+          </Button>
+          <span className="modal-foot-gap" />
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={!ready} onClick={save}>
             {changing ? 'Save changes' : 'Create watch'}
@@ -651,6 +743,12 @@ function WatchForm({ changing, filled, onClose }: { changing?: Watch; filled?: W
         </>
       }
     >
+      {settingUp.pending && (
+        <p className="field-hint schedule-running">
+          <Spinner size={11} /> {settingUp.doing ?? 'Setting it up…'} This form is filled in from it once it is done.
+        </p>
+      )}
+      {!settingUp.pending && unsettled && <p className="field-problem">{unsettled} Go back to the words to say it another way, or fill this in yourself.</p>}
       <Field label="Name">
         <input autoFocus={!changing} value={name} placeholder="New bugs" onChange={(e) => setName(e.target.value)} />
       </Field>

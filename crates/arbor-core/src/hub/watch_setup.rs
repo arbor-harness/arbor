@@ -71,8 +71,10 @@ struct Candidate {
 struct SetUp {
     request: u64,
     http: reqwest::Client,
-    /// The models to ask, the strongest first. One that fails is not asked again.
+    /// The models to ask, in order. One that fails is not asked again.
     candidates: Vec<Candidate>,
+    /// Why the model the person chose is not among them, if it is not.
+    skipped: Option<String>,
     /// The tool servers that are switched on, each with how it is reached or why it cannot be.
     servers: Vec<(u64, String, Result<ToolServer, String>)>,
     agents: Vec<(u64, String, String)>,
@@ -92,11 +94,39 @@ struct SetUp {
 }
 
 impl State {
-    /// The models that can be asked to set a watch up, the strongest first: each provider
-    /// that is ready, on the model its CLI uses when none is named, and then the local
-    /// models that are ready.
-    fn setup_models(&self) -> Vec<Candidate> {
+    /// The models that can be asked to set a watch up, in the order they are asked: the one
+    /// the person chose, if they chose one, and then the strongest first, which is each
+    /// provider that is ready, on the model its CLI uses when none is named, and then the
+    /// local models that are ready. With them, why the one chosen cannot be asked, if it
+    /// cannot.
+    fn setup_models(&self, chosen: Option<Model>) -> (Vec<Candidate>, Option<String>) {
         let mut found = Vec::new();
+        let mut skipped = None;
+        let chosen = chosen.map(|chosen| Model {
+            provider: chosen.provider.trim().to_owned(),
+            model: (chosen.model.as_deref().map(str::trim))
+                .filter(|model| !model.is_empty())
+                .map(str::to_owned),
+        });
+        if let Some(model) = &chosen {
+            let provider = self.providers.iter().find(|one| one.id == model.provider);
+            let label = match (provider, &model.model) {
+                (Some(provider), Some(named)) => format!("{} ({named})", provider.label),
+                (Some(provider), None) => provider.label.clone(),
+                (None, Some(named)) => named.clone(),
+                (None, None) => model.provider.clone(),
+            };
+            let ready = provider.is_none_or(|one| one.status == ProviderStatus::Ready);
+            match self.asker(model) {
+                Ok(asker) if ready => found.push(Candidate {
+                    label,
+                    model: model.clone(),
+                    asker,
+                }),
+                Ok(_) => skipped = Some(format!("{label} is not ready")),
+                Err(why) => skipped = Some(format!("{label} cannot be asked ({why})")),
+            }
+        }
         let ready =
             |provider: &&crate::agent::ProviderInfo| provider.status == ProviderStatus::Ready;
         for provider in self.providers.iter().filter(ready) {
@@ -104,6 +134,9 @@ impl State {
                 provider: provider.id.clone(),
                 model: None,
             };
+            if chosen.as_ref() == Some(&model) {
+                continue;
+            }
             if let Ok(asker) = self.asker(&model) {
                 found.push(Candidate {
                     label: provider.label.clone(),
@@ -120,6 +153,9 @@ impl State {
                 provider: LOCAL.to_owned(),
                 model: Some(view.model.name.clone()),
             };
+            if chosen.as_ref() == Some(&model) {
+                continue;
+            }
             if let Ok(asker) = self.asker(&model) {
                 found.push(Candidate {
                     label: view.model.name,
@@ -128,17 +164,19 @@ impl State {
                 });
             }
         }
-        found
+        (found, skipped)
     }
 
     /// Set a watch up from what the person said, or change `draft` as they said, and answer
     /// with [`Change::WatchSetUp`] under `request`. `said` is what they said since the draft
     /// was made, oldest first. `watch` is the saved watch being changed, if one is. With
     /// `confirmed` and nothing said, the person agreed to the draft's command being run or
-    /// its address being read, and only that is done.
+    /// its address being read, and only that is done. `model` is the model the person chose
+    /// to have set it up: it is asked first, and the others only if it cannot be.
     pub(super) fn set_up_watch(
         &mut self,
         request: u64,
+        model: Option<Model>,
         said: Vec<String>,
         draft: Option<WatchDraft>,
         watch: Option<u64>,
@@ -166,7 +204,7 @@ impl State {
             let why = "This copy of Arbor cannot reach anything over the network.";
             return self.outbox.push(failed(why));
         };
-        let candidates = self.setup_models();
+        let (candidates, skipped) = self.setup_models(model);
         if candidates.is_empty() {
             let why = "No model is ready to set it up. Sign in to a provider, or switch a \
                        local model on, and try again.";
@@ -206,6 +244,7 @@ impl State {
             request,
             http,
             candidates,
+            skipped,
             servers: servers
                 .map(|server| (server.id, server.name.clone(), self.tool_of(server)))
                 .collect(),
@@ -269,7 +308,9 @@ impl SetUp {
                         return Err(format!("{label} could not be asked to set it up: {why}."));
                     };
                     let (gone, next) = (gone.label, &next.label);
-                    self.doing(format!("{gone} could not be asked, so asking {next}…"));
+                    self.doing(format!(
+                        "{gone} could not be asked ({why}), so asking {next}…"
+                    ));
                 }
             }
         }
@@ -481,10 +522,12 @@ impl SetUp {
             },
             (WrittenStart::Architect, Some(kept @ Runs::Architect { .. })) => kept.clone(),
             (WrittenStart::Architect, _) => {
+                // On what set the watch up, but on its usual model: the one chosen to set
+                // it up was chosen for that alone.
                 let on = self.candidates.first().map(|candidate| &candidate.model);
                 Runs::Architect {
                     provider: on.map(|on| on.provider.clone()).unwrap_or_default(),
-                    model: on.and_then(|on| on.model.clone()),
+                    model: (on.filter(|on| on.provider == LOCAL)).and_then(|on| on.model.clone()),
                     effort: None,
                 }
             }
@@ -587,9 +630,11 @@ impl SetUp {
         for _ in 0..MOST_TURNS {
             if let Some(candidate) = self.candidates.first() {
                 out.by = candidate.label.clone();
-                self.doing(match steps.is_empty() {
-                    true => format!("Asking {} how to set it up…", out.by),
-                    false => format!("{} is working it out…", out.by),
+                let skipped = self.skipped.take();
+                self.doing(match (steps.is_empty(), skipped) {
+                    (_, Some(skipped)) => format!("{skipped}, so asking {}…", out.by),
+                    (true, None) => format!("Asking {} how to set it up…", out.by),
+                    (false, None) => format!("{} is working it out…", out.by),
                 });
             }
             let left = MOST_LOOKUPS - lookups;
@@ -601,6 +646,10 @@ impl SetUp {
                     return None;
                 }
             };
+            // Whoever answered, which is another when the first could not be asked.
+            if let Some(candidate) = self.candidates.first() {
+                out.by = candidate.label.clone();
+            }
             let back = match sentence::read_step(&text) {
                 Err(why) if unread == MOST_UNREAD => {
                     out.problem = Some(format!(

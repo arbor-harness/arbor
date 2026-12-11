@@ -16,8 +16,9 @@ what comes back is to be read, and remembers what it saw.
 
 *New watch* opens with one box: say what Arbor should watch and what it should do about it,
 such as "Tell me when a release in #releases gets a grade below B, and have an agent look
-into it". The strongest model that is ready takes it from there, and another, a local one
-included, if that one cannot be asked. It:
+into it". The strongest model that is ready takes it from there, or the one you choose
+beside the button, which Arbor remembers for next time. If that one cannot be asked, Arbor
+says why and asks another, a local one included. It:
 
 - picks the source from the read-only tools of your tool servers, and looks up with those
   what it needs, such as the id that goes with a channel's name. Arbor makes each call for
@@ -31,6 +32,11 @@ What comes back is a draft and never a saved watch: a few sentences saying what 
 how often, what is there right now, and what is started. Under it are *Create*, a box to
 correct it in words ("only grades below B"), and *Show details*, the whole form described
 below with the draft filled in. Changing a saved watch opens the same way.
+
+What you said is kept until a watch is made of it. Opening the details while the model is
+still at work shows it at work there, with your words under *What to watch for*, and the
+form is filled in when it is done; *Back to words* returns to the draft. Closing the dialog
+loses nothing either: it opens again as you left it, and *Start over* clears it.
 
 Some things stay with you. What a run may do without asking is never set by the model: a new
 watch asks first, and a changed one keeps what you gave it. A command or a web address the
