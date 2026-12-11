@@ -952,6 +952,28 @@ async fn tiny_workers(f: &Fixture, card: u64) -> usize {
 }
 
 #[tokio::test]
+async fn trying_a_model_waits_its_turn_at_its_server() {
+    let mut f = fixture();
+    let server = stand_in::serve(tried_well());
+    // Something else has the one request the server is sent at once.
+    let place = crate::local::chat::place(&server.endpoint()).await;
+    f.hub.command(Command::SaveLocalModel {
+        id: None,
+        draft: local_draft("tiny", &server.url),
+        request: None,
+    });
+    f.local(|local| local.models.iter().any(|model| model.trying))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(server.asked().is_empty(), "{:?}", server.asked());
+    // Once that is over, it is tried.
+    drop(place);
+    f.local(|local| local.models.iter().any(|model| model.tried.is_some()))
+        .await;
+    assert_eq!(server.asked().len(), 3);
+}
+
+#[tokio::test]
 async fn a_task_beyond_what_a_server_does_at_once_waits_its_turn() {
     let mut f = fixture();
     let mut turns = tried_well();

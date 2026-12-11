@@ -766,6 +766,8 @@ impl State {
         self.local.dirty = true;
         let messages = self.messages.clone();
         tokio::spawn(async move {
+            // A try is asked of the server like anything else, so it waits its turn there.
+            let _place = chat::place(&at).await;
             let tried = find::try_model(&http, &at, effort.as_deref()).await;
             if let Some(messages) = messages.upgrade() {
                 let _ = messages.send(Message::Local(News::Tried { id, attempt, tried }));
