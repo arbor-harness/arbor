@@ -1496,6 +1496,73 @@ async fn trying_a_source_shows_its_items_before_the_watch_is_saved() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_local_model_is_asked_about_a_watch_only_when_its_server_has_room() {
+    use crate::local::stand_in::{self, Turn};
+
+    let mut f = fixture();
+    let mut turns = super::local_models::tried_well();
+    turns.push(Turn::says(
+        "[{\"item\": 1, \"do\": \"note\", \"why\": \"Only worth knowing.\"}]",
+    ));
+    let server = stand_in::serve(turns);
+    let model = f.with_local("small", &server).await;
+    assert_eq!(model.model.at_once, 1);
+    f.put(json!([]));
+    let agent = f.watcher().await;
+    let source = json!({ "kind": "command", "command": "cat source.json" });
+    let mut draft = f.draft(source, json!({ "id": "id" }), "Sort these.", agent);
+    draft["triage"] = json!({ "provider": "local", "model": "small" });
+    let id = f.watch(draft).await;
+    let before = server.asked().len();
+
+    // Something else has the one request the server is sent at once: a worker of a feature,
+    // say. What the watch found waits for it, and the server is asked nothing meanwhile.
+    let place = crate::local::chat::place(&server.endpoint()).await;
+    f.put(json!([{ "id": "x1" }]));
+    f.hub.command(Command::CheckWatch { id });
+    f.watch_when(id, |watch| watch.sorting).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(f.watch_now(id).await.sorting);
+    assert_eq!(server.asked().len(), before);
+
+    // Once that is over the item is sorted.
+    drop(place);
+    let sorted = f.settled(id).await;
+    assert_eq!(
+        verdicts(&sorted),
+        [("x1".to_owned(), Happened::Appeared, Verdict::Note)]
+    );
+    assert_eq!(server.asked().len(), before + 1);
+
+    // Setting a watch up with the local model waits its turn likewise.
+    let place = crate::local::chat::place(&server.endpoint()).await;
+    f.hub.command(
+        serde_json::from_value(json!({
+            "type": "set_up_watch", "request": 1, "said": ["Watch the alerts"],
+            "model": { "provider": "local", "model": "small" },
+        }))
+        .unwrap(),
+    );
+    f.next(|change| match change {
+        Change::WatchSettingUp { request: 1, doing } if doing.starts_with("Asking small") => {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(server.asked().len(), before + 1);
+    drop(place);
+    f.next(|change| match change {
+        Change::WatchSetUp { request: 1, .. } => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(server.asked().len() > before + 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_local_model_sorts_what_a_watch_found_and_is_offered_no_tools() {
     use crate::local::stand_in::{self, Turn};
 
