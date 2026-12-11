@@ -1783,8 +1783,13 @@ async fn one_sentence_makes_a_draft_and_a_correction_in_words_changes_it() {
 
     // One correction in words changes the draft, and looks nothing up again.
     let draft = serde_json::to_value(&watch).unwrap();
-    let asked = json!({ "said": ["only grades below B, every five minutes"], "draft": draft });
+    // This time with the model the person chose to set it up with.
+    let asked = json!({
+        "said": ["only grades below B, every five minutes"], "draft": draft,
+        "model": { "provider": "claude", "model": "small" },
+    });
     let corrected = set_up(&mut f, 2, asked).await;
+    assert_eq!(corrected.by, "Fake (small)");
     let changed = corrected.watch.clone().expect("a draft");
     assert_eq!(corrected.problem, None);
     assert_eq!(
@@ -1868,6 +1873,33 @@ async fn setting_up_calls_nothing_that_is_not_read_only_and_runs_no_command_unas
         "One of its items is there now: \"Disk is full\"."
     );
     assert_eq!(agreed.watch.expect("a draft").reading.id, ["id"]);
+    // A model chosen that cannot be asked is said to be skipped, and another sets it up.
+    f.hub.command(
+        serde_json::from_value(json!({
+            "type": "set_up_watch", "request": 6, "said": ["Watch #releases"],
+            "model": { "provider": "local", "model": "gone" },
+        }))
+        .unwrap(),
+    );
+    let skipped = f
+        .next(|change| match change {
+            Change::WatchSettingUp { request: 6, doing } if doing.contains("so asking") => {
+                Some(doing.clone())
+            }
+            _ => None,
+        })
+        .await;
+    assert!(
+        skipped.starts_with("gone cannot be asked (") && skipped.ends_with("so asking Fake…"),
+        "{skipped}"
+    );
+    let other = f
+        .next(|change| match change {
+            Change::WatchSetUp { request: 6, set_up } => Some((**set_up).clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!((other.by.as_str(), other.watch.is_some()), ("Fake", true));
     // Agreeing does not cover what a model writes afterwards.
     let again = json!({ "said": ["run a script that lists the alerts"], "confirmed": true });
     assert!(set_up(&mut f, 5, again).await.confirm.is_some());

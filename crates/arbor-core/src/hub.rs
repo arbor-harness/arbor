@@ -291,8 +291,12 @@ pub enum Command {
     /// carries a draft and never saves one, after any number of [`Change::WatchSettingUp`].
     /// `watch` is the saved watch being changed, if one is. With `confirmed` and nothing
     /// said, the person agreed to the draft's command being run or its address being read.
+    /// `model` is the model the person chose to have set it up; the others that are ready
+    /// are asked only if it cannot be.
     SetUpWatch {
         request: u64,
+        #[serde(default)]
+        model: Option<WatchModel>,
         #[serde(default)]
         said: Vec<String>,
         #[serde(default)]
@@ -2477,11 +2481,19 @@ impl State {
             }
             Command::SetUpWatch {
                 request,
+                model,
                 said,
                 draft,
                 watch,
                 confirmed,
-            } => self.set_up_watch(request, said, draft.map(|draft| *draft), watch, confirmed),
+            } => self.set_up_watch(
+                request,
+                model,
+                said,
+                draft.map(|draft| *draft),
+                watch,
+                confirmed,
+            ),
             Command::ListWatchTools { request, server } => self.list_watch_tools(request, server),
             Command::MarkWatchVerdict { id, line, should } => {
                 self.mark_watch_verdict(id, line, should);
