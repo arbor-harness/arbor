@@ -460,6 +460,28 @@ export interface WatchDraft {
   start: WatchStart;
 }
 
+/** A watch as it is kept, without what is shown of it while it is read. */
+export type WatchStored = Pick<Watch, 'id' | 'name' | 'source' | 'words' | 'reading' | 'counts' | 'every_secs' | 'brief' | 'triage' | 'start' | 'enabled' | 'examples'>;
+
+/** A watch set up from words: a draft, never saved until the person says so, told in sentences. */
+export interface WatchSetUp {
+  /** Its id is 0 for a new one. */
+  watch: WatchStored | null;
+  reads: string;
+  found: string;
+  starts: string;
+  /** What reading it once found; null while `confirm` is awaited. */
+  tried: WatchTry | null;
+  /** The command or address proposed, in full, not yet run or read. */
+  confirm: string | null;
+  missing: string | null;
+  nearest: string[];
+  note: string;
+  looked_up: string[];
+  by: string;
+  problem: string | null;
+}
+
 export interface WatchItem {
   id: string;
   title: string;
@@ -900,6 +922,8 @@ export type Update = { seq: number } & (
   | { type: 'schedules'; schedules: Schedule[] }
   | { type: 'watches'; watches: Watch[] }
   | { type: 'watch_tried'; request: number; tried: WatchTry }
+  | { type: 'watch_setting_up'; request: number; doing: string }
+  | { type: 'watch_set_up'; request: number; set_up: WatchSetUp }
   | { type: 'watch_tools'; request: number; server: number; tools: WatchTool[]; problem: string | null }
   | { type: 'usage'; provider: string; rate_limit: RateLimit }
   | { type: 'providers'; providers: ProviderInfo[] }
@@ -960,6 +984,7 @@ export type Command =
   | { type: 'delete_watch'; id: number }
   | { type: 'check_watch'; id: number }
   | { type: 'try_watch'; request: number; source: WatchSourceDraft; reading: WatchReading; watch?: number; cwd?: string }
+  | { type: 'set_up_watch'; request: number; said: string[]; draft?: WatchDraft; watch?: number; confirmed?: boolean }
   | { type: 'work_out_watch'; request: number; source: WatchSourceDraft; words: string; model: WatchModel; watch?: number; cwd?: string }
   | { type: 'list_watch_tools'; request: number; server: number }
   | { type: 'mark_watch_verdict'; id: number; line: number; should: WatchVerdict | null }

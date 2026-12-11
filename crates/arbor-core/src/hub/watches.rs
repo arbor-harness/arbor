@@ -44,7 +44,7 @@ const FIRST_CHECK_MS: u64 = 2_000;
 /// How long the triage model has for its one turn.
 const TRIAGE_DEADLINE: Duration = Duration::from_secs(180);
 /// How long a model has to work out a reading.
-const SETUP_DEADLINE: Duration = Duration::from_secs(240);
+pub(super) const SETUP_DEADLINE: Duration = Duration::from_secs(240);
 /// The longest a watch waits between two tries of a source that fails, and of one that
 /// refuses for being asked too often, in milliseconds.
 const SLOWEST_MS: u64 = 15 * 60 * 1000;
@@ -203,14 +203,15 @@ fn nowhere() -> PathBuf {
 /// What a model said in one turn, and what that took.
 #[derive(Debug)]
 pub(super) struct Said {
-    text: String,
+    pub(super) text: String,
     tokens_in: u64,
     tokens_out: u64,
 }
 
 /// A model that can be asked one thing, with nothing to act with: a model on the person's
 /// own computer, asked directly and offered no tools, or a CLI's.
-enum Asker {
+#[derive(Clone)]
+pub(super) enum Asker {
     Local {
         http: reqwest::Client,
         at: chat::Endpoint,
@@ -223,7 +224,7 @@ enum Asker {
 }
 
 impl Asker {
-    async fn ask(self, prompt: String, deadline: Duration) -> Result<Said, String> {
+    pub(super) async fn ask(self, prompt: String, deadline: Duration) -> Result<Said, String> {
         match self {
             Self::Local { http, at, effort } => {
                 let _place = chat::place(&at).await;
@@ -653,27 +654,15 @@ impl State {
     }
 
     /// Everything it takes to read `source`, with `values` as what it is sent along.
-    fn resolved(&self, source: &Source, values: Option<&Values>) -> Result<Resolved, Failure> {
+    pub(super) fn resolved(
+        &self,
+        source: &Source,
+        values: Option<&Values>,
+    ) -> Result<Resolved, Failure> {
         let refused = |why: String| Failure {
             kind: TroubleKind::Refused,
             why,
             wait_secs: None,
-        };
-        let valued = |names: &[String], what: &str| -> Result<Vec<(String, String)>, Failure> {
-            names
-                .iter()
-                .map(|name| {
-                    values
-                        .and_then(|values| values.get(name))
-                        .map(|value| (name.clone(), value.clone()))
-                        .ok_or_else(|| {
-                            refused(format!(
-                                "The value of its {what} {name} is no longer on this computer. \
-                                 Open the watch and enter it again."
-                            ))
-                        })
-                })
-                .collect()
         };
         match source {
             Source::Tool {
@@ -702,25 +691,7 @@ impl State {
                     arguments: arguments.clone(),
                 })
             }
-            Source::Address { url, headers } => Ok(Resolved::Address {
-                url: url.clone(),
-                headers: valued(headers, "header")?,
-            }),
-            Source::Command { command, env } => {
-                let home = home();
-                let mut words = words(command)
-                    .map_err(refused)?
-                    .into_iter()
-                    .map(|word| at_home(word, home.as_deref()));
-                let Some(program) = words.next() else {
-                    return Err(refused("It has no command to run.".to_owned()));
-                };
-                Ok(Resolved::Command {
-                    program,
-                    args: words.collect(),
-                    env: valued(env, "variable")?,
-                })
-            }
+            plain => resolved_plain(plain, values),
         }
     }
 
@@ -951,7 +922,7 @@ impl State {
 
     /// `model` as something that can be asked one thing later, with nothing to act with.
     /// `Err` when it cannot be asked at all.
-    fn asker(&self, model: &Model) -> Result<Asker, String> {
+    pub(super) fn asker(&self, model: &Model) -> Result<Asker, String> {
         let named = model.model.as_deref().map(str::trim).unwrap_or_default();
         if model.provider == crate::local::PROVIDER {
             let on: Vec<_> = self
@@ -1854,6 +1825,57 @@ impl State {
     }
 }
 
+/// Everything it takes to read a source that is a web address or a command, with `values`
+/// as what it is sent along.
+pub(super) fn resolved_plain(
+    source: &Source,
+    values: Option<&Values>,
+) -> Result<Resolved, Failure> {
+    let refused = |why: String| Failure {
+        kind: TroubleKind::Refused,
+        why,
+        wait_secs: None,
+    };
+    let valued = |names: &[String], what: &str| -> Result<Vec<(String, String)>, Failure> {
+        names
+            .iter()
+            .map(|name| {
+                values
+                    .and_then(|values| values.get(name))
+                    .map(|value| (name.clone(), value.clone()))
+                    .ok_or_else(|| {
+                        refused(format!(
+                            "The value of its {what} {name} is no longer on this computer. \
+                             Open the watch and enter it again."
+                        ))
+                    })
+            })
+            .collect()
+    };
+    match source {
+        Source::Tool { .. } => Err(refused("Its tool server is not known here.".to_owned())),
+        Source::Address { url, headers } => Ok(Resolved::Address {
+            url: url.clone(),
+            headers: valued(headers, "header")?,
+        }),
+        Source::Command { command, env } => {
+            let home = home();
+            let mut words = words(command)
+                .map_err(refused)?
+                .into_iter()
+                .map(|word| at_home(word, home.as_deref()));
+            let Some(program) = words.next() else {
+                return Err(refused("It has no command to run.".to_owned()));
+            };
+            Ok(Resolved::Command {
+                program,
+                args: words.collect(),
+                env: valued(env, "variable")?,
+            })
+        }
+    }
+}
+
 /// How long a watch waits before it tries a source again that failed `fails` times in a row:
 /// what the source asked for where it said, and otherwise longer each time, up to a limit.
 /// A watch never stops trying.
@@ -1878,7 +1900,7 @@ fn wait_after(failure: &Failure, fails: u32, every: u64) -> u64 {
 /// Read a source once and say what items are found, for the person to see. With `work_out`,
 /// what the source returns is first shown to a model with the person's words, and the source
 /// is then read as the model proposes.
-async fn tried(
+pub(super) async fn tried(
     http: &reqwest::Client,
     source: &Resolved,
     mut reading: Reading,

@@ -65,11 +65,13 @@ mod jobs;
 mod layout;
 mod local;
 mod setup_tools;
+mod watch_setup;
 mod watch_tools;
 mod watches;
 mod workflows;
 
 pub use local::{LocalModelView, LocalView};
+pub use watch_setup::WatchSetUp;
 pub use watches::{WatchTool, WatchTry, WatchView};
 
 /// How often pending changes are sent out. Streaming output arrives far faster than anyone can
@@ -282,6 +284,23 @@ pub enum Command {
         watch: Option<u64>,
         #[serde(default)]
         cwd: String,
+    },
+    /// Set a whole watch up from what the person said in `said`, oldest first, or change
+    /// `draft` as they said. A model is asked, and may have looked up what it needs with
+    /// tools their servers mark as read-only. Answered with [`Change::WatchSetUp`], which
+    /// carries a draft and never saves one, after any number of [`Change::WatchSettingUp`].
+    /// `watch` is the saved watch being changed, if one is. With `confirmed` and nothing
+    /// said, the person agreed to the draft's command being run or its address being read.
+    SetUpWatch {
+        request: u64,
+        #[serde(default)]
+        said: Vec<String>,
+        #[serde(default)]
+        draft: Option<Box<WatchDraft>>,
+        #[serde(default)]
+        watch: Option<u64>,
+        #[serde(default)]
+        confirmed: bool,
     },
     /// Ask which tools of a tool server a watch may read with: those it marks as only
     /// reading. Answered with [`Change::WatchTools`].
@@ -583,6 +602,16 @@ pub enum Change {
     WatchTried {
         request: u64,
         tried: WatchTry,
+    },
+    /// What is being done now to set a watch up, for whoever asked under `request`.
+    WatchSettingUp {
+        request: u64,
+        doing: String,
+    },
+    /// What setting a watch up came to, for whoever asked under `request`.
+    WatchSetUp {
+        request: u64,
+        set_up: Box<WatchSetUp>,
     },
     /// The tools of a tool server that a watch may read with, for whoever asked.
     WatchTools {
@@ -1722,6 +1751,15 @@ enum Message {
         request: u64,
         tried: WatchTry,
     },
+    /// A watch is being set up, and has been.
+    WatchSettingUp {
+        request: u64,
+        doing: String,
+    },
+    WatchSetUp {
+        request: u64,
+        set_up: Box<WatchSetUp>,
+    },
     /// A tool server said which of its tools only read.
     WatchTools {
         request: u64,
@@ -2112,6 +2150,12 @@ impl State {
                     Some(Message::WatchTried { request, tried }) => {
                         self.outbox.push(Change::WatchTried { request, tried });
                     }
+                    Some(Message::WatchSettingUp { request, doing }) => {
+                        self.outbox.push(Change::WatchSettingUp { request, doing });
+                    }
+                    Some(Message::WatchSetUp { request, set_up }) => {
+                        self.outbox.push(Change::WatchSetUp { request, set_up });
+                    }
                     Some(Message::WatchTools { request, server, tools }) => {
                         let (tools, problem) = match tools {
                             Ok(tools) => (tools, None),
@@ -2431,6 +2475,13 @@ impl State {
                 let reading = Reading::default();
                 self.try_watch(request, source, reading, watch, &cwd, Some((words, model)));
             }
+            Command::SetUpWatch {
+                request,
+                said,
+                draft,
+                watch,
+                confirmed,
+            } => self.set_up_watch(request, said, draft.map(|draft| *draft), watch, confirmed),
             Command::ListWatchTools { request, server } => self.list_watch_tools(request, server),
             Command::MarkWatchVerdict { id, line, should } => {
                 self.mark_watch_verdict(id, line, should);

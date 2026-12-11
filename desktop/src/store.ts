@@ -5,7 +5,7 @@ import { type Backend, type Computers, type PhoneStatus, connect } from './api';
 import { useDictation } from './dictation';
 import { limitKey, rememberLimits, rememberedLimits } from './limits';
 import { projectOf, rememberProject, rememberProjects, rememberedProject, rememberedProjects } from './projects';
-import type { Card, Column, Command, Disk, Entry, FoundServer, Level, LibraryAgent, LocalView, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamDesign, TeamSuggestion, Update, Watch, WatchTool, WatchTry, Workflow } from './types';
+import type { Card, Column, Command, Disk, Entry, FoundServer, Level, LibraryAgent, LocalView, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamDesign, TeamSuggestion, Update, Watch, WatchSetUp, WatchTool, WatchTry, Workflow } from './types';
 
 export type View =
   | { kind: 'board' }
@@ -93,6 +93,9 @@ interface State {
   watches: Watch[];
   /** What each source a watch's form tried gave, by the form's own number. */
   watchTried: Record<number, WatchTry>;
+  /** What setting a watch up from words is doing, and then what it set up, by the asker's own number. */
+  watchSettingUp: Record<number, string>;
+  watchSetUp: Record<number, WatchSetUp>;
   /** The read-only tools of each server a watch's form asked about, by the form's own number. */
   watchTools: Record<number, { server: number; tools: WatchTool[]; problem: string | null }>;
   /** Subscription usage, by provider id. */
@@ -261,6 +264,8 @@ export const useStore = create<State>()((set, get) => ({
   schedules: [],
   watches: [],
   watchTried: {},
+  watchSettingUp: {},
+  watchSetUp: {},
   watchTools: {},
   usage: {},
   limitsShown: rememberedLimits(),
@@ -578,6 +583,10 @@ function applyUpdate(state: State, update: Update): Partial<State> {
       return { seq, watches: update.watches };
     case 'watch_tried':
       return { seq, watchTried: { ...state.watchTried, [update.request]: update.tried } };
+    case 'watch_setting_up':
+      return { seq, watchSettingUp: { ...state.watchSettingUp, [update.request]: update.doing } };
+    case 'watch_set_up':
+      return { seq, watchSetUp: { ...state.watchSetUp, [update.request]: update.set_up } };
     case 'watch_tools':
       return { seq, watchTools: { ...state.watchTools, [update.request]: { server: update.server, tools: update.tools, problem: update.problem } } };
     case 'usage':

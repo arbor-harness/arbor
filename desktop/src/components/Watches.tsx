@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { effortOn, usualModel } from '../models';
 import { useStore } from '../store';
 import { LOCAL, firstProvider, inOrder, providerLabel, rememberedFolder, rememberedMode } from '../team';
-import type { PermissionMode, Watch, WatchCounts, WatchHappened, WatchLogged, WatchModel, WatchReading, WatchRun, WatchSource, WatchSourceDraft, WatchStart, WatchTry, WatchVerdict } from '../types';
+import type { PermissionMode, Watch, WatchCounts, WatchDraft, WatchHappened, WatchLogged, WatchModel, WatchReading, WatchRun, WatchSetUp, WatchSource, WatchSourceDraft, WatchStart, WatchStored, WatchTry, WatchVerdict } from '../types';
 import { Modal } from './Dialogs';
 import { SpeechArea } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
@@ -47,7 +47,14 @@ export function Watches() {
   const watches = useStore((s) => s.watches);
   // The form that is open: for a new watch, or to change the one with this id.
   const [form, setForm] = useState<'new' | number | null>(null);
+  // Whether the whole form is open in place of the words, and the draft it is filled from, if any.
+  const [details, setDetails] = useState<{ filled: WatchStored | null } | null>(null);
   const changing = watches.find((watch) => watch.id === form);
+  const close = () => {
+    setForm(null);
+    setDetails(null);
+  };
+  const showDetails = (filled: WatchStored | null) => setDetails({ filled });
   const now = useNow(watches.some((watch) => watch.checking || watch.sorting || watch.runs.some((run) => run.state === 'at_work')));
 
   return (
@@ -76,8 +83,13 @@ export function Watches() {
           <WatchRow key={watch.id} watch={watch} now={now} onChange={() => setForm(watch.id)} />
         ))}
       </div>
-      {form === 'new' && <WatchForm onClose={() => setForm(null)} />}
-      {changing && <WatchForm key={changing.id} changing={changing} onClose={() => setForm(null)} />}
+      {form === 'new' && (details ? <WatchForm filled={details.filled ?? undefined} onClose={close} /> : <WatchSetUpForm onClose={close} onDetails={showDetails} />)}
+      {changing &&
+        (details ? (
+          <WatchForm key={changing.id} changing={changing} filled={details.filled ?? undefined} onClose={close} />
+        ) : (
+          <WatchSetUpForm key={changing.id} changing={changing} onClose={close} onDetails={showDetails} />
+        ))}
     </div>
   );
 }
@@ -342,8 +354,161 @@ const savedRows = (names: string[]): Row[] => names.map((name) => ({ name, value
 /** Every name, with a value only where one was typed: one left empty keeps the saved value. */
 const secrets = (rows: Row[]) => begun(rows).map((row) => (row.value !== '' ? { name: row.name.trim(), value: row.value } : { name: row.name.trim() }));
 
-/** The form a watch is made with, or with `changing` the one it is changed with. */
-function WatchForm({ changing, onClose }: { changing?: Watch; onClose(): void }) {
+/** A kept watch as a form sends it: its secrets by name only, which keeps their values. */
+function draftOf(watch: WatchStored): WatchDraft {
+  const was = watch.source;
+  const source: WatchSourceDraft =
+    was.kind === 'tool' ? was : was.kind === 'address' ? { ...was, headers: was.headers.map((name) => ({ name })) } : { ...was, env: was.env.map((name) => ({ name })) };
+  return { name: watch.name, source, words: watch.words, reading: watch.reading, counts: watch.counts, every_secs: watch.every_secs, brief: watch.brief, triage: watch.triage, start: watch.start };
+}
+
+/**
+ * A watch set up from what the person says, or with `changing` a saved one changed so: each
+ * answer a draft told in sentences, saved only when the person says so.
+ */
+function WatchSetUpForm({ changing, onClose, onDetails }: { changing?: Watch; onClose(): void; onDetails(filled: WatchStored | null): void }) {
+  const send = useStore((s) => s.send);
+  const [text, setText] = useState('');
+  // What was said since the draft shown was made, and answered with no draft.
+  const [held, setHeld] = useState<string[]>([]);
+  const [asked, setAsked] = useState<{ request: number; said: string[]; typed: boolean } | null>(null);
+  const answer = useStore((s) => (asked ? s.watchSetUp[asked.request] : undefined));
+  const doing = useStore((s) => (asked ? s.watchSettingUp[asked.request] : undefined));
+  const pending = asked !== null && !answer;
+  // The latest answer that brought a draft, and the latest of all.
+  const [shown, setShown] = useState<WatchSetUp | null>(null);
+  const [last, setLast] = useState<WatchSetUp | null>(null);
+  useEffect(() => {
+    if (!answer || !asked) return;
+    setLast(answer);
+    if (answer.watch) {
+      setShown(answer);
+      setHeld([]);
+      setText('');
+    } else if (answer.missing) {
+      setHeld(asked.said);
+      if (asked.typed) setText('');
+    }
+  }, [answer]);
+
+  const draft = shown?.watch ?? changing;
+  const ask = (said: string[], typed: boolean, confirmed?: true) => {
+    const request = newRequest();
+    setAsked({ request, said, typed });
+    send({ type: 'set_up_watch', request, said, ...(draft ? { draft: draftOf(draft) } : {}), ...(changing ? { watch: changing.id } : {}), ...(confirmed ? { confirmed } : {}) });
+  };
+  const say = () => text.trim() !== '' && !pending && ask([...held, text.trim()], true);
+  const save = () => {
+    if (!shown?.watch) return;
+    const draft = draftOf(shown.watch);
+    send(changing ? { type: 'update_watch', id: changing.id, draft } : { type: 'create_watch', draft });
+    onClose();
+  };
+  const command = shown?.watch?.source.kind === 'command';
+
+  return (
+    <Modal
+      wide
+      title={changing ? 'Change watch' : 'New watch'}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => onDetails(shown?.watch ?? null)}>
+            Show details
+          </Button>
+          <span className="modal-foot-gap" />
+          <Button onClick={onClose}>Cancel</Button>
+          {shown && (
+            <Button variant="primary" disabled={pending || shown.confirm !== null} onClick={save}>
+              {changing ? 'Save' : 'Create'}
+            </Button>
+          )}
+        </>
+      }
+    >
+      {shown && <SetUp set_up={shown} />}
+      {shown?.confirm && (
+        <div className="field">
+          <pre className="prompt-told watch-confirm">{shown.confirm}</pre>
+          <p className="field-hint">{command ? 'Arbor has not run this yet, and runs it only once you say so.' : 'Arbor has not read this yet, and reads it only once you say so.'}</p>
+          <span>
+            <Button small variant="primary" disabled={pending} onClick={() => ask([], false, true)}>
+              {command ? 'Run it once' : 'Read it once'}
+            </Button>
+          </span>
+        </div>
+      )}
+      {!pending && last?.missing && (
+        <div className="field">
+          <p>{last.missing}</p>
+          {last.nearest.length > 0 && (
+            <div className="row">
+              {last.nearest.map((nearest) => (
+                <Button small key={nearest} onClick={() => ask([...held, `Use ${nearest}.`], false)}>
+                  {nearest}
+                </Button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {!pending && last?.problem && <p className="field-problem">{last.problem}</p>}
+      <div className="field">
+        {!shown && <span className="field-label">{changing ? 'What should change?' : 'What should Arbor watch, and what should it do about it?'}</span>}
+        <SpeechArea
+          autoFocus
+          rows={shown ? 2 : 3}
+          value={text}
+          onValue={setText}
+          aria-label={shown ? 'Correct it in words' : undefined}
+          placeholder={shown ? 'Correct it in words, such as "only grades below B"' : changing ? 'Read it every five minutes, and only the ones labelled urgent' : 'Tell me when a message in #releases asks for a fix, and start Release fixer on it'}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) say();
+          }}
+        />
+        <div className="row">
+          <Button small variant={shown ? 'default' : 'primary'} disabled={pending || text.trim() === ''} onClick={say}>
+            {shown ? 'Correct it' : changing ? 'Change it' : 'Set it up'}
+          </Button>
+          {pending && (
+            <span className="field-hint schedule-running">
+              <Spinner size={11} /> {doing ?? 'Setting it up…'}
+            </span>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** A draft in sentences, as Arbor wrote them. */
+function SetUp({ set_up }: { set_up: WatchSetUp }) {
+  return (
+    <div className="watch-set-up">
+      {[set_up.reads, set_up.found, set_up.starts]
+        .filter((line) => line !== '')
+        .map((line, at) => (
+          <p key={at}>{line}</p>
+        ))}
+      {set_up.note && <p className="field-hint">{set_up.note}</p>}
+      {set_up.looked_up.length > 0 && (
+        <div className="field-hint">
+          Looked up
+          <ul className="watch-looked-up">
+            {set_up.looked_up.map((what, at) => (
+              <li key={at}>{what}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {set_up.by && <p className="field-hint">Set up by {set_up.by}</p>}
+      {set_up.tried?.problem && <p className="field-problem">{set_up.tried.problem}</p>}
+    </div>
+  );
+}
+
+/** The form a watch is made with, or with `changing` the one it is changed with; with `filled`, filled from that draft. */
+function WatchForm({ changing, filled, onClose }: { changing?: Watch; filled?: WatchStored; onClose(): void }) {
   const send = useStore((s) => s.send);
   const servers = useStore((s) => s.servers);
   const agents = useStore((s) => s.agents);
@@ -351,10 +516,11 @@ function WatchForm({ changing, onClose }: { changing?: Watch; onClose(): void })
   const providers = useStore((s) => s.providers);
   const local = useStore((s) => s.local.models);
   const defaultCwd = useStore((s) => s.defaultCwd);
-  const src: WatchSource | undefined = changing?.source;
-  const was = changing?.start;
+  const kept = filled ?? changing;
+  const src: WatchSource | undefined = kept?.source;
+  const was = kept?.start;
 
-  const [name, setName] = useState(changing?.name ?? '');
+  const [name, setName] = useState(kept?.name ?? '');
   const [kind, setKind] = useState<WatchSource['kind']>(src?.kind ?? (servers.length > 0 ? 'tool' : 'address'));
   const [server, setServer] = useState<number>(src?.kind === 'tool' ? src.server : (servers[0]?.id ?? 0));
   const [tool, setTool] = useState(src?.kind === 'tool' ? src.tool : '');
@@ -363,15 +529,15 @@ function WatchForm({ changing, onClose }: { changing?: Watch; onClose(): void })
   const [headers, setHeaders] = useState<Row[]>(src?.kind === 'address' ? savedRows(src.headers) : []);
   const [command, setCommand] = useState(src?.kind === 'command' ? src.command : '');
   const [env, setEnv] = useState<Row[]>(src?.kind === 'command' ? savedRows(src.env) : []);
-  const [words, setWords] = useState(changing?.words ?? '');
-  const [reading, setReading] = useState(changing ? JSON.stringify(changing.reading, null, 2) : '');
+  const [words, setWords] = useState(kept?.words ?? '');
+  const [reading, setReading] = useState(kept ? JSON.stringify(kept.reading, null, 2) : '');
   // The reading is the precise form: kept out of the way once there is one, open while there is none.
-  const [readingOpen, setReadingOpen] = useState(!changing);
-  const [counts, setCounts] = useState<WatchCounts>(changing?.counts ?? { appear: true, change: false, go: false });
-  const [every, setEvery] = useState(String(changing?.every_secs ?? 60));
-  const [brief, setBrief] = useState(changing?.brief ?? '');
+  const [readingOpen, setReadingOpen] = useState(!kept);
+  const [counts, setCounts] = useState<WatchCounts>(kept?.counts ?? { appear: true, change: false, go: false });
+  const [every, setEvery] = useState(String(kept?.every_secs ?? 60));
+  const [brief, setBrief] = useState(kept?.brief ?? '');
   const usable = local.filter((model) => model.enabled && !model.problem);
-  const [triage, setTriage] = useState<WatchModel>(() => changing?.triage ?? (usable[0] ? { provider: LOCAL, model: usable[0].name } : { provider: firstProvider(providers), model: null }));
+  const [triage, setTriage] = useState<WatchModel>(() => kept?.triage ?? (usable[0] ? { provider: LOCAL, model: usable[0].name } : { provider: firstProvider(providers), model: null }));
   const [runs, setRuns] = useState<WatchStart['runs']>(was?.runs ?? (workflows.length > 0 ? 'workflow' : agents.length > 0 ? 'agent' : 'architect'));
   const [workflow, setWorkflow] = useState<number>(was?.runs === 'workflow' ? was.workflow : (workflows[0]?.id ?? 0));
   const [agent, setAgent] = useState<number>(was?.runs === 'agent' ? was.agent : (agents[0]?.id ?? 0));

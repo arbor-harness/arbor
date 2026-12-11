@@ -12,6 +12,31 @@ something to judge. An hour with nothing new costs nothing.
 Nothing in a watch knows any service by name. It reads a source, is told in a few words how
 what comes back is to be read, and remembers what it saw.
 
+## Setting one up from a sentence
+
+*New watch* opens with one box: say what Arbor should watch and what it should do about it,
+such as "Tell me when a release in #releases gets a grade below B, and have an agent look
+into it". The strongest model that is ready takes it from there, and another, a local one
+included, if that one cannot be asked. It:
+
+- picks the source from the read-only tools of your tool servers, and looks up with those
+  what it needs, such as the id that goes with a channel's name. Arbor makes each call for
+  it, at most eight, and only of a tool its server marks as read-only;
+- has the source read once, and works out how it is read and what counts;
+- writes the brief from your words and says how often to check;
+- picks the triage model, a local one if one is ready, and what to start: an agent of your
+  library or a workflow that fits, and otherwise an architect alone.
+
+What comes back is a draft and never a saved watch: a few sentences saying what is read and
+how often, what is there right now, and what is started. Under it are *Create*, a box to
+correct it in words ("only grades below B"), and *Show details*, the whole form described
+below with the draft filled in. Changing a saved watch opens the same way.
+
+Some things stay with you. What a run may do without asking is never set by the model: a new
+watch asks first, and a changed one keeps what you gave it. A command or a web address the
+model proposes is shown in full and is run or read only once you say so. And when it cannot
+find something you named, it says what is missing and offers the nearest things there are.
+
 ## What a watch is made of
 
 **A source**, one of three:
