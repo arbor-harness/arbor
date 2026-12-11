@@ -460,7 +460,7 @@ differ: [docs/subscriptions.md](docs/subscriptions.md).
 <details>
 <summary><b>What you need, and the commands</b> (for developers)</summary>
 
-Rust 1.92 or newer, Node 20 or newer, at least one of the CLIs, and on Linux WebKitGTK. The
+Rust 1.94 or newer, Node 20 or newer, at least one of the CLIs, and on Linux WebKitGTK. The
 full list of packages is in [docs/install.md](docs/install.md#run-it-from-source).
 
 ```sh

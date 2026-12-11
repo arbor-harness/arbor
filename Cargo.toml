@@ -9,7 +9,7 @@ default-members = ["crates/arbor-core", "crates/arbor-computer", "crates/arbor-c
 version = "0.2.6"
 edition = "2024"
 license = "Apache-2.0"
-rust-version = "1.92"
+rust-version = "1.94"
 
 [profile.release]
 lto = "thin"
