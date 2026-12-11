@@ -5,14 +5,15 @@
 import { ChevronDown, ChevronRight, ExternalLink, Pencil, Play, Plus, Radar, Square, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { effortOn, usualModel } from '../models';
+import { useDictation } from '../dictation';
 import { useStore } from '../store';
 import { LOCAL, firstProvider, inOrder, providerLabel, rememberedFolder, rememberedMode } from '../team';
 import type { PermissionMode, Watch, WatchCounts, WatchDraft, WatchHappened, WatchLogged, WatchModel, WatchReading, WatchRun, WatchSetUp, WatchSource, WatchSourceDraft, WatchStart, WatchStored, WatchTry, WatchVerdict, WatchWords } from '../types';
 import { Modal } from './Dialogs';
-import { SpeechArea } from './Dictation';
+import { SpeechArea, useAfterSpeech } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
 import { Prose } from './Prose';
-import { FolderField, PermissionField, ago, lasted, shortFolder, until, useNow } from './Schedules';
+import { DayList, type DayRow, FolderField, PermissionField, ago, lasted, shortFolder, until, useNow } from './Schedules';
 import { type Row, Rows, begun, rowsProblem } from './Servers';
 import { Button, Field, Spinner } from './ui';
 
@@ -239,67 +240,113 @@ function WatchRow({ watch, now, onChange }: { watch: Watch; now: number; onChang
   );
 }
 
-/** The work a watch started, the latest first. */
+/** The work a watch started: listed by day, the latest first, and the one chosen open beside them. */
 function WatchRuns({ watch, now }: { watch: Watch; now: number }) {
+  const runs = useMemo(() => [...watch.runs].reverse(), [watch.runs]);
+  const atWork = runs.filter((run) => run.state === 'at_work').length;
+  const waiting = runs.filter((run) => run.state === 'waiting').length;
+  // A run that ended any other way than finishing was stopped, or failed.
+  const failed = (run: WatchRun) => run.state === 'ended' && !run.note.startsWith('Finished');
+  return (
+    <DayList
+      wide
+      items={runs}
+      at={(run) => run.began_ms}
+      id={(run) => run.n}
+      label="Runs"
+      count={[plural(runs.length, 'run'), atWork > 0 ? `${atWork} at work` : null, waiting > 0 ? `${waiting} waiting` : null].filter(Boolean).join(', ')}
+      row={(run) => ({
+        tone: run.state === 'at_work' ? 'busy' : run.state === 'waiting' ? 'quiet' : failed(run) ? 'failed' : undefined,
+        name: run.title,
+        end: run.state === 'at_work' ? 'At work' : run.state === 'waiting' ? 'Waiting' : failed(run) ? (run.note.startsWith('Stopped') ? 'Stopped' : 'Failed') : run.ended_ms !== null ? lasted(run.ended_ms - run.began_ms) : '',
+        title: run.note,
+      })}
+    >
+      {(run) => <WatchRunOpen key={run.n} watch={watch} run={run} now={now} />}
+    </DayList>
+  );
+}
+
+function WatchRunOpen({ watch, run, now }: { watch: Watch; run: WatchRun; now: number }) {
   const send = useStore((s) => s.send);
   const open = useStore((s) => s.open);
-  const sessions = useStore((s) => s.runCards);
-  const runs = useMemo(() => [...watch.runs].reverse(), [watch.runs]);
+  const session = useStore((s) => run.card != null && s.runCards.some((card) => card.id === run.card));
   return (
-    <div className="schedule-runs">
-      {runs.map((run, at) => {
-        const session = run.card != null && sessions.some((card) => card.id === run.card);
-        return (
-          <div className="schedule-run watch-run" key={run.n}>
-            <p className="schedule-run-head">
-              <span>
-                {run.n}. {run.title}
-              </span>
-              <span>
-                {RUN_STATE[run.state]}, began {new Date(run.began_ms).toLocaleString()}
-                {run.ended_ms !== null ? `, took ${lasted(run.ended_ms - run.began_ms)}` : run.state === 'at_work' ? `, at work for ${lasted(now - run.began_ms)}` : ''}
-              </span>
-            </p>
-            {run.note && <p className="schedule-run-none">{run.note}</p>}
-            {(session || run.state !== 'ended') && (
-              <div className="schedule-run-open row">
-                {session && (
-                  <Button small icon={<ExternalLink size={12} />} onClick={() => open({ kind: 'feature', card: run.card! })} title="Open this run as a session, with its agents and changes">
-                    Open session
-                  </Button>
-                )}
-                {run.state !== 'ended' && (
-                  <Button small icon={<Square size={10} fill="currentColor" />} onClick={() => send({ type: 'stop_watch_run', id: watch.id, run: run.n })} title="Stop this run. The watch goes on.">
-                    Stop
-                  </Button>
-                )}
-              </div>
-            )}
-            {run.report && (
-              <details className="schedule-steps" open={at === 0}>
-                <summary>What it reported</summary>
-                <Prose text={run.report} folder={watch.start.cwd} />
-              </details>
-            )}
-          </div>
-        );
-      })}
+    <div className="schedule-run">
+      <p className="schedule-run-head">
+        <span>
+          {run.n}. {run.title}
+        </span>
+        <span>
+          {RUN_STATE[run.state]}, began {new Date(run.began_ms).toLocaleString()}
+          {run.ended_ms !== null ? `, took ${lasted(run.ended_ms - run.began_ms)}` : run.state === 'at_work' ? `, at work for ${lasted(now - run.began_ms)}` : ''}
+        </span>
+      </p>
+      {run.note && <p className="schedule-run-none watch-run-note">{run.note}</p>}
+      {(session || run.state !== 'ended') && (
+        <div className="schedule-run-open row">
+          {session && (
+            <Button small icon={<ExternalLink size={12} />} onClick={() => open({ kind: 'feature', card: run.card! })} title="Open this run as a session, with its agents and changes">
+              Open session
+            </Button>
+          )}
+          {run.state !== 'ended' && (
+            <Button small icon={<Square size={10} fill="currentColor" />} onClick={() => send({ type: 'stop_watch_run', id: watch.id, run: run.n })} title="Stop this run. The watch goes on.">
+              Stop
+            </Button>
+          )}
+        </div>
+      )}
+      {run.report ? <Prose text={run.report} folder={watch.start.cwd} /> : run.state === 'ended' && <p className="schedule-run-none">It left no report.</p>}
     </div>
   );
 }
 
-/** What a watch found, the latest first, and what triage made of each: to be told where it was wrong. */
+/** A verdict in a word, for a row of the log. */
+const VERDICT_SHORT: Record<WatchVerdict, string> = { waiting: 'Waiting', missed: 'Missed', ignore: 'Ignored', note: 'Noted', join: 'Joined', start: 'Started' };
+const VERDICT_TONE: Record<WatchVerdict, DayRow['tone']> = { waiting: 'quiet', missed: 'failed', ignore: 'quiet', note: 'busy', join: undefined, start: undefined };
+
+/**
+ * What a watch found and what triage made of each: listed by day, the latest first, with the
+ * one chosen open beside them, to be told where it was wrong.
+ */
 function WatchLog({ watch }: { watch: Watch }) {
   const lines = useMemo(() => [...watch.log].reverse(), [watch.log]);
+  const [noIgnored, setNoIgnored] = useState(false);
+  const ignored = lines.filter((line) => line.verdict === 'ignore').length;
+  const started = lines.filter((line) => line.verdict === 'start').length;
+  const some = ignored > 0 && ignored < lines.length;
+  const listed = noIgnored && some ? lines.filter((line) => line.verdict !== 'ignore') : lines;
   return (
-    <div className="schedule-runs">
-      <ol className="watch-log">
-        {lines.map((line) => (
-          <LogLine key={line.n} watch={watch.id} line={line} />
-        ))}
-      </ol>
-    </div>
+    <DayList
+      wide
+      items={listed}
+      at={(line) => line.at_ms}
+      id={(line) => line.n}
+      label="What it found"
+      count={[`${lines.length} found`, started > 0 ? `${started} started work` : null, ignored > 0 ? `${ignored} ignored` : null].filter(Boolean).join(', ')}
+      filter={
+        some ? (
+          <button type="button" className={`schedule-run-filter is-plain ${noIgnored ? 'is-on' : ''}`} aria-pressed={noIgnored} onClick={() => setNoIgnored(!noIgnored)}>
+            Hide ignored
+          </button>
+        ) : undefined
+      }
+      row={(line) => ({ tone: VERDICT_TONE[line.verdict], name: line.title || line.id, end: VERDICT_SHORT[line.verdict], title: line.why })}
+    >
+      {(line) => <LogLine key={line.n} watch={watch.id} line={line} />}
+    </DayList>
   );
+}
+
+/** An item as it was kept, set out to be read where it is data. */
+function itemText(text: string): string {
+  try {
+    const data: unknown = JSON.parse(text);
+    return typeof data === 'object' && data !== null ? JSON.stringify(data, null, 2) : text;
+  } catch {
+    return text;
+  }
 }
 
 function LogLine({ watch, line }: { watch: number; line: WatchLogged }) {
@@ -311,7 +358,7 @@ function LogLine({ watch, line }: { watch: number; line: WatchLogged }) {
     send({ type: 'mark_watch_verdict', id: watch, line: line.n, should });
   };
   return (
-    <li className="watch-line">
+    <div className="schedule-run watch-line">
       <p className="schedule-run-head">
         <span title={line.id}>{line.title || line.id}</span>
         <span>{new Date(line.at_ms).toLocaleString()}</span>
@@ -351,7 +398,8 @@ function LogLine({ watch, line }: { watch: number; line: WatchLogged }) {
           </Button>
         </div>
       )}
-    </li>
+      {line.text.trim() !== '' && <pre className="watch-line-text mono">{itemText(line.text)}</pre>}
+    </div>
   );
 }
 
@@ -450,7 +498,20 @@ function WatchSetUpForm({ changing, onClose, onSaved, onDetails }: { changing?: 
     keep({ asked: { request, said, typed } });
     send({ type: 'set_up_watch', request, ...(model ? { model } : {}), said, ...(draft ? { draft: draftOf(draft) } : {}), ...(changing ? { watch: changing.id } : {}), ...(confirmed ? { confirmed } : {}) });
   };
-  const say = () => text.trim() !== '' && !pending && ask([...held, text.trim()], true);
+  // Pressed while still talking, it stops the microphone and goes ahead once the last words
+  // are written in, so that what is set up is everything that was said. The words are read
+  // from where they are kept, which has them even if the dialog was closed meanwhile.
+  const talking = useDictation((s) => s.field !== null && (s.status?.phase === 'recording' || s.status?.phase === 'transcribing'));
+  const [say, saying, speech] = useAfterSpeech(() => {
+    const kept = useStore.getState();
+    const now = kept.watchWords[String(changing?.id ?? 'new')] ?? NOTHING_SAID;
+    const busy = now.asked !== null && kept.watchSetUp[now.asked.request] === undefined;
+    if (now.text.trim() !== '' && !busy) ask([...now.held, now.text.trim()], true);
+  });
+  const cancel = () => {
+    speech.drop();
+    onClose();
+  };
   const save = () => {
     if (!shown?.watch) return;
     const draft = draftOf(shown.watch);
@@ -475,7 +536,7 @@ function WatchSetUpForm({ changing, onClose, onSaved, onDetails }: { changing?: 
             </Button>
           )}
           <span className="modal-foot-gap" />
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={cancel}>Cancel</Button>
           {shown && (
             <Button variant="primary" disabled={pending || shown.confirm !== null} onClick={save}>
               {changing ? 'Save' : 'Create'}
@@ -525,7 +586,15 @@ function WatchSetUpForm({ changing, onClose, onSaved, onDetails }: { changing?: 
           }}
         />
         <div className="row">
-          <Button small variant={shown ? 'default' : 'primary'} disabled={pending || text.trim() === ''} onClick={say}>
+          <Button
+            small
+            variant={shown ? 'default' : 'primary'}
+            disabled={pending || saying !== null || (text.trim() === '' && !talking)}
+            icon={saying !== null ? <Spinner size={11} /> : undefined}
+            aria-busy={saying !== null}
+            title={saying !== null ? 'Waiting for your last words to be written in' : talking ? 'Stops the microphone, and goes ahead once your last words are in' : undefined}
+            onClick={() => say()}
+          >
             {shown ? 'Correct it' : changing ? 'Change it' : 'Set it up'}
           </Button>
           <select className="watch-set-up-with" aria-label="The model that sets it up" title="The model that sets it up. It is asked once, so a strong one is worth it." value={chosen} disabled={pending} onChange={(e) => choose(e.target.value)}>

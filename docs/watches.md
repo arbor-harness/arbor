@@ -33,6 +33,9 @@ how often, what is there right now, and what is started. Under it are *Create*, 
 correct it in words ("only grades below B"), and *Show details*, the whole form described
 below with the draft filled in. Changing a saved watch opens the same way.
 
+Said by voice, it need not be stopped first: pressing the button while the microphone is on
+stops it, waits for the last words to be written in, and then goes ahead with all of them.
+
 What you said is kept until a watch is made of it. Opening the details while the model is
 still at work shows it at work there, with your words under *What to watch for*, and the
 form is filled in when it is done; *Back to words* returns to the draft. Closing the dialog
@@ -179,7 +182,10 @@ at work when Arbor closed is stopped.
 
 ## The log
 
-Each watch lists what it found: the item, what happened to it, the verdict and the reason.
+*Log* on a watch's row lists what it found by day, the latest first, as a schedule lists its
+reports: when, the item, and the verdict. The line chosen is open beside the list, with what
+happened to the item, the reason, and the item itself as it was read. *Runs* lists the work
+it started the same way, with each run's report beside it.
 *Wrong* on a line says what the verdict should have been. That is kept with the brief as an
 example, and triage is shown it from then on, so a like item is sorted your way afterwards.
 Marking a line starts nothing by itself.

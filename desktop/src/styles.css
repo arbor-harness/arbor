@@ -2170,6 +2170,10 @@ body.is-resizing-rows .tree-splitter:active::after {
   gap: 0 18px;
   align-items: start;
 }
+/* Rows that carry a name need the room for it. */
+.schedule-runs.has-list.is-wide {
+  grid-template-columns: minmax(280px, 42%) minmax(0, 1fr);
+}
 .schedule-run-side {
   display: flex;
   flex-direction: column;
@@ -2198,6 +2202,10 @@ body.is-resizing-rows .tree-splitter:active::after {
 .schedule-run-filter.is-on {
   border-color: var(--red);
   color: var(--red);
+}
+.schedule-run-filter.is-plain.is-on {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .schedule-run-list {
   max-height: 340px;
@@ -2252,7 +2260,24 @@ body.is-resizing-rows .tree-splitter:active::after {
 .schedule-run-row.is-failed .schedule-run-dot {
   background: var(--red);
 }
+.schedule-run-row.is-busy .schedule-run-dot {
+  background: var(--accent);
+}
+.schedule-run-row.is-quiet .schedule-run-dot {
+  background: var(--border-strong);
+}
+.schedule-run-time {
+  flex: none;
+}
+.schedule-run-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .schedule-run-took {
+  flex: none;
   margin-left: auto;
   color: var(--text-3);
   font-size: 11.5px;
@@ -2348,12 +2373,6 @@ body.is-resizing-rows .tree-splitter:active::after {
   color: var(--text);
   overflow-wrap: anywhere;
 }
-.watch-run + .watch-run,
-.watch-line + .watch-line {
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
-}
-.watch-log,
 .watch-items {
   margin: 0;
   padding: 0;
@@ -2362,19 +2381,32 @@ body.is-resizing-rows .tree-splitter:active::after {
   flex-direction: column;
   gap: 10px;
 }
-.watch-log {
-  max-height: 420px;
-  overflow-y: auto;
-}
 .watch-line {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 2px;
+  gap: 6px;
 }
 .watch-line .schedule-run-head {
   align-self: stretch;
   margin-bottom: 0;
+}
+.watch-line-text {
+  align-self: stretch;
+  margin: 4px 0 0;
+  max-height: 260px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.watch-run-note {
+  margin-bottom: 8px;
 }
 .watch-line-what {
   color: var(--text-2);
