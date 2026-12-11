@@ -4891,6 +4891,12 @@ body.is-resizing-rows .tree-splitter:active::after {
   flex-direction: column;
   align-items: flex-start;
 }
+/* The reply is as wide as the chat and no wider: left to its own width, a long line of code or a
+   wide table would stretch it past the edge, where the rest of its text is cut off. */
+.t-said > .prose {
+  align-self: stretch;
+  min-width: 0;
+}
 .t-use {
   background: transparent;
   display: inline-flex;
