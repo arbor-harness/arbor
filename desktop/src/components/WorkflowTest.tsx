@@ -6,11 +6,11 @@
 import { ChevronDown, ChevronRight, ExternalLink, Play, Square } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
-import { rememberedFolder, rememberedMode } from '../team';
-import type { Schedule, Workflow } from '../types';
+import { firstProvider, rememberedFolder, rememberedMode } from '../team';
+import type { PermissionMode, Schedule, Workflow } from '../types';
 import { Modal } from './Dialogs';
 import { SpeechArea, useAfterSpeech } from './Dictation';
-import { FolderField, Runs, ago, lasted, useNow } from './Schedules';
+import { FolderField, PermissionField, Runs, ago, lasted, useNow } from './Schedules';
 import { Button, Field, Spinner } from './ui';
 
 /** The test that belongs to a workflow: there is none until it is first tested. */
@@ -69,10 +69,11 @@ export function TestReports({ workflow, showing, setShowing, small }: { workflow
 }
 
 /**
- * The button that runs `workflow` once. It asks first which folder to run in, and what the
- * architect should know for this run alone, which may be nothing. While a run is at work it only shows that run (`onRun`).
+ * The button that runs `workflow` once. It asks first which folder to run in, what the team may
+ * do there with nobody to ask, and what the architect should know for this run alone, which may
+ * be nothing. While a run is at work it only shows that run (`onRun`).
  */
-export function RunNow({ workflow, small, disabled, title, onRun }: { workflow: Pick<Workflow, 'id' | 'name'>; small?: boolean; disabled?: boolean; title?: string; onRun: () => void }) {
+export function RunNow({ workflow, small, disabled, title, onRun }: { workflow: Pick<Workflow, 'id' | 'name' | 'team'>; small?: boolean; disabled?: boolean; title?: string; onRun: () => void }) {
   const send = useStore((s) => s.send);
   const defaultCwd = useStore((s) => s.defaultCwd);
   const test = useTest(workflow.id);
@@ -82,8 +83,12 @@ export function RunNow({ workflow, small, disabled, title, onRun }: { workflow: 
   // Until one is chosen: the project that is open, or where it ran the last time.
   const [chosen, setCwd] = useState<string | null>(null);
   const cwd = chosen ?? project ?? test?.job?.cwd ?? (rememberedFolder() || defaultCwd);
+  const providers = useStore((s) => s.providers);
+  // Until one is chosen: what it was last run with, or what the last feature was created with.
+  const [picked, setMode] = useState<PermissionMode | null>(null);
+  const mode = picked ?? test?.job?.permission_mode ?? rememberedMode();
   const [run, waiting, speech] = useAfterSpeech(() => {
-    send({ type: 'test_workflow', id: workflow.id, cwd: cwd.trim(), permission_mode: rememberedMode(), prompt: prompt.trim() });
+    send({ type: 'test_workflow', id: workflow.id, cwd: cwd.trim(), permission_mode: mode, prompt: prompt.trim() });
     setAsking(false);
     setPrompt('');
     onRun();
@@ -113,6 +118,12 @@ export function RunNow({ workflow, small, disabled, title, onRun }: { workflow: 
         >
           <p className="modal-text">It runs once as last saved, with nobody to ask. It takes real usage.</p>
           <FolderField cwd={cwd} setCwd={setCwd} hint="The team works inside this folder, as it is: not in a copy. What it changes is changed there." />
+          <PermissionField
+            mode={mode}
+            setMode={setMode}
+            runsOn={workflow.team.provider || firstProvider(providers)}
+            hint="Nobody is there to ask when it runs. Whatever the team would have asked about is refused, and the run’s steps say so."
+          />
           <Field label="Anything to tell the architect" hint="Optional, and for this run alone: what to work on, how you want it done, or what to be aware of. Left empty, the architect goes by the workflow as it is.">
             <SpeechArea autoFocus rows={4} value={prompt} onValue={setPrompt} placeholder="Work on the open ticket about sign-in. Keep the change small, and do not touch the migrations." />
           </Field>
