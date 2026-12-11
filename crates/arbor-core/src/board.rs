@@ -15,6 +15,7 @@ use crate::own_copy::OwnCopy;
 use crate::schedule::{AgentJob, Schedule, ScheduleDraft};
 use crate::servers::Server;
 use crate::shipped::Shipped;
+use crate::watch::{Runs, Watch};
 use crate::workflow::Workflow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -217,6 +218,11 @@ pub struct Card {
     /// and goes with the schedule's memory of that run. `None` for every feature.
     #[serde(default)]
     pub schedule: Option<u64>,
+    /// The watch this card is a run of, for one made when a watch found something that needs
+    /// work: see [`crate::watch`]. Like a schedule's run it is no feature on the person's
+    /// board, and goes with the watch's memory of that run. `None` for every feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<u64>,
     /// Whether this is a chat: a conversation with a model about whatever the person likes,
     /// with no feature to build. Such a card is not on the board, has no team and no copy of
     /// the project, and its description is the first thing the person said.
@@ -438,9 +444,10 @@ impl Card {
         }
     }
 
-    /// Whether this is a feature of the person's board, rather than a schedule's run or a chat.
+    /// Whether this is a feature of the person's board, rather than a run of a schedule or
+    /// of a watch, or a chat.
     pub fn is_feature(&self) -> bool {
-        self.schedule.is_none() && !self.chat
+        self.schedule.is_none() && self.watch.is_none() && !self.chat
     }
 
     /// The first message to the architect. For a schedule's run and a task run with nobody
@@ -513,6 +520,10 @@ pub struct Board {
     /// their own.
     #[serde(default)]
     pub schedules: Vec<Schedule>,
+    /// What is read every so often for news that needs work: see [`crate::watch`]. What each
+    /// remembers is kept apart, and so is whatever its source is sent along.
+    #[serde(default)]
+    pub watches: Vec<Watch>,
     /// Accounts added beyond each CLI's usual one.
     #[serde(default)]
     pub accounts: Vec<Account>,
@@ -654,6 +665,7 @@ impl Board {
             own_copy: true,
             copy: None,
             schedule: None,
+            watch: None,
             chat: false,
             in_place: false,
             bare: false,
@@ -779,12 +791,14 @@ impl Board {
         self.servers.iter_mut().find(|server| server.id == id)
     }
 
-    /// An id for a tool server or a local model that is about to be added. Ids are never used
-    /// twice, by either, so the secrets kept for one that was removed cannot become another's.
+    /// An id for a tool server, a local model or a watch that is about to be added. Ids are
+    /// never used twice, by any of them, so the secrets kept for one that was removed cannot
+    /// become another's.
     pub fn new_server_id(&mut self) -> u64 {
         let servers = self.servers.iter().map(|s| s.id);
         let highest = servers
             .chain(self.local.iter().map(|m| m.id))
+            .chain(self.watches.iter().map(|w| w.id))
             .max()
             .unwrap_or(0);
         self.next_server_id = self.next_server_id.max(highest) + 1;
@@ -836,6 +850,9 @@ impl Board {
         let gone = self.agents.remove(at);
         self.schedules
             .retain(|schedule| schedule.job.as_ref().and_then(AgentJob::runs_agent) != Some(id));
+        // And a watch that started it has nothing left to start.
+        self.watches
+            .retain(|watch| watch.start.runs != Runs::Agent { agent: id });
         for card in &mut self.cards {
             if !card.team.library.contains(&id) {
                 continue;
@@ -901,6 +918,8 @@ impl Board {
         // A schedule that ran it has nothing left to run.
         self.schedules
             .retain(|schedule| schedule.job.as_ref().and_then(|job| job.workflow) != Some(id));
+        self.watches
+            .retain(|watch| watch.start.runs != Runs::Workflow { workflow: id });
         for card in &mut self.cards {
             if card.team.workflow == Some(id) {
                 card.team.workflow = None;
@@ -928,7 +947,22 @@ impl Board {
         let servers = self.servers.iter().map(|server| server.id);
         servers
             .chain(self.local.iter().map(|model| model.id))
+            .chain(self.watches.iter().map(|watch| watch.id))
             .collect()
+    }
+
+    pub fn watch(&self, id: u64) -> Option<&Watch> {
+        self.watches.iter().find(|watch| watch.id == id)
+    }
+
+    pub fn watch_mut(&mut self, id: u64) -> Option<&mut Watch> {
+        self.watches.iter_mut().find(|watch| watch.id == id)
+    }
+
+    pub fn remove_watch(&mut self, id: u64) -> bool {
+        let before = self.watches.len();
+        self.watches.retain(|watch| watch.id != id);
+        self.watches.len() != before
     }
 
     pub fn remove_server(&mut self, id: u64) -> bool {

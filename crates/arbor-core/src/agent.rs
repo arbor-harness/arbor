@@ -56,6 +56,11 @@ pub struct AgentSpec {
     /// has a way to. The CLI asks before each thing it does there, as for any other tool.
     #[serde(default)]
     pub browser: bool,
+    /// The agent is only asked something: where its CLI can be started with none of its own
+    /// tools, it is. For a model that sorts or describes what it is shown and is to act on
+    /// nothing, whatever that says.
+    #[serde(default)]
+    pub no_tools: bool,
 }
 
 /// One step in the order a team works in. The workers of a stage work side by side; the stages
@@ -335,6 +340,7 @@ impl AgentSpec {
             models: Vec::new(),
             attachments: None,
             browser: false,
+            no_tools: false,
         }
     }
 }

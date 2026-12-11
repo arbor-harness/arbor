@@ -9,7 +9,7 @@
 pub const BRIEF: &str = "To point the person at a part of Arbor, write a Markdown link to its \
     address, which opens it when clicked: `arbor:feature/12` for a feature, a chat or an \
     archived feature by its number, `arbor:workflow/3` for a workflow by its id, and \
-    `arbor:board`, `arbor:chats`, `arbor:schedules`, `arbor:agents`, `arbor:workflows`, \
-    `arbor:spend`, `arbor:archive` and `arbor:settings` for those pages. As in \
+    `arbor:board`, `arbor:chats`, `arbor:schedules`, `arbor:watches`, `arbor:agents`, \
+    `arbor:workflows`, `arbor:spend`, `arbor:archive` and `arbor:settings` for those pages. As in \
     `[Schedules](arbor:schedules)`. A feature named in passing as \"feature 12\" is made a \
     link without one. Link only to what is there.";

@@ -104,6 +104,8 @@ these tools, with nothing to set up, and uses them without asking:
 | `list_workflows`, `add_workflow`, `update_workflow`, `remove_workflow` | Workflows: lay one out (its own workers, the library agents it uses, its stages and which stage sends the work back to which, how many times), change it, or forget it. |
 | `list_schedules`, `get_schedule` | What is done on a timer, how the last run went, and in full what a scheduled agent reported and did. |
 | `add_schedule`, `update_schedule`, `remove_schedule`, `run_schedule` | Put a workflow's whole team, or one agent from the library, on a timer with a task, a folder and what it may do without asking, or have a feature's session asked a question on one; change its timing or task, switch it off or on, delete it, or run it now. |
+| `list_watches`, `get_watch` | What is [watched](watches.md): each watch's source, whether it is on, how its last check went and what waits for triage, and in full what one found lately with each verdict, its runs and what they reported. |
+| `add_watch`, `update_watch`, `remove_watch` | Have a source read every so often with no model (a read-only tool of a tool server, a web address, or a command) and work started when something appears, changes or goes away there; change one, switch it off, or delete it. |
 
 So a feature can be asked, in plain words, to work the board: "split this into three features
 and start the first", or "tell the checkout feature the endpoint moved". And to set Arbor up as
@@ -142,8 +144,16 @@ worker, `"runs_on"`) with the local model's name as `"model"`. See
   started with. A schedule made this way says who set it up, on its row and to whoever it
   speaks to: its agent, or the session it asks, is told the words are that agent's and not
   yours.
+- **Watches an agent makes.** A [watch](watches.md) starts work with nobody there to ask, so
+  the same holds as for a schedule: one that lets what it starts do more without asking than
+  its maker may is made switched off, and so is one whose agent or workflow is changed by a
+  caller with less leave. And Arbor cannot tell that a command only reads, or what answers at
+  a web address: a watch on either that an agent or a chat makes or changes is always
+  switched off, shows the command or the address in full under *Watches*, and runs only once
+  you switch it on. Its maker cannot switch it on. Values given for headers and variables are
+  kept as a tool server's keys are, and no tool reads them back.
 - **Chats.** A chat is given `list_models` and the tools that list, add, change and remove
-  agents, workflows and schedules, with `get_schedule`, and nothing else of Arbor's: not the
+  agents, workflows, schedules and watches, with `get_schedule` and `get_watch`, and nothing else of Arbor's: not the
   board's tools, not a feature's own (`lay_out_work`, `note_progress`, `note_shipped`,
   `goal_status`), and not `run_schedule`, since a chat starts no agents. It counts as *Ask
   first* whatever its own permissions are set to, as a program outside does: a schedule it

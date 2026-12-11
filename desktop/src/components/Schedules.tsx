@@ -581,7 +581,7 @@ export function useNow(busy: boolean): number {
   return now;
 }
 
-function until(at: number, now: number): string {
+export function until(at: number, now: number): string {
   const minutes = Math.round((at - now) / 60_000);
   if (minutes < 1) return 'in under a minute';
   if (minutes < 60) return `in ${minutes} min`;

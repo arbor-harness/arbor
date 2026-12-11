@@ -860,14 +860,14 @@ pub fn words(line: &str) -> Result<Vec<String>, String> {
 }
 
 /// The person's home folder, if this machine says where it is.
-fn home() -> Option<String> {
+pub(crate) fn home() -> Option<String> {
     let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var(variable).ok().filter(|home| !home.is_empty())
 }
 
 /// `~` and `~/…` as the person's home folder: what they mean by it, with no shell there to
 /// work it out.
-fn at_home(word: String, home: Option<&str>) -> String {
+pub(crate) fn at_home(word: String, home: Option<&str>) -> String {
     let Some(home) = home else {
         return word;
     };

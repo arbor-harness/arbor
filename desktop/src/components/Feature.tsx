@@ -1,7 +1,7 @@
 // One feature: its agents as a tree with the selected agent's terminal under it, what it has
 // changed in its folder, or its brief and team design.
 
-import { ArrowDown, ArrowLeft, ArrowUp, Bot, CalendarClock, Check, ChevronDown, CircleCheck, Ellipsis, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, RotateCcw, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus, Workflow, Archive as ArchiveIcon } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Bot, CalendarClock, Check, ChevronDown, CircleCheck, Ellipsis, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, Radar, RotateCcw, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus, Workflow, Archive as ArchiveIcon } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { ago, count, duration, latestShipped, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
@@ -46,8 +46,9 @@ export function Feature({ card }: { card: Card }) {
   const moveCard = useStore((s) => s.moveCard);
   const { draft, change, flush, adopt } = useDraft(card);
   const [renaming, setRenaming] = useState(false);
-  /** A run of a schedule's agent: kept off the board, with no brief or team to design. */
-  const isRun = card.schedule != null;
+  /** A run of a schedule's agent or of a watch: kept off the board, with no brief or team to design. */
+  const ofWatch = card.watch != null;
+  const isRun = card.schedule != null || ofWatch;
   /** The workflow whose test this run is, if it is one. */
   const testOf = useStore((s) => {
     const schedule = s.schedules.find((x) => x.id === card.schedule);
@@ -55,7 +56,8 @@ export function Feature({ card }: { card: Card }) {
   });
   const startedAt = useStore((s) => {
     const schedule = s.schedules.find((x) => x.id === card.schedule);
-    return [schedule?.last_run, ...(schedule?.earlier_runs ?? [])].find((r) => r?.card === card.id)?.at_ms ?? (schedule?.running?.card === card.id ? schedule.running.since_ms : null);
+    const watched = s.watches.find((x) => x.id === card.watch)?.runs.find((r) => r.card === card.id)?.began_ms;
+    return watched ?? [schedule?.last_run, ...(schedule?.earlier_runs ?? [])].find((r) => r?.card === card.id)?.at_ms ?? (schedule?.running?.card === card.id ? schedule.running.since_ms : null);
   });
   const [tab, setTab] = useState<Tab>(run ? 'activity' : isRun ? 'changes' : 'design');
   /** Which part of the team is being edited: the architect or a worker by position. */
@@ -124,7 +126,7 @@ export function Feature({ card }: { card: Card }) {
   return (
     <div className="feature">
       <header className="feature-head">
-        <button type="button" className="icon-btn" onClick={() => (isRun ? open(testOf !== null ? { kind: 'workflow', id: testOf } : { kind: 'schedules' }) : project === null ? open({ kind: 'board' }) : openProject(projectOf(card.cwd)))} aria-label={isRun ? (testOf !== null ? 'Back to the workflow' : 'Back to the schedules') : 'Back to the board'}>
+        <button type="button" className="icon-btn" onClick={() => (isRun ? open(testOf !== null ? { kind: 'workflow', id: testOf } : { kind: ofWatch ? 'watches' : 'schedules' }) : project === null ? open({ kind: 'board' }) : openProject(projectOf(card.cwd)))} aria-label={isRun ? (testOf !== null ? 'Back to the workflow' : ofWatch ? 'Back to the watches' : 'Back to the schedules') : 'Back to the board'}>
           <ArrowLeft size={17} />
         </button>
         <div className="feature-title">
@@ -145,7 +147,7 @@ export function Feature({ card }: { card: Card }) {
           <div className="feature-chips">
             {isRun ? (
               <Chip title={startedAt != null ? new Date(startedAt).toLocaleString() : undefined}>
-                <CalendarClock size={11} />{testOf !== null ? 'A run of a workflow' : 'A run of a schedule'}{startedAt != null && `, started ${when(startedAt)}`}
+                {ofWatch ? <Radar size={11} /> : <CalendarClock size={11} />}{testOf !== null ? 'A run of a workflow' : ofWatch ? 'A run of a watch' : 'A run of a schedule'}{startedAt != null && `, started ${when(startedAt)}`}
               </Chip>
             ) : (
               <Chip tone={card.column} title={doneAt !== null ? new Date(doneAt).toLocaleString() : undefined}>

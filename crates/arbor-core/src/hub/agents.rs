@@ -82,6 +82,7 @@ impl State {
         if self.board.remove_agent(id) {
             // The schedules that ran it went with it, and so do the runs under way.
             self.forget_schedules_gone();
+            self.forget_watches_gone();
             self.board_dirty = true;
             self.agents_dirty = true;
         }

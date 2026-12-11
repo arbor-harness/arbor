@@ -226,7 +226,11 @@ ahead of time what it may do without asking.
 
 ![Schedules: an hourly merger with its last report open, a nightly dependency check run by a workflow, and a weekday question to a session](docs/images/schedule-reports.png)
 
-More: [Schedules](docs/schedules.md).
+A watch is for news instead of a timing: Arbor reads a source itself every minute, with no
+model (a tool of a tool server, a web address, a command), and starts work only when something
+appears, changes or goes away there.
+
+More: [Schedules](docs/schedules.md), [Watches](docs/watches.md).
 
 ### 9. Use it from your phone, and switch between computers
 
@@ -418,6 +422,7 @@ pages.
 | [Local models](docs/local-models.md) | Setting one up, what it is given, limits, Ollama's context length |
 | [Tool servers (MCP)](docs/mcp.md) | Your own tool servers, signing in to one, and Arbor as a tool server for other programs |
 | [Schedules](docs/schedules.md) | Workflows, agents and questions on a timer |
+| [Watches](docs/watches.md) | Work started when something appears or changes in a source Arbor reads with no model |
 | [Images and files](docs/images-and-files.md) | Screenshots, PDFs and other files in a prompt |
 | [Using the computer](docs/computer-use.md) | Agents that see the screen and work the mouse and keyboard, on Linux and macOS |
 | [Dictation](docs/dictation.md) | Talking instead of typing, on your own computer |

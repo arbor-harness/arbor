@@ -361,16 +361,16 @@ function CheckLine({ check }: { check: ServerCheck }) {
 }
 
 /** A header or an environment variable in the form. */
-interface Row {
+export interface Row {
   name: string;
   value: string;
   /** The name it is already saved under: with that name unchanged, an empty value keeps what is saved. */
   savedAs?: string;
 }
 
-const isSaved = (row: Row) => row.savedAs !== undefined && row.savedAs === row.name.trim();
+export const isSaved = (row: Row) => row.savedAs !== undefined && row.savedAs === row.name.trim();
 /** A row somebody began; one left wholly empty is as if it were not there. */
-const begun = (rows: Row[]) => rows.filter((row) => row.name.trim() !== '' || row.value !== '');
+export const begun = (rows: Row[]) => rows.filter((row) => row.name.trim() !== '' || row.value !== '');
 const toSecret = (row: Row): Secret => ({ name: row.name.trim(), value: row.value !== '' ? row.value : null });
 
 /** A name for a server at `url`, from its site: "linear" for mcp.linear.app. */
@@ -408,7 +408,7 @@ function quoteLeftOpen(line: string): boolean {
   return within !== null;
 }
 
-function rowsProblem(rows: Row[], what: 'header' | 'variable'): string | null {
+export function rowsProblem(rows: Row[], what: 'header' | 'variable'): string | null {
   const names = what === 'header' ? /^[A-Za-z0-9_-]+$/ : /^[A-Za-z_][A-Za-z0-9_]*$/;
   const seen = new Set<string>();
   for (const row of begun(rows)) {
@@ -691,7 +691,7 @@ function ServerForm({ server, onClose }: { server: Server | null; onClose(): voi
 }
 
 /** The headers or the variables of a server: a name and a value each, added and removed. */
-function Rows({ rows, onRows, what, namePlaceholder }: { rows: Row[]; onRows(rows: Row[]): void; what: 'header' | 'variable'; namePlaceholder: string }) {
+export function Rows({ rows, onRows, what, namePlaceholder }: { rows: Row[]; onRows(rows: Row[]): void; what: 'header' | 'variable'; namePlaceholder: string }) {
   const change = (at: number, changed: Partial<Row>) => onRows(rows.map((row, index) => (index === at ? { ...row, ...changed } : row)));
   return (
     <div className="secrets">

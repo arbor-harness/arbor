@@ -781,7 +781,7 @@ async fn a_workflow_a_schedule_runs_has_that_schedules_leave() {
 }
 
 #[tokio::test]
-async fn a_chat_sets_up_agents_workflows_and_schedules_and_nothing_else() {
+async fn a_chat_sets_up_agents_workflows_schedules_and_watches_and_nothing_else() {
     let mut f = fixture();
     let chat = f.chat("Design me a team that reviews migrations.").await;
     let tools = f.tools_of(0);
@@ -802,17 +802,22 @@ async fn a_chat_sets_up_agents_workflows_and_schedules_and_nothing_else() {
         [
             "add_agent",
             "add_schedule",
+            "add_watch",
             "add_workflow",
             "get_schedule",
+            "get_watch",
             "list_agents",
             "list_models",
             "list_schedules",
+            "list_watches",
             "list_workflows",
             "remove_agent",
             "remove_schedule",
+            "remove_watch",
             "remove_workflow",
             "update_agent",
             "update_schedule",
+            "update_watch",
             "update_workflow",
         ]
     );

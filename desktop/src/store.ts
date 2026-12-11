@@ -5,11 +5,12 @@ import { type Backend, type Computers, type PhoneStatus, connect } from './api';
 import { useDictation } from './dictation';
 import { limitKey, rememberLimits, rememberedLimits } from './limits';
 import { projectOf, rememberProject, rememberProjects, rememberedProject, rememberedProjects } from './projects';
-import type { Card, Column, Command, Disk, Entry, FoundServer, Level, LibraryAgent, LocalView, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamDesign, TeamSuggestion, Update, Workflow } from './types';
+import type { Card, Column, Command, Disk, Entry, FoundServer, Level, LibraryAgent, LocalView, OwnServer, ProviderInfo, RateLimit, RunView, Schedule, Server, SessionPrompt, Snapshot, TeamDesign, TeamSuggestion, Update, Watch, WatchTool, WatchTry, Workflow } from './types';
 
 export type View =
   | { kind: 'board' }
   | { kind: 'schedules' }
+  | { kind: 'watches' }
   | { kind: 'agents' }
   | { kind: 'workflows' }
   /** What every feature's agents used. */
@@ -72,7 +73,7 @@ interface State {
   backend: Backend | null;
   seq: number;
   cards: Card[];
-  /** The cards that are runs of a schedule's agent: kept off the board. */
+  /** The cards that are runs of a schedule's agent or of a watch: kept off the board. */
   runCards: Card[];
   /** The chats: conversations with a model that build nothing. Kept off the board. */
   chats: Card[];
@@ -88,6 +89,12 @@ interface State {
   /** Per card, each agent's terminal, indexed by node id. */
   transcripts: Record<number, Entry[][]>;
   schedules: Schedule[];
+  /** What is read every so often, and what is new in it put to a model. */
+  watches: Watch[];
+  /** What each source a watch's form tried gave, by the form's own number. */
+  watchTried: Record<number, WatchTry>;
+  /** The read-only tools of each server a watch's form asked about, by the form's own number. */
+  watchTools: Record<number, { server: number; tools: WatchTool[]; problem: string | null }>;
   /** Subscription usage, by provider id. */
   usage: Record<string, RateLimit>;
   /** Which limits the sidebar shows, where the person chose: by `limitKey`. */
@@ -252,6 +259,9 @@ export const useStore = create<State>()((set, get) => ({
   runs: {},
   transcripts: {},
   schedules: [],
+  watches: [],
+  watchTried: {},
+  watchTools: {},
   usage: {},
   limitsShown: rememberedLimits(),
   defaultCwd: '',
@@ -445,16 +455,21 @@ export const useStore = create<State>()((set, get) => ({
   },
 }));
 
-/** Features on the board, and the cards that are runs of a schedule. */
+/** Features on the board, and the cards that are runs of a schedule or of a watch. */
 function splitCards(all: Card[]): { cards: Card[]; runCards: Card[]; chats: Card[]; archived: Card[] } {
   const chats = all.filter((card) => card.chat);
   const kept = all.filter((card) => !card.archived && !card.chat);
   return {
-    cards: kept.filter((card) => card.schedule == null),
-    runCards: kept.filter((card) => card.schedule != null),
+    cards: kept.filter((card) => !isRunCard(card)),
+    runCards: kept.filter(isRunCard),
     chats,
-    archived: all.filter((card) => card.archived && card.schedule == null && !card.chat),
+    archived: all.filter((card) => card.archived && !isRunCard(card) && !card.chat),
   };
+}
+
+/** A run of a schedule or of a watch: kept off the board, and reached from what it is a run of. */
+export function isRunCard(card: Card): boolean {
+  return card.schedule != null || card.watch != null;
 }
 
 function fromSnapshot(snapshot: Snapshot): Partial<State> {
@@ -470,6 +485,7 @@ function fromSnapshot(snapshot: Snapshot): Partial<State> {
     runs,
     transcripts,
     schedules: snapshot.schedules,
+    watches: snapshot.watches ?? [],
     usage: Object.fromEntries(snapshot.usage.map(({ provider, rate_limit }) => [provider, rate_limit])),
     defaultCwd: snapshot.default_cwd,
     providers: snapshot.providers,
@@ -503,7 +519,7 @@ function applyUpdate(state: State, update: Update): Partial<State> {
       // One brought back from the archive while it was being read is no longer there to read.
       const reading = state.view.kind === 'archive' ? state.view.card : undefined;
       const back = reading !== undefined && !split.archived.some((card) => card.id === reading);
-      const wasRun = open !== null && state.runCards.some((card) => card.id === open);
+      const wasRun = open !== null ? state.runCards.find((card) => card.id === open) : undefined;
       const created = state.openNewCard ? split.cards.find((card) => !state.cards.some((old) => old.id === card.id)) : undefined;
       // A chat just started is the one to show, and one that was deleted cannot stay open.
       const started = state.openNewChat ? split.chats.find((chat) => !state.chats.some((old) => old.id === chat.id)) : undefined;
@@ -514,7 +530,7 @@ function applyUpdate(state: State, update: Update): Partial<State> {
         : created
           ? { kind: 'feature', card: created.id }
           : gone
-            ? { kind: wasRun ? 'schedules' : 'board' }
+            ? { kind: wasRun ? (wasRun.watch != null ? 'watches' : 'schedules') : 'board' }
             : back
               ? { kind: 'feature', card: reading }
               : ended
@@ -558,6 +574,12 @@ function applyUpdate(state: State, update: Update): Partial<State> {
     }
     case 'schedules':
       return { seq, schedules: update.schedules };
+    case 'watches':
+      return { seq, watches: update.watches };
+    case 'watch_tried':
+      return { seq, watchTried: { ...state.watchTried, [update.request]: update.tried } };
+    case 'watch_tools':
+      return { seq, watchTools: { ...state.watchTools, [update.request]: { server: update.server, tools: update.tools, problem: update.problem } } };
     case 'usage':
       return { seq, usage: { ...state.usage, [update.provider]: update.rate_limit } };
     case 'providers': {
