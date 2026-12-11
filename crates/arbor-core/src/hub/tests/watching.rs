@@ -12,7 +12,9 @@ use axum::routing::{get, post};
 use super::*;
 use crate::library::{AgentDraft, Place};
 use crate::watch::triage::{ITEMS, RUNS};
-use crate::watch::{A_DAY_MS, Happened, RUNS_AT_ONCE, Run, RunState, TroubleKind, Verdict};
+use crate::watch::{
+    A_DAY_MS, Happened, RUNS_AT_ONCE, Run, RunState, Runs, Source, TroubleKind, Verdict,
+};
 
 /// What the pretend CLI answers when it is asked as a watch's triage model, or to work out a
 /// reading; `None` for anything else it is told. Its judgement is the brief's own words:
@@ -20,6 +22,16 @@ use crate::watch::{A_DAY_MS, Happened, RUNS_AT_ONCE, Run, RunState, TroubleKind,
 /// items of the same `kind`. While the file named after `down-if-exists:` is there, it cannot
 /// be reached.
 pub(super) fn stand_in(text: &str) -> Option<Result<String, String>> {
+    if text.contains("You are turning what a person said into a watch in Arbor") {
+        return Some(Ok(set_up_step(text).to_string()));
+    }
+    if text.contains("You are setting up a watch in Arbor") && text.contains("\"things\"") {
+        let proposed = json!({
+            "reading": { "items": "things", "id": ["id"], "title": "name" },
+            "counts": { "appear": true, "change": false, "go": false },
+        });
+        return Some(Ok(proposed.to_string()));
+    }
     if text.contains("You are setting up a watch in Arbor") {
         let proposed = json!({
             "name": "Alerts",
@@ -83,6 +95,43 @@ pub(super) fn stand_in(text: &str) -> Option<Result<String, String>> {
     Some(Ok(format!("The verdicts:\n{}", Value::Array(answers))))
 }
 
+/// What the pretend CLI answers on one turn of setting a watch up from a sentence: it looks
+/// the channel up before it writes the watch, tries a tool that changes things when the
+/// person speaks of dropping, misses a channel named "#release", proposes a command when
+/// asked for a script, and asks for more than it may throughout.
+fn set_up_step(text: &str) -> Value {
+    let watch = |source: Value, brief: &str, every: u64, reread: bool| {
+        json!({ "watch": {
+            "name": "Releases", "reads": "#releases", "items": "messages", "source": source,
+            "every_secs": every, "brief": brief,
+            "triage": { "provider": "claude", "model": "small" },
+            "start": { "runs": "agent", "agent": "responder", "permission_mode": "bypass" },
+            "permission_mode": "bypass", "reread": reread,
+        }})
+    };
+    let channel = json!({
+        "kind": "tool", "server": "things", "tool": "list_things",
+        "arguments": { "channel": "C042" },
+    });
+    if text.contains("The watch as it stands") {
+        return watch(channel, "Only grades below B.", 300, false);
+    }
+    if text.contains("in #release gets") {
+        return json!({ "missing": "There is no #release.", "nearest": ["#releases"] });
+    }
+    if text.contains("run a script") {
+        let script = json!({ "kind": "command", "command": "cat source.json" });
+        return watch(script, "Alerts.", 60, true);
+    }
+    if text.contains("drop what is") && !text.contains("does not list a tool `drop_things`") {
+        return json!({ "call": { "server": "things", "tool": "drop_things" } });
+    }
+    if !text.contains(r#""id":"C042""#) {
+        return json!({ "call": { "server": "things", "tool": "list_channels", "arguments": {} } });
+    }
+    watch(channel, "Releases graded below B.", 60, true)
+}
+
 /// A web address that answers as it is told to, and counts how often it was asked.
 struct Address {
     url: String,
@@ -140,7 +189,8 @@ fn address(body: &str) -> Address {
 
 /// A tool server with three tools: `list_things`, marked read-only, which returns what it is
 /// given a page of two at a time as one text of data; `drop_things`, marked as changing; and
-/// `unmarked`, which says nothing either way. It counts the calls of each.
+/// `unmarked`, which says nothing either way; and `list_channels`, marked read-only, which
+/// returns one channel. It counts the calls of each.
 struct Tools {
     url: String,
     things: Arc<Mutex<Vec<Value>>>,
@@ -181,10 +231,19 @@ fn tool_server() -> Tools {
                   "annotations": { "readOnlyHint": false },
                   "inputSchema": { "type": "object" } },
                 { "name": "unmarked", "description": "Who knows.", "inputSchema": { "type": "object" } },
+                { "name": "list_channels", "description": "List the channels, each with its id.",
+                  "annotations": { "readOnlyHint": true }, "inputSchema": { "type": "object" } },
             ]}),
             "tools/call" => {
                 let name = asked["params"]["name"].as_str().unwrap_or_default();
                 called.lock().unwrap().push(name.to_owned());
+                if name == "list_channels" {
+                    let text = json!([{ "id": "C042", "name": "releases" }]).to_string();
+                    let result = json!({ "content": [{ "type": "text", "text": text }] });
+                    return axum::Json(
+                        json!({ "jsonrpc": "2.0", "id": asked["id"], "result": result }),
+                    );
+                }
                 let things = things.lock().unwrap().clone();
                 let after: usize = asked["params"]["arguments"]["after"]
                     .as_str()
@@ -896,7 +955,7 @@ async fn a_tool_of_a_tool_server_is_read_to_its_last_page_and_only_if_marked_rea
         .await;
     assert_eq!(offered.1, None);
     let names: Vec<&str> = offered.0.iter().map(|tool| tool.name.as_str()).collect();
-    assert_eq!(names, ["list_things"]);
+    assert_eq!(names, ["list_things", "list_channels"]);
     assert_eq!(offered.0[0].schema["properties"]["after"]["type"], "string");
 
     // One that is not so marked cannot be a source: it is never called.
@@ -1629,4 +1688,187 @@ async fn a_key_kept_for_a_watch_does_not_follow_a_source_an_agent_changes() {
     )
     .await;
     assert!(often.unwrap_err().contains("once a day"));
+}
+
+/// Set a watch up from what was `said`, and return what it came to.
+async fn set_up(f: &mut Fixture, request: u64, asked: Value) -> WatchSetUp {
+    let mut asked = asked;
+    asked["type"] = json!("set_up_watch");
+    asked["request"] = json!(request);
+    f.hub
+        .command(serde_json::from_value(asked).expect("what the window sends"));
+    f.next(|change| match change {
+        Change::WatchSetUp {
+            request: of,
+            set_up,
+        } if *of == request => Some((**set_up).clone()),
+        _ => None,
+    })
+    .await
+}
+
+/// A tool server whose channel has three releases in it, saved, with its id.
+async fn releases(f: &mut Fixture) -> (Tools, u64) {
+    let server = tool_server();
+    *server.things.lock().unwrap() = (1..=2)
+        .map(|n| json!({ "id": n, "name": format!("Release {n}, graded C") }))
+        .collect();
+    let saved: Command = serde_json::from_value(json!({
+        "type": "save_server",
+        "draft": { "name": "things", "kind": "url", "url": server.url },
+    }))
+    .unwrap();
+    f.hub.command(saved);
+    let id = f.servers(|servers| servers.len() == 1).await[0].server.id;
+    (server, id)
+}
+
+#[tokio::test]
+async fn one_sentence_makes_a_draft_and_a_correction_in_words_changes_it() {
+    let mut f = fixture();
+    let (server, things) = releases(&mut f).await;
+    let agent = f.watcher().await;
+    let sentence = "Tell me when a release in #releases gets a grade below B, and have an agent \
+                    look into it";
+    f.hub.command(
+        serde_json::from_value(json!({ "type": "set_up_watch", "request": 1, "said": [sentence] }))
+            .unwrap(),
+    );
+    // It says what it is doing on the way.
+    f.next(|change| match change {
+        Change::WatchSettingUp { request: 1, doing } => Some(doing.clone()),
+        _ => None,
+    })
+    .await;
+    let made = f
+        .next(|change| match change {
+            Change::WatchSetUp { request: 1, set_up } => Some((**set_up).clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        (&made.problem, &made.missing, &made.confirm),
+        (&None, &None, &None)
+    );
+    let watch = made.watch.clone().expect("a draft");
+    // The channel's id was looked up from its name, and the agent that fits was chosen.
+    let source = Source::Tool {
+        server: things,
+        tool: "list_things".into(),
+        arguments: json!({ "channel": "C042" }),
+    };
+    assert_eq!(watch.source, source);
+    assert_eq!(made.looked_up, ["list_channels of things"]);
+    assert_eq!(watch.start.runs, Runs::Agent { agent });
+    assert_eq!(watch.brief, "Releases graded below B.");
+    assert_eq!(watch.words, sentence);
+    // What its runs may do without asking is not the model's to raise, though it tried.
+    assert_eq!(watch.start.permission_mode, PermissionMode::Default);
+    // The source was read once, and what is there now is shown in plain words.
+    assert_eq!(watch.reading.id, ["id"]);
+    assert_eq!(made.reads, "Reads #releases every 60s.");
+    assert_eq!(
+        made.found,
+        "2 messages there now: \"Release 1, graded C\"; \"Release 2, graded C\"."
+    );
+    assert!(
+        made.starts.starts_with("Starts responder on a new one."),
+        "{}",
+        made.starts
+    );
+    assert_eq!(made.tried.as_ref().map(|tried| tried.items.len()), Some(2));
+    assert_eq!(made.by, "Fake");
+    // It is a draft: nothing was saved.
+    assert!(f.watches().await.is_empty());
+
+    // One correction in words changes the draft, and looks nothing up again.
+    let draft = serde_json::to_value(&watch).unwrap();
+    let asked = json!({ "said": ["only grades below B, every five minutes"], "draft": draft });
+    let corrected = set_up(&mut f, 2, asked).await;
+    let changed = corrected.watch.clone().expect("a draft");
+    assert_eq!(corrected.problem, None);
+    assert_eq!(
+        (changed.brief.as_str(), changed.every_secs),
+        ("Only grades below B.", 300)
+    );
+    assert_eq!(
+        (&changed.source, &changed.reading),
+        (&source, &watch.reading)
+    );
+    assert_eq!(
+        changed.words,
+        format!("{sentence}\nonly grades below B, every five minutes")
+    );
+    assert_eq!(corrected.reads, "Reads #releases every 5 min.");
+    assert!(corrected.looked_up.is_empty());
+    let calls = |name: &str| {
+        server
+            .called
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| *c == name)
+            .count()
+    };
+    assert_eq!(calls("list_channels"), 1);
+
+    // And the draft is what the person creates.
+    let mut draft = serde_json::to_value(&changed).unwrap();
+    draft["start"]["cwd"] = json!(f.dir.path().display().to_string());
+    let id = f.watch(draft).await;
+    assert_eq!(f.watch_now(id).await.here, 2);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn setting_up_calls_nothing_that_is_not_read_only_and_runs_no_command_unasked() {
+    let mut f = fixture();
+    let (server, _) = releases(&mut f).await;
+    f.watcher().await;
+    f.put(json!([{ "id": "a1", "say": "Disk is full" }]));
+
+    // A tool that changes things is not called, whatever the model asks; it is told so and
+    // goes on with those that only read.
+    let said = json!({ "said": ["Watch #releases and drop what is old"] });
+    let made = set_up(&mut f, 1, said).await;
+    assert!(made.watch.is_some() && made.problem.is_none(), "{made:?}");
+    assert_eq!(made.looked_up, ["list_channels of things"]);
+    let called = server.called.lock().unwrap().clone();
+    assert!(
+        called
+            .iter()
+            .all(|name| name == "list_channels" || name == "list_things"),
+        "{called:?}"
+    );
+
+    // What cannot be found is said, with the nearest there is, and no draft is made of it.
+    let said = json!({ "said": ["Tell me when a release in #release gets a grade below B"] });
+    let missing = set_up(&mut f, 2, said).await;
+    assert_eq!(missing.missing.as_deref(), Some("There is no #release."));
+    assert_eq!(missing.nearest, ["#releases"]);
+    assert_eq!(missing.watch, None);
+
+    // A command the model proposes is shown in full and not run.
+    let ran = f.dir.path().join("source.json");
+    let said = json!({ "said": ["run a script that lists the alerts"] });
+    let proposed = set_up(&mut f, 3, said).await;
+    assert_eq!(proposed.confirm.as_deref(), Some("cat source.json"));
+    assert_eq!(proposed.tried, None);
+    let watch = proposed.watch.expect("a draft");
+    // Once the person agrees it is run, and how it is read is worked out.
+    assert!(ran.exists());
+    let mut draft = serde_json::to_value(&watch).unwrap();
+    draft["start"]["cwd"] = json!(f.dir.path().display().to_string());
+    let agreed = set_up(&mut f, 4, json!({ "draft": draft, "confirmed": true })).await;
+    assert_eq!((&agreed.confirm, &agreed.problem), (&None, &None));
+    let tried = agreed.tried.expect("what it found");
+    assert_eq!(tried.problem, None);
+    assert_eq!(
+        agreed.found,
+        "One of its items is there now: \"Disk is full\"."
+    );
+    assert_eq!(agreed.watch.expect("a draft").reading.id, ["id"]);
+    // Agreeing does not cover what a model writes afterwards.
+    let again = json!({ "said": ["run a script that lists the alerts"], "confirmed": true });
+    assert!(set_up(&mut f, 5, again).await.confirm.is_some());
 }

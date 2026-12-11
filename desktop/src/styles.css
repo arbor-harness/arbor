@@ -2390,6 +2390,20 @@ body.is-resizing-rows .tree-splitter:active::after {
 .watch-wrong select {
   width: auto;
 }
+.watch-set-up {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.watch-looked-up {
+  margin: 2px 0 0;
+  padding-left: 16px;
+}
+.field > .watch-confirm {
+  margin: 0;
+}
 
 .switch {
   position: relative;

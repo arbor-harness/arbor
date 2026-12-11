@@ -566,7 +566,7 @@ impl State {
 
     // ---------------------------------------------------------------- what agents run on
 
-    fn list_models(&self) -> String {
+    pub(super) fn list_models(&self) -> String {
         let providers: Vec<Value> = self
             .providers
             .iter()

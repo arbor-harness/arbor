@@ -19,6 +19,7 @@
 pub mod memory;
 pub mod read;
 pub mod reading;
+pub mod sentence;
 pub mod setup;
 pub mod triage;
 
