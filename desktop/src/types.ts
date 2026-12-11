@@ -184,6 +184,8 @@ export interface Card extends CardDraft {
   started_from?: string | null;
   /** The schedule this card is a run of; null for an ordinary feature. */
   schedule: number | null;
+  /** The watch this card is a run of, if it is one: kept off the board like a schedule's run. */
+  watch?: number | null;
   /** A chat: a conversation with a model that builds nothing. Kept off the board. */
   chat?: boolean;
   /** Set once the feature was put away: off the board, its conversation kept as its story. */
@@ -327,6 +329,164 @@ export interface ScheduleDraft {
   job: AgentJob | null;
 }
 
+/** Where a watch reads from, with no model: a read-only tool of a tool server, a web address read with GET, or a command that prints. Secrets by name only. */
+export type WatchSource =
+  | { kind: 'tool'; server: number; tool: string; arguments: unknown }
+  | { kind: 'address'; url: string; headers: string[] }
+  | { kind: 'command'; command: string; env: string[] };
+
+/** A source as a form sends it: a secret's value left out keeps the saved one. */
+export type WatchSourceDraft =
+  | { kind: 'tool'; server: number; tool: string; arguments: unknown }
+  | { kind: 'address'; url: string; headers: { name: string; value?: string | null }[] }
+  | { kind: 'command'; command: string; env: { name: string; value?: string | null }[] };
+
+/** How what a source returns is made into items. */
+export interface WatchReading {
+  /** Path to the items; '' for the whole result. */
+  items: string;
+  split?: { by: 'lines' } | { by: 'pattern'; pattern: string } | { by: 'table'; delimiter?: string };
+  when: { path: string; is: 'equal' | 'not_equal' | 'above' | 'below' | 'at_least' | 'at_most' | 'contains' | 'lacks' | 'matches' | 'present' | 'absent'; value?: unknown }[];
+  id: string[];
+  ignore: string[];
+  title?: string;
+  time?: string;
+  pages?: { argument: string; cursor?: string; first?: number };
+}
+
+export interface WatchCounts {
+  appear: boolean;
+  change: boolean;
+  go: boolean;
+}
+
+/** Provider 'local' with a local model's name as `model`. */
+export interface WatchModel {
+  provider: string;
+  model: string | null;
+}
+
+export type WatchStart = (
+  | { runs: 'agent'; agent: number }
+  | { runs: 'workflow'; workflow: number }
+  | { runs: 'architect'; provider: string; model: string | null; effort: string | null }
+) & { cwd: string; permission_mode: PermissionMode };
+
+export type WatchVerdict = 'waiting' | 'missed' | 'ignore' | 'note' | 'join' | 'start';
+export type WatchHappened = 'appeared' | 'changed' | 'went';
+
+export interface WatchLogged {
+  n: number;
+  at_ms: number;
+  id: string;
+  title: string;
+  text: string;
+  what: WatchHappened;
+  verdict: WatchVerdict;
+  why: string;
+  run?: number;
+  /** What the person said it should have been. */
+  should?: WatchVerdict;
+}
+
+export interface WatchRun {
+  n: number;
+  title: string;
+  items: string[];
+  card: number | null;
+  state: 'waiting' | 'at_work' | 'ended';
+  began_ms: number;
+  ended_ms: number | null;
+  note: string;
+  report: string | null;
+}
+
+export interface WatchTrouble {
+  kind: 'unreachable' | 'sign_in' | 'too_often' | 'no_fit' | 'refused';
+  why: string;
+  since_ms: number;
+}
+
+/** Something read every so often with no model, what is new put to a triage model, which may start work. */
+export interface Watch {
+  id: number;
+  name: string;
+  source: WatchSource;
+  words: string;
+  reading: WatchReading;
+  counts: WatchCounts;
+  every_secs: number;
+  brief: string;
+  triage: WatchModel;
+  start: WatchStart;
+  enabled: boolean;
+  /** Who set it up, when not the person. */
+  made_by?: string;
+  /** Why Arbor switched it off until the person switches it on, as a sentence to show. */
+  held?: string;
+  examples: { what: WatchHappened; text: string; was: WatchVerdict; should: WatchVerdict }[];
+  /** The source in words, with the command or address in full. */
+  from: string;
+  next_check_ms: number | null;
+  checking: boolean;
+  sorting: boolean;
+  settled: boolean;
+  last_ok_ms: number | null;
+  trouble: WatchTrouble | null;
+  triage_trouble: string | null;
+  /** Items held for triage. */
+  waiting: number;
+  /** Items there now. */
+  here: number;
+  by_text: boolean;
+  missed: number;
+  /** What triage used. */
+  spent: { turns: number; tokens_in: number; tokens_out: number };
+  /** Oldest first. */
+  runs: WatchRun[];
+  /** Oldest first, the last 120. */
+  log: WatchLogged[];
+}
+
+export interface WatchDraft {
+  name: string;
+  source: WatchSourceDraft;
+  words: string;
+  reading: WatchReading;
+  counts: WatchCounts;
+  every_secs: number | null;
+  brief: string;
+  triage: WatchModel;
+  start: WatchStart;
+}
+
+export interface WatchItem {
+  id: string;
+  title: string;
+  text: string;
+  hash: string;
+  at_ms: number | null;
+  by_text: boolean;
+}
+
+/** What a source gave when tried, read as a reading would read it; with a reading worked out, if one was asked for. */
+export interface WatchTry {
+  items: WatchItem[];
+  entries: number;
+  list: boolean;
+  by_text: boolean;
+  cut: boolean;
+  sample: string;
+  problem: string | null;
+  proposed: { name: string; reading: WatchReading; counts: WatchCounts; note: string } | null;
+}
+
+export interface WatchTool {
+  name: string;
+  description: string;
+  schema: unknown;
+}
+
 export type NodeState = 'planned' | 'idle' | 'working' | 'done' | 'failed' | 'stopped';
 
 /** One agent in a session's tree. Node 0 is the architect. */
@@ -434,7 +594,7 @@ export type Answer = { status: 'pending' } | { status: 'given'; text: string } |
 
 /** One thing in an agent's terminal. */
 export type Entry =
-  | { type: 'user'; text: string; from: 'person' | 'schedule' | 'tools'; images?: Image[] }
+  | { type: 'user'; text: string; from: 'person' | 'schedule' | 'watch' | 'tools'; images?: Image[] }
   /** Another session asked this one a question; a copy of this conversation answered it. */
   | { type: 'asked'; by: string; question: string; answer: Answer }
   | { type: 'text'; kind: 'assistant' | 'reasoning'; text: string; streaming: boolean }
@@ -693,6 +853,7 @@ export interface Snapshot {
   cards: Card[];
   runs: { card: number; run: RunView; transcripts: Entry[][] }[];
   schedules: Schedule[];
+  watches?: Watch[];
   usage: { provider: string; rate_limit: RateLimit }[];
   default_cwd: string;
   /** The first is offered by default. */
@@ -737,6 +898,9 @@ export type Update = { seq: number } & (
   | { type: 'computer'; on: boolean }
   | { type: 'transcript'; card: number; node: number; items: { index: number; entry: Entry }[] }
   | { type: 'schedules'; schedules: Schedule[] }
+  | { type: 'watches'; watches: Watch[] }
+  | { type: 'watch_tried'; request: number; tried: WatchTry }
+  | { type: 'watch_tools'; request: number; server: number; tools: WatchTool[]; problem: string | null }
   | { type: 'usage'; provider: string; rate_limit: RateLimit }
   | { type: 'providers'; providers: ProviderInfo[] }
   | ({ type: 'team_suggested'; request: number } & TeamSuggestion)
@@ -790,6 +954,16 @@ export type Command =
   | { type: 'delete_schedule'; id: number }
   | { type: 'run_schedule'; id: number }
   | { type: 'stop_schedule'; id: number }
+  | { type: 'create_watch'; draft: WatchDraft }
+  | { type: 'update_watch'; id: number; draft: WatchDraft }
+  | { type: 'set_watch_enabled'; id: number; enabled: boolean }
+  | { type: 'delete_watch'; id: number }
+  | { type: 'check_watch'; id: number }
+  | { type: 'try_watch'; request: number; source: WatchSourceDraft; reading: WatchReading; watch?: number; cwd?: string }
+  | { type: 'work_out_watch'; request: number; source: WatchSourceDraft; words: string; model: WatchModel; watch?: number; cwd?: string }
+  | { type: 'list_watch_tools'; request: number; server: number }
+  | { type: 'mark_watch_verdict'; id: number; line: number; should: WatchVerdict | null }
+  | { type: 'stop_watch_run'; id: number; run: number }
   | { type: 'test_workflow'; id: number; cwd: string; permission_mode: PermissionMode; prompt?: string }
   /** Start a chat with a model, opened with `text`. It builds nothing. */
   | { type: 'create_chat'; text: string; images?: Image[]; cwd: string; provider: string; model: string | null; effort: string | null }

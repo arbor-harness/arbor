@@ -1,6 +1,6 @@
 // What one agent has said and done, in the order it happened: the "terminal" of that agent.
 
-import { ArrowDown, ArrowUpRight, Bot, CalendarClock, SquarePlus, Check, ChevronDown, ChevronRight, CircleDashed, MessageCircleQuestion, X } from 'lucide-react';
+import { ArrowDown, ArrowUpRight, Bot, CalendarClock, SquarePlus, Check, ChevronDown, ChevronRight, CircleDashed, MessageCircleQuestion, Radar, X } from 'lucide-react';
 import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { count, duration } from '../format';
 import { mentionedDocument, mentionedFeature } from '../markdown';
@@ -62,6 +62,12 @@ const EntryView = memo(function EntryView({ entry, folder, onUse }: { entry: Ent
               <span className="t-scheduled" title="Asked by a schedule, not typed by you">
                 <CalendarClock size={11} />
                 Scheduled
+              </span>
+            )}
+            {entry.from === 'watch' && (
+              <span className="t-scheduled" title="Found by a watch, not typed by you">
+                <Radar size={11} />
+                Found by a watch
               </span>
             )}
             {entry.from === 'tools' && (

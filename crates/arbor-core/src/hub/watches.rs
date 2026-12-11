@@ -33,9 +33,9 @@ use crate::watch::reading::{Is, Item, Reading, STATUS, Test, shortened};
 use crate::watch::setup::{self, Proposed};
 use crate::watch::triage::{self, Answer};
 use crate::watch::{
-    A_DAY_MS, Event, Happened, Held, Kept, LEAST_EVERY_SECS, Logged, Model, RUNS_AT_ONCE, Run,
-    RunState, Runs, Source, SourceDraft, Spent, Store, Trouble, TroubleKind, USUAL_EVERY_SECS,
-    Verdict, Watch, WatchDraft,
+    A_DAY_MS, Event, Held, Kept, LEAST_EVERY_SECS, Logged, Model, RUNS_AT_ONCE, Run, RunState,
+    Runs, Source, SourceDraft, Spent, Store, Trouble, TroubleKind, USUAL_EVERY_SECS, Verdict,
+    Watch, WatchDraft,
 };
 
 /// How long after it is made, switched on or changed a watch first checks, and how long after

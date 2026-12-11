@@ -2328,6 +2328,68 @@ body.is-resizing-rows .tree-splitter:active::after {
   align-items: center;
   gap: 4px;
 }
+/* What a watch needs the person to know: held until switched on, in trouble, items waiting. */
+.watch-notes {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.watch-held {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--accent-bg);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.watch-run + .watch-run,
+.watch-line + .watch-line {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.watch-log,
+.watch-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.watch-log {
+  max-height: 420px;
+  overflow-y: auto;
+}
+.watch-line {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.watch-line .schedule-run-head {
+  align-self: stretch;
+  margin-bottom: 0;
+}
+.watch-line-what {
+  color: var(--text-2);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.watch-items {
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+  font-size: 12.5px;
+}
+.watch-wrong select {
+  width: auto;
+}
 
 .switch {
   position: relative;

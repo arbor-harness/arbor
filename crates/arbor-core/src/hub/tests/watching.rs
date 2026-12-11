@@ -1422,3 +1422,57 @@ async fn trying_a_source_shows_its_items_before_the_watch_is_saved() {
     assert!(asked.ephemeral && asked.no_tools && asked.tool_servers.is_empty());
     assert!(asked.cwd.ends_with("arbor-triage"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_local_model_sorts_what_a_watch_found_and_is_offered_no_tools() {
+    use crate::local::stand_in::{self, Turn};
+
+    let mut f = fixture();
+    let mut turns = super::local_models::tried_well();
+    turns.push(Turn::says(
+        "[{\"item\": 1, \"do\": \"note\", \"why\": \"Only worth knowing.\"}]",
+    ));
+    let server = stand_in::serve(turns);
+    f.with_local("small", &server).await;
+    f.put(json!([]));
+    let agent = f.watcher().await;
+    let source = json!({ "kind": "command", "command": "cat source.json" });
+    let mut draft = f.draft(source, json!({ "id": "id" }), "Sort these.", agent);
+    draft["triage"] = json!({ "provider": "local", "model": "small" });
+    let id = f.watch(draft).await;
+
+    f.put(json!([{ "id": "x1" }]));
+    let sorted = f.checked(id).await;
+    assert_eq!(
+        verdicts(&sorted),
+        [("x1".to_owned(), Happened::Appeared, Verdict::Note)]
+    );
+    assert_eq!(sorted.log[0].why, "Only worth knowing.");
+    assert_eq!((sorted.spent.turns, sorted.runs.len()), (1, 0));
+    // It was asked directly, with what triage is asked and nothing to act with; no CLI was.
+    let asked = server.asked();
+    let triage = asked.last().expect("it was asked");
+    let offered = triage["tools"].as_array().map_or(0, Vec::len);
+    assert_eq!(offered, 0, "{triage}");
+    let said = triage["messages"][0]["content"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(said.contains("You sort what a watch found") && said.contains("Sort these."));
+    assert_eq!(f.triage_turns(), 0);
+
+    // Switched off, it cannot be asked: the item waits, and the row says why.
+    f.hub.command(Command::SetLocalModelsOff { off: true });
+    f.put(json!([{ "id": "x1" }, { "id": "x2" }]));
+    let waiting = f.checked(id).await;
+    assert_eq!(waiting.waiting, 1);
+    assert!(
+        waiting
+            .triage_trouble
+            .as_deref()
+            .unwrap()
+            .contains("switched off"),
+        "{:?}",
+        waiting.triage_trouble
+    );
+}

@@ -79,6 +79,7 @@ const PAGES: Record<string, View> = {
   board: { kind: 'board' },
   chats: { kind: 'chat' },
   schedules: { kind: 'schedules' },
+  watches: { kind: 'watches' },
   agents: { kind: 'agents' },
   workflows: { kind: 'workflows' },
   spend: { kind: 'spend' },

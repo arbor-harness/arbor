@@ -701,7 +701,7 @@ export function Spend() {
                         <td title={row.of?.card.title}>
                           <span className="spend-title">
                             <span>{row.of?.card.title ?? `Feature ${row.id}, since removed`}</span>
-                            {where && where !== 'board' && <span className="spend-where">{where === 'archive' ? 'archived' : where === 'chat' ? 'chat' : 'schedule'}</span>}
+                            {where && where !== 'board' && <span className="spend-where">{where === 'archive' ? 'archived' : where === 'chat' ? 'chat' : row.of?.card.watch != null ? 'watch' : 'schedule'}</span>}
                           </span>
                         </td>
                         <td className="spend-bar-cell">

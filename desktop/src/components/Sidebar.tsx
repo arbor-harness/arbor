@@ -1,5 +1,5 @@
 import { useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
-import { Archive, Bot, CalendarClock, Coins, Folder, MessagesSquare, Plus, Settings, SquareKanban, Workflow } from 'lucide-react';
+import { Archive, Bot, CalendarClock, Coins, Folder, MessagesSquare, Plus, Radar, Settings, SquareKanban, Workflow } from 'lucide-react';
 import { isShown, limitsOf, type Limit } from '../limits';
 import { projectsOf } from '../projects';
 import { useStore } from '../store';
@@ -36,6 +36,7 @@ export function Sidebar() {
   const settings = useSettings();
   const attention = [...settings.arbor, ...settings.accounts].some((setting) => setting.alert);
   const scheduled = useStore((s) => s.schedules.filter((schedule) => schedule.enabled && !schedule.trial).length);
+  const watching = useStore((s) => s.watches.filter((watch) => watch.enabled).length);
   const library = useStore((s) => s.agents.length);
   const workflows = useStore((s) => s.workflows.length);
   const archivedCount = useStore((s) => s.archived.length);
@@ -139,6 +140,11 @@ export function Sidebar() {
           <span>Schedules</span>
           {scheduled > 0 && <span className="nav-count">{scheduled}</span>}
         </button>
+        <button type="button" className={`nav-item ${view.kind === 'watches' ? 'is-active' : ''}`} title="Something read every so often, and what is new in it sorted by a model" onClick={() => open({ kind: 'watches' })}>
+          <Radar size={16} />
+          <span>Watches</span>
+          {watching > 0 && <span className="nav-count">{watching}</span>}
+        </button>
         <button
           type="button"
           className={`nav-item ${view.kind === 'agents' ? 'is-active' : ''}`}
@@ -241,6 +247,7 @@ export function Sidebar() {
                 <span className={`session-detail ${tone === 'approval' ? 'tone-purple' : ''}`}>{detail}</span>
               </span>
               {card.schedule != null && <CalendarClock size={12} className="session-kind" />}
+              {card.watch != null && <Radar size={12} className="session-kind" />}
               {card.chat && <MessagesSquare size={12} className="session-kind" />}
               {run.nodes.length > 1 && <span className="session-agents">{run.nodes.length}</span>}
             </button>
