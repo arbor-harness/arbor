@@ -6,7 +6,7 @@ members = ["crates/arbor-core", "crates/arbor-computer", "crates/arbor-voice", "
 default-members = ["crates/arbor-core", "crates/arbor-computer", "crates/arbor-computer", "crates/arbor-voice", "crates/arbor-server", "crates/arbor-tui"]
 
 [workspace.package]
-version = "0.2.6"
+version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.94"

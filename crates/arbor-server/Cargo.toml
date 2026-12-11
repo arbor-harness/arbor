@@ -18,8 +18,8 @@ computer = ["arbor-core/computer"]
 
 [dependencies]
 anyhow = "1.0.105"
-arbor-core = { version = "0.2.6", path = "../arbor-core" }
-arbor-voice = { version = "0.2.6", path = "../arbor-voice", optional = true }
+arbor-core = { version = "0.3.0", path = "../arbor-core" }
+arbor-voice = { version = "0.3.0", path = "../arbor-voice", optional = true }
 axum = { version = "0.8.9", features = ["ws"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 getrandom = "0.4.3"
