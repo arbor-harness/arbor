@@ -3208,6 +3208,16 @@ impl State {
                 .map(|role| local::under_local_lead(role, lead))
                 .collect();
         }
+        // Left to the provider's usual model while that one is out of usage, it starts on
+        // one that has room: the turn would only fail there and be moved.
+        let stood_in = self.stand_in(&card.team.provider, spec.model.as_deref());
+        if let Some((_, instead)) = &stood_in {
+            spec.model = Some(instead.id.clone());
+            spec.effort = spec
+                .effort
+                .take()
+                .filter(|effort| instead.efforts.contains(effort));
+        }
         // What a worker could be moved to, should one say its task needs more than it has.
         spec.models = self
             .providers
@@ -3652,6 +3662,16 @@ impl State {
         }
         for (level, text) in said {
             run.notice(level, &text);
+        }
+        if let Some((usual, instead)) = &stood_in {
+            run.notice(
+                NoticeLevel::Warn,
+                &format!(
+                    "{usual} has reached its usage limit, so this runs on {} until it has room \
+                     again.",
+                    instead.label
+                ),
+            );
         }
         // Whether they are still there, for the next session to be told right.
         self.check_local_models();
@@ -4642,6 +4662,15 @@ impl State {
         }
         // What the provider said of its limit has been acted on, and is not news next turn.
         tracked.run.rate_limit = None;
+        // Left to the provider, it runs on what it says it does: that may be a model started
+        // in place of the usual one, which was out.
+        let model = model.or_else(|| {
+            tracked
+                .run
+                .info
+                .as_ref()
+                .and_then(|info| info.model.clone())
+        });
         let now = now_ms();
         self.spent.retain(|spent| spent.until_ms > now);
         let models = self
@@ -4670,10 +4699,14 @@ impl State {
                 && current.is_none_or(|choice| !out(std::slice::from_ref(spent), choice))
         });
         let whole = full.is_some() || second || current.is_none();
+        let alone = current.and_then(|choice| self.model_full_until(&from, choice, now));
         self.spent.push(Spent {
             provider: from.clone(),
-            model: current.filter(|_| !whole).map(|choice| choice.id.clone()),
-            until_ms: full.unwrap_or(now + UNKNOWN_MS),
+            // By its exact version where it has one, which every name for it stands for.
+            model: current
+                .filter(|_| !whole)
+                .map(|choice| choice.resolved.clone().unwrap_or_else(|| choice.id.clone())),
+            until_ms: full.or(alone).unwrap_or(now + UNKNOWN_MS),
         });
         let label = self.label_of(&from);
         let what = match current {
@@ -4684,7 +4717,9 @@ impl State {
         // The provider's usual model first, then the others in the order it lists them.
         let next = models
             .iter()
-            .filter(|choice| !out(&self.spent, choice))
+            .filter(|choice| {
+                !out(&self.spent, choice) && self.model_full_until(&from, choice, now).is_none()
+            })
             .min_by_key(|choice| !choice.default)
             .cloned();
         if let Some(next) = next {
@@ -4778,6 +4813,92 @@ impl State {
             })
             .filter(|until| *until > now)
             .max()
+    }
+
+    /// Until when, in milliseconds, the limit `provider` keeps on the model `choice` alone is
+    /// used up, going by the limits it last reported. `None` if that has room as far as is
+    /// known, or the model has no limit of its own.
+    fn model_full_until(
+        &self,
+        provider: &str,
+        choice: &crate::agent::ModelChoice,
+        now: u64,
+    ) -> Option<u64> {
+        let usage = self.usage.iter().find(|known| known.provider == provider)?;
+        let name = choice.resolved.as_deref().unwrap_or(&choice.id);
+        let named = |family: &str| {
+            name.split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|part| part.eq_ignore_ascii_case(family))
+        };
+        usage
+            .rate_limit
+            .windows
+            .iter()
+            .filter(|window| {
+                // Claude's name for its limit on Fable alone; the others are named for theirs.
+                let family = match window.name.as_str() {
+                    "seven_day_overage_included" => Some("fable"),
+                    other => other
+                        .strip_prefix("model_")
+                        .and_then(|model| model.split('_').next()),
+                };
+                window.group.is_none()
+                    && family.is_some_and(named)
+                    && window.utilization.is_some_and(|used| used >= 0.999)
+            })
+            .map(|window| match window.resets_at {
+                Some(at) => (at.max(0) as u64).saturating_mul(1000),
+                None => now + 60 * 60 * 1000,
+            })
+            .filter(|until| *until > now)
+            .max()
+    }
+
+    /// The model an agent left to the usual one of `provider` is started on instead, while
+    /// that one is out of usage and another has room: what the usual one is called, and the
+    /// one in its place. `None` when a model was asked for by name, or nothing is gained.
+    fn stand_in(
+        &self,
+        provider: &str,
+        model: Option<&str>,
+    ) -> Option<(String, crate::agent::ModelChoice)> {
+        if model.is_some_and(|model| model != "default") {
+            return None;
+        }
+        let now = now_ms();
+        let models = &self
+            .providers
+            .iter()
+            .find(|known| known.id == provider)?
+            .models;
+        let usual = models.iter().find(|choice| choice.default)?;
+        let out = |choice: &crate::agent::ModelChoice| {
+            self.model_full_until(provider, choice, now).is_some()
+                || self.spent.iter().any(|spent| {
+                    spent.provider == provider
+                        && spent.until_ms > now
+                        && spent.model.as_deref().is_none_or(|name| {
+                            choice.id == name || choice.resolved.as_deref() == Some(name)
+                        })
+                })
+        };
+        if !out(usual) || self.full_until(provider, now).is_some() {
+            return None;
+        }
+        let same = |choice: &&crate::agent::ModelChoice| {
+            usual.resolved.is_some() && choice.resolved == usual.resolved
+        };
+        let instead = models
+            .iter()
+            .find(|choice| !choice.default && !same(choice) && !out(choice))?;
+        // The CLI's own "default" entry is named for what it is, not for the model behind it.
+        let called = models
+            .iter()
+            .find(|choice| !choice.default && same(choice))
+            .map(|choice| choice.label.clone())
+            .or_else(|| usual.resolved.clone())
+            .unwrap_or_else(|| usual.label.clone());
+        Some((called, instead.clone()))
     }
 
     /// Between events: agents that are to be started again for a change of model, and have
@@ -7803,6 +7924,19 @@ mod tests {
                                 }
                                 continue;
                             }
+                            if text.contains("uses the usual model up") {
+                                // The limit on its usual model alone, said to be all used.
+                                say(AgentEvent::RateLimit(RateLimit {
+                                    status: None,
+                                    windows: vec![crate::event::RateWindow {
+                                        name: "model_usual".into(),
+                                        utilization: Some(1.0),
+                                        resets_at: Some(i64::MAX / 1000),
+                                        label: Some("Usual limit".into()),
+                                        group: None,
+                                    }],
+                                }));
+                            }
                             if text.contains("takes a while") {
                                 tokio::time::sleep(Duration::from_millis(1200)).await;
                             }
@@ -9277,6 +9411,39 @@ mod tests {
         let saved = f.hub.snapshot().await.unwrap().cards[0].team.clone();
         assert_eq!(saved.architect_model.as_deref(), Some("usual"));
         assert_eq!(f.spawned.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_feature_left_to_a_usual_model_that_is_out_starts_on_one_with_room() {
+        let mut f = fixture();
+        f.providers_ready().await;
+        let mut first = draft("Add search");
+        first.description = "This uses the usual model up.".into();
+        f.hub.command(Command::CreateCard {
+            draft: first,
+            start: true,
+        });
+        f.card_in(Column::Review).await;
+        // The next one names no model. The usual one has nothing left, so it is not tried.
+        f.hub.command(Command::CreateCard {
+            draft: draft("Add sorting"),
+            start: true,
+        });
+        let spawned = f.spawned.clone();
+        f.run_where(|run| run.status == RunStatus::Idle && spawned.lock().unwrap().len() == 2)
+            .await;
+        let models: Vec<Option<String>> = (f.spawned.lock().unwrap().iter())
+            .map(|spec| spec.model.clone())
+            .collect();
+        assert_eq!(models, [None, Some("big".to_owned())]);
+        let said = f.root_entries(2).await;
+        assert!(noticed(
+            &said,
+            "usual has reached its usage limit, so this runs on big until it has room again."
+        ));
+        // The choice is still the provider's: it goes back to the usual one when that has room.
+        let saved = f.hub.snapshot().await.unwrap().cards[1].team.clone();
+        assert_eq!(saved.architect_model, None);
     }
 
     #[tokio::test(start_paused = true)]
