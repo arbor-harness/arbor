@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"
-arbor-core = { version = "0.2.6", path = "../arbor-core" }
+arbor-core = { version = "0.3.0", path = "../arbor-core" }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 crossterm = { version = "0.29.0", features = ["event-stream"] }
 futures = "0.3.34"

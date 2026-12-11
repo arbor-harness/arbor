@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "arbor-computer"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "enigo",
  "png",
@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "arbor-core"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "arbor-computer",
  "axum",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "arbor-desktop"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "arbor-core",
  "arbor-server",
@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "arbor-server"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "arbor-core",
@@ -238,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "arbor-tui"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "arbor-core",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "arbor-voice"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "cpal",
  "hound",
