@@ -487,6 +487,7 @@ impl Run {
                         Sender::Person => "The person",
                         Sender::Schedule => "A question the person scheduled",
                         Sender::Tools => "Sent through Arbor's tools",
+                        Sender::Watch => "Found by a watch",
                     };
                     let mut part = format!("{who}:\n{}", clip(text, MESSAGE));
                     // Seen by the architect it was sent to, and not passed on here.
@@ -703,6 +704,24 @@ impl Run {
         self.unkept.push(Record::Said {
             text: question.to_owned(),
             from: Sender::Schedule,
+            images: Vec::new(),
+        });
+        true
+    }
+
+    /// Tell the agent what a watch found: `text`, which already says where it is from and
+    /// that it is not the person's words. See [`crate::watch::triage::more`].
+    pub fn send_watched(&mut self, text: &str) -> bool {
+        let Some(control) = &self.control else {
+            return false;
+        };
+        control.prompt(text.to_owned());
+        self.tree
+            .root_transcript()
+            .push_message(text, Sender::Watch);
+        self.unkept.push(Record::Said {
+            text: text.to_owned(),
+            from: Sender::Watch,
             images: Vec::new(),
         });
         true

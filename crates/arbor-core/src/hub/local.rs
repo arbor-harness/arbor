@@ -127,7 +127,7 @@ pub(super) enum News {
 /// What the hub keeps about local models while it runs.
 pub(super) struct Local {
     /// For talking to model servers. `None` if it could not be made.
-    http: Option<reqwest::Client>,
+    pub(super) http: Option<reqwest::Client>,
     known: HashMap<u64, Known>,
     next_attempt: u64,
     found: Vec<Found>,
@@ -196,7 +196,7 @@ pub(super) fn under_local_lead(mut role: Role, lead: &str) -> Role {
 
 impl State {
     /// Where `model` is asked, with the key kept for it.
-    fn local_endpoint(&self, model: &LocalModel) -> Endpoint {
+    pub(super) fn local_endpoint(&self, model: &LocalModel) -> Endpoint {
         Endpoint {
             url: model.url.clone(),
             model: model.model.clone(),

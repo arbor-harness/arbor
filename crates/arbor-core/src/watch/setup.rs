@@ -5,7 +5,7 @@
 //! not matter. Arbor then reads by that description with no model, and shows the person the
 //! items it finds before the watch is saved.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Counts;
@@ -15,7 +15,7 @@ use super::reading::{Reading, shortened};
 const MOST_OF_A_SAMPLE: usize = 12_000;
 
 /// What the model proposed.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proposed {
     #[serde(default)]
     pub name: String,

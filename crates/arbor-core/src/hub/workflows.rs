@@ -55,6 +55,7 @@ impl State {
             // The features laid out by it no longer say so, and the schedules that ran it
             // went with it: a team of theirs at work is stopped.
             self.forget_schedules_gone();
+            self.forget_watches_gone();
             self.board_dirty = true;
             self.workflows_dirty = true;
         }

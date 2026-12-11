@@ -494,6 +494,9 @@ pub struct Kept {
     /// How many items were too old to start anything when Arbor was last opened again.
     #[serde(default)]
     pub missed: u64,
+    /// Its items are told apart by their own text only, as the last check found them.
+    #[serde(default)]
+    pub by_text: bool,
     #[serde(default)]
     next_run: u64,
     #[serde(default)]

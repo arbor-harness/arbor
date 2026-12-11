@@ -53,6 +53,8 @@ use crate::suggest::{self, Suggestion};
 use crate::tools::{self, Callers, ToolCall, ToolReply, ToolSpec};
 use crate::transcript::{Answer, Entry};
 use crate::tree::{NodeId, NodeState, ROOT};
+use crate::watch::reading::Reading;
+use crate::watch::{Model as WatchModel, SourceDraft, Verdict, WatchDraft};
 use crate::workflow::{self, Workflow, WorkflowDraft};
 
 mod agents;
@@ -63,9 +65,12 @@ mod jobs;
 mod layout;
 mod local;
 mod setup_tools;
+mod watch_tools;
+mod watches;
 mod workflows;
 
 pub use local::{LocalModelView, LocalView};
+pub use watches::{WatchTool, WatchTry, WatchView};
 
 /// How often pending changes are sent out. Streaming output arrives far faster than anyone can
 /// read, so changes within a window are sent as one.
@@ -227,6 +232,75 @@ pub enum Command {
     /// Stop the agent a schedule is running. The schedule itself stays as it is.
     StopSchedule {
         id: u64,
+    },
+    /// Make a watch: see [`crate::watch`]. What is there when it first checks counts as seen.
+    CreateWatch {
+        draft: WatchDraft,
+    },
+    /// Change everything a watch is made of. Its log, its runs and whether it is switched on
+    /// stay as they are; what it has seen is forgotten if where or how it reads changed.
+    UpdateWatch {
+        id: u64,
+        draft: WatchDraft,
+    },
+    /// Switch a watch on or off. Only the person does this, and it is how a watch that was
+    /// held for them to look at is let run.
+    SetWatchEnabled {
+        id: u64,
+        enabled: bool,
+    },
+    DeleteWatch {
+        id: u64,
+    },
+    /// Check a watch now, whatever its timing says.
+    CheckWatch {
+        id: u64,
+    },
+    /// Read a source once and show what items a reading finds in it, before a watch is saved.
+    /// Answered with [`Change::WatchTried`] under the same `request`. `watch` is the watch
+    /// being changed, if one is: what was kept for its source stands in for what the draft
+    /// leaves out. `cwd` is where a command is run.
+    TryWatch {
+        request: u64,
+        source: SourceDraft,
+        #[serde(default)]
+        reading: Reading,
+        #[serde(default)]
+        watch: Option<u64>,
+        #[serde(default)]
+        cwd: String,
+    },
+    /// Have `model` work out, in one turn, how `source` is to be read for what the person
+    /// wants watched, said in `words`, and show what items that reading finds. Answered with
+    /// [`Change::WatchTried`], which carries what the model proposed.
+    WorkOutWatch {
+        request: u64,
+        source: SourceDraft,
+        words: String,
+        model: WatchModel,
+        #[serde(default)]
+        watch: Option<u64>,
+        #[serde(default)]
+        cwd: String,
+    },
+    /// Ask which tools of a tool server a watch may read with: those it marks as only
+    /// reading. Answered with [`Change::WatchTools`].
+    ListWatchTools {
+        request: u64,
+        server: u64,
+    },
+    /// Say that the verdict in a line of a watch's log was wrong, and what it should have
+    /// been, which is kept as an example for triage. With no `should`, take that back.
+    MarkWatchVerdict {
+        id: u64,
+        line: u64,
+        #[serde(default)]
+        should: Option<Verdict>,
+    },
+    /// Stop a run of a watch, or take one that waits off the list.
+    StopWatchRun {
+        id: u64,
+        run: u64,
     },
     /// Run workflow `id` once as its test, to see how it performs, and ask nothing: its team,
     /// in a card kept off the board, as a schedule runs it. An empty `cwd` means the project's
@@ -502,6 +576,21 @@ pub enum Change {
     Schedules {
         schedules: Vec<ScheduleView>,
     },
+    Watches {
+        watches: Vec<WatchView>,
+    },
+    /// What trying a watch's source found, for whoever asked under `request`.
+    WatchTried {
+        request: u64,
+        tried: WatchTry,
+    },
+    /// The tools of a tool server that a watch may read with, for whoever asked.
+    WatchTools {
+        request: u64,
+        server: u64,
+        tools: Vec<WatchTool>,
+        problem: Option<String>,
+    },
     /// How much of a provider's subscription limits is used.
     Usage {
         provider: String,
@@ -763,6 +852,7 @@ pub struct Snapshot {
     pub cards: Vec<Card>,
     pub runs: Vec<RunSnapshot>,
     pub schedules: Vec<ScheduleView>,
+    pub watches: Vec<WatchView>,
     /// Subscription usage, for each provider that has reported any.
     pub usage: Vec<UsageView>,
     /// The directory offered for new features.
@@ -914,6 +1004,7 @@ impl Hub {
         };
         // Whatever is kept for a server that is no longer on the board goes.
         let secrets_dirty = secrets.keep_only(&board.kept_for());
+        let watching = watches::Watching::open(&config.store, board_set_aside, &mut warnings);
 
         // The tools agents use to reach other sessions. Without them everything else still works.
         let callers = Callers::default();
@@ -1080,6 +1171,7 @@ impl Hub {
             launch_notes: HashMap::new(),
             local: local::Local::new(),
             jobs: HashMap::new(),
+            watching,
         };
         let ids: Vec<u64> = state.board.servers.iter().map(|s| s.id).collect();
         for id in ids {
@@ -1091,6 +1183,8 @@ impl Hub {
         for id in ids {
             state.refresh_due(id);
         }
+        // A watch does make up for it: its first check takes in whatever came meanwhile.
+        state.open_watches();
         state.open_own_server();
         // Nothing changed: an interface learns of it from its first snapshot.
         state.own_server_dirty = false;
@@ -1609,6 +1703,36 @@ enum Message {
         schedule: u64,
         generation: u64,
     },
+    /// A watch's source has been read, or could not be.
+    WatchRead {
+        watch: u64,
+        serial: u64,
+        outcome: Result<crate::watch::read::Read, crate::watch::read::Failure>,
+    },
+    /// A watch's triage model has answered about the items in these lines of its log, or
+    /// could not be asked.
+    WatchSorted {
+        watch: u64,
+        serial: u64,
+        lines: Vec<u64>,
+        said: Result<watches::Said, String>,
+    },
+    /// A source was tried for an interface.
+    WatchTried {
+        request: u64,
+        tried: WatchTry,
+    },
+    /// A tool server said which of its tools only read.
+    WatchTools {
+        request: u64,
+        server: u64,
+        tools: Result<Vec<WatchTool>, String>,
+    },
+    /// The time the run of a watch that started at `since_ms` as `card` is given is up.
+    WatchRunOverdue {
+        card: u64,
+        since_ms: u64,
+    },
     /// An architect has chosen the workflow of a feature that is about to start, or failed to.
     WorkflowChosen {
         card: u64,
@@ -1860,6 +1984,8 @@ struct State {
     due: HashMap<u64, u64>,
     /// The agents at work for schedules, by the schedule's id.
     jobs: HashMap<u64, jobs::Job>,
+    /// The watches: what each remembers, when each next checks, and their runs at work.
+    watching: watches::Watching,
     /// What the person's tool servers are trusted with, and the file it is kept in.
     secrets: Secrets,
     secrets_path: PathBuf,
@@ -1977,6 +2103,25 @@ impl State {
                     Some(Message::JobOverdue { schedule, generation }) => {
                         self.job_overdue(schedule, generation);
                     }
+                    Some(Message::WatchRead { watch, serial, outcome }) => {
+                        self.watch_read(watch, serial, outcome, false);
+                    }
+                    Some(Message::WatchSorted { watch, serial, lines, said }) => {
+                        self.watch_sorted(watch, serial, lines, said, false);
+                    }
+                    Some(Message::WatchTried { request, tried }) => {
+                        self.outbox.push(Change::WatchTried { request, tried });
+                    }
+                    Some(Message::WatchTools { request, server, tools }) => {
+                        let (tools, problem) = match tools {
+                            Ok(tools) => (tools, None),
+                            Err(why) => (Vec::new(), Some(why)),
+                        };
+                        self.outbox.push(Change::WatchTools { request, server, tools, problem });
+                    }
+                    Some(Message::WatchRunOverdue { card, since_ms }) => {
+                        self.watch_run_overdue(card, since_ms);
+                    }
                     Some(Message::GoalChecked { card, generation, serial, found }) => {
                         self.goal_checked(card, generation, serial, found);
                     }
@@ -2024,7 +2169,10 @@ impl State {
                     self.switch_settled();
                     self.flush();
                 }
-                _ = schedule_checks.tick() => self.run_due_schedules(),
+                _ = schedule_checks.tick() => {
+                    self.run_due_schedules();
+                    self.check_due_watches();
+                }
                 _ = disk_checks.tick() => {
                     self.check_disk();
                     self.archive_due();
@@ -2250,6 +2398,44 @@ impl State {
             }
             Command::RunSchedule { id } => self.fire(id, true),
             Command::StopSchedule { id } => self.stop_job(id),
+            Command::CreateWatch { draft } => {
+                if let Err(why) = self.create_watch(draft, None) {
+                    self.notify(NoticeLevel::Error, &why);
+                }
+            }
+            Command::UpdateWatch { id, draft } => {
+                if let Err(why) = self.change_watch(id, draft, None) {
+                    self.notify(NoticeLevel::Error, &why);
+                }
+            }
+            Command::SetWatchEnabled { id, enabled } => self.set_watch_enabled(id, enabled),
+            Command::DeleteWatch { id } => {
+                self.delete_watch(id);
+            }
+            Command::CheckWatch { id } => self.check_watch(id),
+            Command::TryWatch {
+                request,
+                source,
+                reading,
+                watch,
+                cwd,
+            } => self.try_watch(request, source, reading, watch, &cwd, None),
+            Command::WorkOutWatch {
+                request,
+                source,
+                words,
+                model,
+                watch,
+                cwd,
+            } => {
+                let reading = Reading::default();
+                self.try_watch(request, source, reading, watch, &cwd, Some((words, model)));
+            }
+            Command::ListWatchTools { request, server } => self.list_watch_tools(request, server),
+            Command::MarkWatchVerdict { id, line, should } => {
+                self.mark_watch_verdict(id, line, should);
+            }
+            Command::StopWatchRun { id, run } => self.stop_watch_run(id, run),
             Command::TestWorkflow {
                 id,
                 cwd,
@@ -3675,6 +3861,7 @@ impl State {
     fn remove_card(&mut self, id: u64) {
         // A schedule's run had as this card is over with it.
         self.card_going(id);
+        self.watch_card_going(id);
         self.stop_card(id);
         self.tidy_copy(id);
         if let Some(tracked) = self.runs.remove(&id) {
@@ -3765,7 +3952,11 @@ impl State {
             return;
         }
         // What a schedule's run that nobody is watching makes of it.
-        let refuse = self.job_saw(card, generation, &event);
+        let refuse = match self.job_saw(card, generation, &event) {
+            Some(request) => Some(request),
+            // Or a watch's, which nobody is watching either.
+            None => self.watch_saw(card, &event),
+        };
         let turn_over = match &event {
             AgentEvent::TurnFinished(turn) => Some(turn.outcome.clone()),
             _ => None,
@@ -3933,10 +4124,12 @@ impl State {
         self.job_turn_over(
             card,
             generation,
-            turn_over,
+            turn_over.clone(),
             handed_over && !reminded,
             exited,
         );
+        // And so is a watch's.
+        self.watch_turn_over(card, turn_over, handed_over && !reminded, exited);
 
         // Keep the card where the work is. The architect picking up again, which it does by
         // itself when a background worker reports back, means there is work in progress. And
@@ -6216,7 +6409,8 @@ impl State {
             .filter(|card| card.id != caller && card.session.is_some() && !card.chat)
             // A schedule's run is asked only while it is at work: the schedule keeps its report.
             .filter(|card| {
-                card.schedule.is_none() || self.runs.get(&card.id).is_some_and(|t| t.run.is_live())
+                (card.schedule.is_none() && card.watch.is_none())
+                    || self.runs.get(&card.id).is_some_and(|t| t.run.is_live())
             })
             .map(|card| {
                 let (status, doing) = match self.standing(card) {
@@ -6834,6 +7028,11 @@ impl State {
                 schedules: self.schedule_views(),
             });
         }
+        if std::mem::take(&mut self.watching.dirty) {
+            changes.push(Change::Watches {
+                watches: self.watch_views(),
+            });
+        }
         if std::mem::take(&mut self.servers_dirty) {
             changes.push(Change::Servers {
                 servers: self.server_views(),
@@ -6957,6 +7156,7 @@ impl State {
             cards: self.board.cards.clone(),
             runs,
             schedules: self.schedule_views(),
+            watches: self.watch_views(),
             usage: self.usage.clone(),
             default_cwd: self.config.default_cwd.clone(),
             providers: self.providers.clone(),
@@ -7000,6 +7200,7 @@ impl State {
     async fn stop_everything(&mut self, inbox: &mut mpsc::UnboundedReceiver<Message>) {
         self.local.stop_all();
         self.stop_jobs();
+        self.stop_watch_runs();
         for tracked in self.runs.values_mut() {
             tracked.run.shutdown();
         }
@@ -7103,6 +7304,19 @@ async fn answer_once(
     deadline: Duration,
     called_off: impl Future<Output = ()>,
 ) -> Option<Result<String, String>> {
+    let answered = answer_counted(provider, spec, question, deadline, called_off).await?;
+    Some(answered.map(|(said, _, _)| said))
+}
+
+/// [`answer_once`], with what the turn took beside what was said: the tokens it read and the
+/// tokens it wrote, as its CLI counts them.
+async fn answer_counted(
+    provider: Arc<dyn Provider>,
+    spec: AgentSpec,
+    question: String,
+    deadline: Duration,
+    called_off: impl Future<Output = ()>,
+) -> Option<Result<(String, u64, u64), String>> {
     let mut agent = match provider.spawn(&spec) {
         Ok(agent) => agent,
         Err(error) => return Some(Err(error.to_string())),
@@ -7126,6 +7340,7 @@ async fn answer_once(
                     return match summary.outcome {
                         TurnOutcome::Completed => said
                             .take()
+                            .map(|said| (said, summary.input_tokens, summary.output_tokens))
                             .ok_or_else(|| "it finished without saying anything".to_owned()),
                         TurnOutcome::Interrupted => Err("it was interrupted".to_owned()),
                         TurnOutcome::Failed(reason) => Err(reason),
@@ -7261,6 +7476,7 @@ mod tests {
     mod moving_providers;
     mod scheduled_agents;
     mod setup_tools;
+    mod watching;
     mod workflows;
 
     /// An agent that takes a moment over every message and then answers it, asks permission
@@ -7500,6 +7716,33 @@ mod tests {
                             turn += 1;
                             say(AgentEvent::TurnStarted);
                             tokio::time::sleep(THINKING).await;
+                            // A watch's triage model, and the model that works out a
+                            // reading: answered as `watching` stands in for their judgement.
+                            if let Some(answered) = watching::stand_in(&text) {
+                                match answered {
+                                    Ok(said) => {
+                                        say(AgentEvent::Text {
+                                            item: format!("m{turn}"),
+                                            kind: TextKind::Assistant,
+                                            text: said,
+                                            parent: None,
+                                        });
+                                        finish();
+                                    }
+                                    Err(why) => say(AgentEvent::TurnFinished(TurnSummary {
+                                        outcome: TurnOutcome::Failed(why),
+                                        duration_ms: Some(1),
+                                        session_cost_usd: None,
+                                        input_tokens: 0,
+                                        output_tokens: 0,
+                                        cache_read_tokens: 0,
+                                    })),
+                                }
+                                continue;
+                            }
+                            if text.contains("takes a while") {
+                                tokio::time::sleep(Duration::from_millis(1200)).await;
+                            }
                             // Its big model has a limit of its own, and so has the whole of
                             // the first provider's subscription.
                             let model_out =

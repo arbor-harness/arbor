@@ -27,7 +27,10 @@ use crate::tools::{ToolReply, ToolSpec};
 use crate::workflow::{self, Workflow, WorkflowDraft};
 
 /// The tools here that change something, which a copy made to answer a question may not use.
-const CHANGES: [&str; 10] = [
+const CHANGES: [&str; 13] = [
+    "add_watch",
+    "update_watch",
+    "remove_watch",
     "add_agent",
     "update_agent",
     "remove_agent",
@@ -40,7 +43,9 @@ const CHANGES: [&str; 10] = [
     "run_schedule",
 ];
 /// And those that only read.
-const READS: [&str; 5] = [
+const READS: [&str; 7] = [
+    "list_watches",
+    "get_watch",
     "list_models",
     "list_agents",
     "list_workflows",
@@ -72,7 +77,8 @@ const LOCAL_MODELS_ARE_USED: &str = "Three ways. A local model can lead a team: 
      brief. A local model that leads does best with a team whose stages and workers spell the \
      work out.";
 
-const PERMISSIONS: &str = "\"permissions\" is one of: plan, default, accept_edits, bypass.";
+pub(super) const PERMISSIONS: &str =
+    "\"permissions\" is one of: plan, default, accept_edits, bypass.";
 
 /// Whether `name` is one of the tools served from here.
 pub(super) fn is_one(name: &str) -> bool {
@@ -158,7 +164,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         workflow_parts["stages"]["items"].clone(),
     );
 
-    vec![
+    let mut specs = vec![
         ToolSpec {
             name: "list_models",
             description: "List what agents can run on here: each provider (a CLI the person is \
@@ -355,7 +361,9 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 "additionalProperties": false,
             }),
         },
-    ]
+    ];
+    specs.extend(super::watch_tools::specs());
+    specs
 }
 
 /// A text argument, trimmed. `None` when it was left out.
@@ -364,7 +372,7 @@ fn text<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
 }
 
 /// A text argument that was given and says something.
-fn filled<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
+pub(super) fn filled<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
     text(arguments, name).filter(|text| !text.is_empty())
 }
 
@@ -384,7 +392,7 @@ fn any_given(arguments: &Value, names: &[&str]) -> bool {
 }
 
 /// A time as a model is told it: this computer's own.
-fn at(ms: u64) -> String {
+pub(super) fn at(ms: u64) -> String {
     Local
         .timestamp_millis_opt(ms as i64)
         .single()
@@ -392,7 +400,7 @@ fn at(ms: u64) -> String {
         .unwrap_or_default()
 }
 
-fn pretty(value: &Value) -> String {
+pub(super) fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_default()
 }
 
@@ -494,6 +502,11 @@ impl State {
             "update_schedule" => self.update_schedule(caller, arguments),
             "remove_schedule" => self.remove_schedule(arguments),
             "run_schedule" => self.run_schedule(caller, arguments),
+            "list_watches" => Ok(self.list_watches()),
+            "get_watch" => self.get_watch(arguments),
+            "add_watch" => self.add_watch(caller, arguments),
+            "update_watch" => self.update_watch(caller, arguments),
+            "remove_watch" => self.remove_watch(arguments),
             other => Err(format!("There is no tool named {other}.")),
         };
         match done {
@@ -508,7 +521,7 @@ impl State {
     /// schedule is running, that schedule's. A program outside is no agent of Arbor's, and
     /// is given no more than the least an agent is started with, and neither is a chat,
     /// whatever its own conversation was allowed.
-    fn leave_of(&self, caller: Caller) -> PermissionMode {
+    pub(super) fn leave_of(&self, caller: Caller) -> PermissionMode {
         if caller.chat {
             return PermissionMode::default();
         }
@@ -528,11 +541,12 @@ impl State {
     }
 
     /// Who the caller is, as whoever reads its words is told.
-    fn who_is(&self, caller: Caller) -> String {
+    pub(super) fn who_is(&self, caller: Caller) -> String {
         // An agent a schedule runs is the lead of that run's card.
         match self.board.card(caller.card) {
             _ if caller.chat => "a chat".to_owned(),
             Some(card) if card.schedule.is_some() => "an agent run by another schedule".to_owned(),
+            Some(card) if card.watch.is_some() => "an agent run by a watch".to_owned(),
             Some(card) => format!("an agent of the feature \"{}\"", card.title),
             None if self.schedule_run_as(caller.generation).is_some() => {
                 "an agent run by another schedule".to_owned()
@@ -630,7 +644,7 @@ impl State {
     /// What a team is to be led on, given what was named as its provider and its architect's
     /// model: the two as they are kept. A local model is kept as the provider "local" with its
     /// name as the model, whether it was named that way or by its name alone.
-    fn leads(
+    pub(super) fn leads(
         &self,
         provider: &str,
         model: Option<String>,
@@ -973,7 +987,11 @@ impl State {
             || draft.effort != was.effort;
         self.save_agent(Some(was.id), draft)?;
         let held = match does_otherwise {
-            true => self.hold_schedules(caller, &format!("The agent \"{}\"", was.name), &wider),
+            true => {
+                let what = format!("The agent \"{}\"", was.name);
+                self.hold_watches(caller, &what, Some(was.id), None);
+                self.hold_schedules(caller, &what, &wider)
+            }
             false => 0,
         };
         let mut said = "Changed. A team already at work has the agent as it was when the team \
@@ -1341,7 +1359,11 @@ impl State {
         let does_otherwise = draft.team != was.team;
         self.save_workflow(Some(was.id), draft)?;
         let held = match does_otherwise {
-            true => self.hold_schedules(caller, &format!("The workflow \"{}\"", was.name), &wider),
+            true => {
+                let what = format!("The workflow \"{}\"", was.name);
+                self.hold_watches(caller, &what, None, Some(was.id));
+                self.hold_schedules(caller, &what, &wider)
+            }
             false => 0,
         };
         let mut said = "Changed. Features made from here on are laid out by it as it is now; \

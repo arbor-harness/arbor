@@ -57,6 +57,8 @@ pub enum Sender {
     /// Something sent with the application's own tools: by another feature's agents, or by a
     /// program outside that the person let in.
     Tools,
+    /// What a watch found, told to the run that works on it.
+    Watch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

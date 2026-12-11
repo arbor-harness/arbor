@@ -44,10 +44,10 @@ const MOST_OF_A_STEP: usize = 160;
 
 /// How long a workflow's team has for one run: several agents, working in stages, need more
 /// than the one agent a schedule otherwise runs.
-const TEAM_DEADLINE_SECS: u64 = 3 * 60 * 60;
+pub(super) const TEAM_DEADLINE_SECS: u64 = 3 * 60 * 60;
 
 /// How a step begins that the agent asked leave for and was refused.
-const REFUSED: &str = "Refused, with nobody there to ask";
+pub(super) const REFUSED: &str = "Refused, with nobody there to ask";
 
 /// How an agent at work for a schedule is reached, which is how it is stopped.
 enum Running {
@@ -58,7 +58,7 @@ enum Running {
 }
 
 /// Keep `step` among the `steps` of a run, as much of it as is kept, and return that much.
-fn kept(steps: &mut Vec<String>, step: &str) -> String {
+pub(super) fn kept(steps: &mut Vec<String>, step: &str) -> String {
     let step: String = step
         .lines()
         .next()
@@ -75,7 +75,7 @@ fn kept(steps: &mut Vec<String>, step: &str) -> String {
 }
 
 /// A tool an agent used, as a step: its name, and what it did with it.
-fn used(name: &str, summary: &str) -> String {
+pub(super) fn used(name: &str, summary: &str) -> String {
     match summary.trim() {
         "" => name.to_owned(),
         summary => format!("{name}: {summary}"),
@@ -305,7 +305,7 @@ impl State {
     }
 
     /// The last notice in the session of `card`, which says why its agent did not start.
-    fn last_said(&self, card: u64) -> String {
+    pub(super) fn last_said(&self, card: u64) -> String {
         let Some(tracked) = self.runs.get(&card) else {
             return String::new();
         };

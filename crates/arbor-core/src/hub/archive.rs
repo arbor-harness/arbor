@@ -55,7 +55,9 @@ impl State {
             .board
             .cards
             .iter()
-            .filter(|card| card.archived.is_some() && card.schedule.is_none())
+            .filter(|card| {
+                card.archived.is_some() && card.schedule.is_none() && card.watch.is_none()
+            })
             .filter(|card| since.is_none_or(|since| card.done_at().unwrap_or(0) >= since))
             .filter(|card| mentions(card, &words))
             .collect();

@@ -289,7 +289,10 @@ pub fn more(watch: &Watch, event: &Event, joined: Option<&str>) -> String {
              finish what is left to finish and report."
                 .to_owned()
         }
-        (None, _) => "An item this work is about has changed.".to_owned(),
+        (None, Happened::Appeared) => {
+            "An item this work is about is back at the source after having gone.".to_owned()
+        }
+        (None, Happened::Changed) => "An item this work is about has changed.".to_owned(),
     };
     format!(
         "[From the watch \"{}\", sent automatically. Nobody is watching and nobody can answer \
