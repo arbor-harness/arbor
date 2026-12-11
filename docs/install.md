@@ -37,7 +37,7 @@ add the `APPLE_…` secrets the workflow names to the repository.
 
 You need:
 
-- Rust 1.92 or newer, and Node 20 or newer.
+- Rust 1.94 or newer, and Node 20 or newer.
 - At least one of the three CLIs installed. Signing in is done from inside Arbor (see
   [Accounts](using.md#using-it)); there is no command to run.
   - [Claude Code](https://claude.com/claude-code). Developed against Claude Code 2.1.333; older
