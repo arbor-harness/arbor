@@ -12,7 +12,7 @@
 //! what the watch allows is refused. A run is told what happens to its items later: at once
 //! if it has ended and is continued, and when its agent next pauses if it is at work.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,9 +33,9 @@ use crate::watch::reading::{Is, Item, Reading, STATUS, Test, shortened};
 use crate::watch::setup::{self, Proposed};
 use crate::watch::triage::{self, Answer};
 use crate::watch::{
-    A_DAY_MS, Event, Held, Kept, LEAST_EVERY_SECS, Logged, Model, RUNS_AT_ONCE, Run, RunState,
-    Runs, Source, SourceDraft, Spent, Store, Trouble, TroubleKind, USUAL_EVERY_SECS, Verdict,
-    Watch, WatchDraft,
+    A_DAY_MS, Event, Held, Kept, LEAST_EVERY_SECS, Logged, MOST_EVERY_SECS, Model, RUNS_AT_ONCE,
+    Run, RunState, Runs, Source, SourceDraft, Spent, Store, Trouble, TroubleKind, USUAL_EVERY_SECS,
+    Verdict, Watch, WatchDraft,
 };
 
 /// How long after it is made, switched on or changed a watch first checks, and how long after
@@ -143,6 +143,8 @@ pub(super) struct Watching {
     reading: HashMap<u64, u64>,
     sorting: HashMap<u64, u64>,
     serial: u64,
+    /// The watches the person asked to have checked now, until that check is over.
+    by_hand: HashSet<u64>,
     /// The runs at work, by the card each is had as.
     jobs: HashMap<u64, WatchJob>,
     /// Something an interface shows changed since the last flush.
@@ -177,6 +179,7 @@ impl Watching {
             reading: HashMap::new(),
             sorting: HashMap::new(),
             serial: 0,
+            by_hand: HashSet::new(),
             jobs: HashMap::new(),
             dirty: false,
         }
@@ -282,6 +285,12 @@ impl State {
             return Some(format!(
                 "A watch checks every {LEAST_EVERY_SECS} seconds at the most often."
             ));
+        }
+        if draft
+            .every_secs
+            .is_some_and(|every| every > MOST_EVERY_SECS)
+        {
+            return Some("A watch checks once a day at the least often.".to_owned());
         }
         if draft.triage.provider.trim().is_empty() {
             return Some("Choose the model that sorts what the watch finds.".to_owned());
@@ -397,7 +406,20 @@ impl State {
         if let Some(problem) = self.watch_problem(&draft) {
             return Err(problem);
         }
-        let (source, values) = draft.source.settle(self.secrets.of(id));
+        // What was kept to send along goes on being sent to where it was sent: to the same
+        // kind of source when the person changes it, and only to the very same address or
+        // command when anyone else does. A key never follows its name somewhere new.
+        let same_place = match (&draft.source, &was.source) {
+            (SourceDraft::Address { url, .. }, Source::Address { url: old, .. }) => {
+                maker.is_none() || url.trim() == old
+            }
+            (SourceDraft::Command { command, .. }, Source::Command { command: old, .. }) => {
+                maker.is_none() || command.trim() == old
+            }
+            _ => false,
+        };
+        let kept = self.secrets.of(id).filter(|_| same_place);
+        let (source, values) = draft.source.settle(kept);
         let mut watch = Watch {
             name: match draft.name.trim() {
                 "" => was.name.clone(),
@@ -432,11 +454,21 @@ impl State {
         self.secrets_dirty |= self.secrets.set(id, values);
         self.board_dirty = true;
         if reads_anew {
+            // A read of what it was, or a turn of triage on what that found, is no longer
+            // this watch's: whatever it brings back is dropped.
+            self.watching.reading.remove(&id);
+            self.watching.sorting.remove(&id);
             let kept = self.watching.kept.of(id);
             kept.memory = Default::default();
-            kept.held.clear();
+            for held in std::mem::take(&mut kept.held) {
+                let why = "The watch was changed before it was sorted.";
+                kept.settle(held.log, Verdict::Ignore, why, None);
+            }
             kept.trouble = None;
             kept.fails = 0;
+            kept.triage_trouble = None;
+            kept.triage_fails = 0;
+            kept.triage_after_ms = 0;
         }
         self.watch_due_soon(id);
         self.watching.changed();
@@ -587,6 +619,22 @@ impl State {
                 self.watching.unsaved = true;
             }
         }
+        // A session that no run of its watch remembers has nothing left to show it by.
+        let nothing = Kept::default();
+        let kept = &self.watching.kept.0;
+        let unremembered: Vec<u64> = self
+            .board
+            .cards
+            .iter()
+            .filter(|card| {
+                card.watch
+                    .is_some_and(|id| !kept.get(&id).unwrap_or(&nothing).keeps(card.id))
+            })
+            .map(|card| card.id)
+            .collect();
+        for card in unremembered {
+            self.remove_card(card);
+        }
         self.start_waiting_runs_everywhere();
     }
 
@@ -688,7 +736,7 @@ impl State {
             .collect();
         due.sort_unstable();
         for id in due {
-            self.check_watch(id);
+            self.check_watch(id, false);
         }
         // A run that waited for its session to close from the last time.
         self.start_waiting_runs_everywhere();
@@ -714,11 +762,16 @@ impl State {
     }
 
     /// Read a watch's source now, on a task of its own. With one read of it under way
-    /// already, that one is the check.
-    pub(super) fn check_watch(&mut self, id: u64) {
-        let Some(watch) = self.board.watch(id).cloned() else {
+    /// already, that one is the check. A watch that is switched off reads nothing, whoever
+    /// asks. `by_hand` when the person asked for it now: then triage is asked too, even if
+    /// it failed a moment ago.
+    pub(super) fn check_watch(&mut self, id: u64, by_hand: bool) {
+        let Some(watch) = self.board.watch(id).filter(|watch| watch.enabled).cloned() else {
             return;
         };
+        if by_hand {
+            self.watching.by_hand.insert(id);
+        }
         if self.watching.reading.contains_key(&id) {
             return;
         }
@@ -743,8 +796,17 @@ impl State {
         self.watching.dirty = true;
         let cwd = PathBuf::from(&watch.start.cwd);
         let messages = self.messages.clone();
+        let reading =
+            tokio::spawn(async move { read::read(&http, &resolved, &watch.reading, &cwd).await });
         tokio::spawn(async move {
-            let outcome = read::read(&http, &resolved, &watch.reading, &cwd).await;
+            // Whatever becomes of the read, the watch hears of it, and checks again.
+            let outcome = reading.await.unwrap_or_else(|_| {
+                Err(Failure {
+                    kind: TroubleKind::Unreachable,
+                    why: "The read stopped before it had an answer.".to_owned(),
+                    wait_secs: None,
+                })
+            });
             if let Some(messages) = messages.upgrade() {
                 let _ = messages.send(Message::WatchRead {
                     watch: id,
@@ -769,11 +831,16 @@ impl State {
             return;
         }
         self.watching.reading.remove(&id);
-        let Some(watch) = self.board.watch(id).cloned() else {
+        let by_hand = self.watching.by_hand.remove(&id);
+        // One switched off while it was being read makes nothing of what came back.
+        let Some(watch) = self.board.watch(id).filter(|watch| watch.enabled).cloned() else {
             return;
         };
         let now = now_ms();
-        let every = watch.every_secs.max(LEAST_EVERY_SECS) * 1000;
+        let every = watch
+            .every_secs
+            .clamp(LEAST_EVERY_SECS, MOST_EVERY_SECS)
+            .saturating_mul(1000);
         let picked = outcome.and_then(|read| {
             watch.reading.pick(read.fetched).map_err(|why| Failure {
                 kind: TroubleKind::NoFit,
@@ -782,6 +849,20 @@ impl State {
             })
         });
         let kept = self.watching.kept.of(id);
+        // One thing where there was a list, or the other way about, is the source answering
+        // with something else than it is read for: an error put as a page, say.
+        let picked = picked.and_then(|picked| match kept.memory.shape_changed(&picked) {
+            true => Err(Failure {
+                kind: TroubleKind::NoFit,
+                why: match picked.list {
+                    true => "It returned a list where it returned one thing before.",
+                    false => "It returned one thing where it returned a list before.",
+                }
+                .to_owned(),
+                wait_secs: None,
+            }),
+            false => Ok(picked),
+        });
         let picked = match picked {
             Ok(picked) => picked,
             Err(failure) => {
@@ -802,9 +883,7 @@ impl State {
                     why: failure.why,
                     since_ms,
                 });
-                if watch.enabled {
-                    self.watching.due.insert(id, now + wait);
-                }
+                self.watching.due.insert(id, now.saturating_add(wait));
                 match same {
                     true => self.watching.dirty = true,
                     false => self.watching.changed(),
@@ -819,9 +898,7 @@ impl State {
         kept.last_ok_ms = Some(now);
         kept.by_text = picked.by_text();
         let events = kept.memory.take(&picked, now);
-        if watch.enabled {
-            self.watching.due.insert(id, now + every);
-        }
+        self.watching.due.insert(id, now.saturating_add(every));
         self.watching.unsaved = true;
         self.watching.dirty = true;
         if recovered || !events.is_empty() {
@@ -856,14 +933,7 @@ impl State {
             });
             match run.map(|run| run.n) {
                 Some(n) => to_runs.push((n, event)),
-                None => {
-                    let log = kept.log(&event, Verdict::Waiting, "", None);
-                    kept.held.push(Held {
-                        event,
-                        log,
-                        tries: 0,
-                    });
-                }
+                None => kept.hold(event),
             }
         }
         for (n, event) in to_runs {
@@ -874,7 +944,7 @@ impl State {
                 .of(id)
                 .log(&event, Verdict::Join, how, Some(n));
         }
-        self.sort_watch(id);
+        self.sort_watch(id, by_hand);
     }
 
     // ------------------------------------------------------------------ triage
@@ -929,16 +999,18 @@ impl State {
         Ok(Asker::Cli { provider, spec })
     }
 
-    /// Put what a watch holds to its triage model, in one turn, unless one is under way.
-    fn sort_watch(&mut self, id: u64) {
+    /// Put what a watch holds to its triage model, in one turn, unless one is under way, the
+    /// watch is switched off, or the model failed a moment ago and it is too soon to ask it
+    /// again. With `now`, asked however lately it failed.
+    fn sort_watch(&mut self, id: u64, now: bool) {
         if self.watching.sorting.contains_key(&id) {
             return;
         }
-        let Some(watch) = self.board.watch(id).cloned() else {
+        let Some(watch) = self.board.watch(id).filter(|watch| watch.enabled).cloned() else {
             return;
         };
         let kept = self.watching.kept.of(id);
-        if kept.held.is_empty() {
+        if kept.held.is_empty() || (!now && now_ms() < kept.triage_after_ms) {
             return;
         }
         let asked: Vec<&Held> = kept.held.iter().take(triage::MOST_AT_ONCE).collect();
@@ -954,8 +1026,12 @@ impl State {
         self.watching.sorting.insert(id, serial);
         self.watching.dirty = true;
         let messages = self.messages.clone();
+        let asking = tokio::spawn(asker.ask(prompt, TRIAGE_DEADLINE));
         tokio::spawn(async move {
-            let said = asker.ask(prompt, TRIAGE_DEADLINE).await;
+            // Whatever becomes of the turn, the watch hears of it.
+            let said = asking
+                .await
+                .unwrap_or_else(|_| Err("it stopped before it had answered".to_owned()));
             if let Some(messages) = messages.upgrade() {
                 let _ = messages.send(Message::WatchSorted {
                     watch: id,
@@ -990,6 +1066,10 @@ impl State {
             kept.spent.tokens_in += said.tokens_in;
             kept.spent.tokens_out += said.tokens_out;
         }
+        if !watch.enabled {
+            // Switched off while its model was thinking: the items wait until it is on again.
+            return self.watching.changed();
+        }
         // The items that were asked about and are still held, in the order they were asked.
         let asked: Vec<Held> = lines
             .iter()
@@ -1008,11 +1088,21 @@ impl State {
                 // check.
                 kept.triage_fails += 1;
                 kept.triage_trouble = Some(why);
+                // A model that keeps failing is asked less and less often of its own accord.
+                let every = watch
+                    .every_secs
+                    .clamp(LEAST_EVERY_SECS, MOST_EVERY_SECS)
+                    .saturating_mul(1000);
+                let wait = every
+                    .saturating_mul(1 << kept.triage_fails.min(6))
+                    .min(SLOWEST_MS);
+                kept.triage_after_ms = now_ms().saturating_add(wait);
                 return self.watching.changed();
             }
         };
         kept.triage_trouble = None;
         kept.triage_fails = 0;
+        kept.triage_after_ms = 0;
         // Each line by its place in what was asked, which is how the answers name the items.
         let answer_for = |at: usize| answers.iter().find(|answer| answer.item == at + 1);
         let line_at = |at: usize| lines.get(at).copied();
@@ -1104,7 +1194,7 @@ impl State {
         self.watching.changed();
         self.start_waiting_runs(id);
         // More than one turn's worth was waiting.
-        self.sort_watch(id);
+        self.sort_watch(id, true);
     }
 
     // ------------------------------------------------------------------ runs
@@ -1145,6 +1235,10 @@ impl State {
     /// at once are. One whose session is still closing from the last time waits a moment
     /// longer, and does not hold up the others.
     fn start_waiting_runs(&mut self, id: u64) {
+        // One that is switched off, or held for the person to look at, starts nothing.
+        if !self.board.watch(id).is_some_and(|watch| watch.enabled) {
+            return;
+        }
         let waiting = |run: &&Run| run.state == RunState::Waiting;
         let kept = self.watching.kept.of(id);
         let waiting: Vec<u64> = kept.runs.iter().filter(waiting).map(|run| run.n).collect();
@@ -1283,6 +1377,7 @@ impl State {
                     tracked.run.send_watched(&told)
                 });
                 if !sent {
+                    self.stop_card(card);
                     return Err("Its session could not be reopened.".to_owned());
                 }
                 card
@@ -1412,14 +1507,17 @@ impl State {
         };
         // What happened to its items while it was at work is what it does next.
         let kept = self.watching.kept.of(id);
-        let queued = kept.run_mut(n).map(|run| std::mem::take(&mut run.queued));
-        let told = queued.unwrap_or_default().join("\n\n");
+        let told = kept.run(n).map(|run| run.queued.join("\n\n"));
+        let told = told.unwrap_or_default();
         if outcome.is_ok() && !told.is_empty() {
             let sent = self.runs.get_mut(&card).is_some_and(|tracked| {
                 tracked.dirty = true;
                 tracked.run.send_watched(&told)
             });
             if sent {
+                if let Some(run) = self.watching.kept.of(id).run_mut(n) {
+                    run.queued.clear();
+                }
                 return;
             }
         }
@@ -1468,9 +1566,29 @@ impl State {
             );
             self.notify(NoticeLevel::Warn, &text);
         }
+        let live: Vec<u64> = self
+            .runs
+            .iter()
+            .filter(|(_, tracked)| tracked.run.is_live())
+            .map(|(card, _)| *card)
+            .collect();
         let kept = self.watching.kept.of(job.watch);
         kept.ended(job.run, note, Some(job.report), now_ms());
-        let gone = kept.forget_old_runs();
+        if let Some(run) = kept.run_mut(job.run) {
+            match job.stopped {
+                // The person stopped it: what it was still to be told goes with it.
+                true => run.queued.clear(),
+                // What it was not told before it ended, it is continued with.
+                false if !run.queued.is_empty() => {
+                    run.state = RunState::Waiting;
+                    run.ended_ms = None;
+                    run.note = "Waiting to be continued.".to_owned();
+                }
+                false => {}
+            }
+        }
+        // Its own card is closing, not at work; one the person went on with is.
+        let gone = kept.forget_old_runs(|other| other != card && live.contains(&other));
         for card in gone {
             self.remove_card(card);
         }
@@ -1597,7 +1715,10 @@ impl State {
         if let Some(problem) = source.problem().or_else(|| reading.problem()) {
             return self.outbox.push(failed(problem));
         }
-        let kept = watch.and_then(|id| self.secrets.of(id));
+        // Only a watch's own: ids are shared with tool servers, whose keys are not for this.
+        let kept = watch
+            .filter(|id| self.board.watch(*id).is_some())
+            .and_then(|id| self.secrets.of(id));
         let (source, values) = source.settle(kept);
         let from = self.source_in_words(&source);
         let resolved = self.resolved(&source, Some(&values));

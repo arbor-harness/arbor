@@ -75,8 +75,8 @@ pub fn prompt(words: &str, from: &str, schema: Option<&Value>, sample: &str) -> 
          - A list at \"items\" is an item for each entry. Anything else is one item: a health \
          check that returns one object is one item, which is there while its condition holds \
          and gone when it does not.\n\
-         - \"split\" is only for text that holds several items: {{\"by\": \"lines\"}} for one a \
-         line, {{\"by\": \"table\"}} for rows of values under a row of names, or \
+         - \"split\" is only for text that holds several items: {{\"by\": \"lines\"}} for one a line \
+         (a line that is data is read as data), {{\"by\": \"table\"}} for rows of values under a row of names, or \
          {{\"by\": \"pattern\", \"pattern\": \"…\"}} with a regular expression that matches one \
          whole item each time, whose named groups, written (?P<name>…), become the item's \
          parts.\n\

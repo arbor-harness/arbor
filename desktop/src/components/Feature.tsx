@@ -56,7 +56,8 @@ export function Feature({ card }: { card: Card }) {
   });
   const startedAt = useStore((s) => {
     const schedule = s.schedules.find((x) => x.id === card.schedule);
-    return [schedule?.last_run, ...(schedule?.earlier_runs ?? [])].find((r) => r?.card === card.id)?.at_ms ?? (schedule?.running?.card === card.id ? schedule.running.since_ms : null);
+    const watched = s.watches.find((x) => x.id === card.watch)?.runs.find((r) => r.card === card.id)?.began_ms;
+    return watched ?? [schedule?.last_run, ...(schedule?.earlier_runs ?? [])].find((r) => r?.card === card.id)?.at_ms ?? (schedule?.running?.card === card.id ? schedule.running.since_ms : null);
   });
   const [tab, setTab] = useState<Tab>(run ? 'activity' : isRun ? 'changes' : 'design');
   /** Which part of the team is being edited: the architect or a worker by position. */

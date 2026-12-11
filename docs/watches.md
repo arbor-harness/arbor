@@ -29,14 +29,17 @@ what comes back is to be read, and remembers what it saw.
   or the address in full, and runs only once you switch it on.
 
 Header values and variables are kept the way a tool server's keys are: apart from the board,
-readable by you only, and never shown again.
+readable by you only, and never shown again. A value stays with the address or the command it
+was entered for: point the watch at another kind of source and it is not carried over, and
+when an agent or a chat changes the address or the command at all, it is not either.
 
 **A reading**: how items are picked out of what the source returns.
 
 - *Where the items are.* A list is one item for each entry. Anything else is one item, which
   is there while its condition holds and gone when it does not: that is how a health check
   works. Data handed over as text is read as data; text that holds several items is cut by
-  lines, as a table with a row of names, or by a pattern.
+  lines (a line that is data is read as data), as a table with a row of names, or by a
+  pattern.
 - *A condition* an item must meet to count, if any: "status is not ok", "error rate above 5",
   "labels contain prod".
 - *What identifies an item*: the part that stays the same for as long as it exists. Where
@@ -54,7 +57,8 @@ is saved. The reading stays there to read and to edit.
 
 **What counts**: items that appear, that change, that go away; any of the three.
 
-**How often** it checks: every 60 seconds unless you say, 30 at the least.
+**How often** it checks: every 60 seconds unless you say, 30 at the least, and once a day at
+the most rarely.
 
 **A brief**, in your words: what matters here and what does not.
 
@@ -68,6 +72,9 @@ folder it works in, and what it may do without asking.
 Everything present when a watch is saved counts as seen. So does everything present after you
 change where or how it reads.
 
+A watch that is switched off reads nothing and starts nothing, *Check now* included. Runs of
+it that are at work go on, and those that wait go on waiting.
+
 ## Checking
 
 Arbor reads the source and compares it with what the watch remembers, which is kept across
@@ -78,6 +85,10 @@ restarts. No model is involved.
 - A list that shows only its newest entries pushes the oldest out when new ones come. Those
   are out of sight, not gone, and are nothing new if they come back.
 - Each thing asked of a source has 30 seconds and may return 2 MB.
+- Nothing at all where the items are (a `null`) is read as no items, and nothing is taken to
+  have gone on the strength of it: it is as often a source's way of saying it failed. One
+  thing where there was a list before, such as a page saying the service is down, is a result
+  the reading does not fit.
 - **Trouble shows on the row**: a source that cannot be reached, a sign-in that ran out, a
   refusal for asking too often, a result the reading no longer fits. The watch then waits
   longer between tries, up to a quarter of an hour, or an hour for a source that asked to be
@@ -103,7 +114,10 @@ given no tool servers, and has whatever it asks leave for refused. For each item
 - **start work**,
 
 with a line of why. If the model cannot be reached, the items wait and the row says so. None
-is dropped: they are sorted at the next check that finds it back.
+is dropped: they are sorted once it is back. A model that keeps failing is asked less and less
+often of its own accord, up to every quarter of an hour; *Check now* asks it at once. An item
+that waits is held once, however much happens to it meanwhile, and triage is asked about it as
+it then is.
 
 What happens to an item that already has a run needs no triage, and uses none: it goes
 straight to that run.

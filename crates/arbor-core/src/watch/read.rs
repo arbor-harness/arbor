@@ -202,6 +202,7 @@ pub async fn read(
         })?;
         if page == 0 {
             read.fetched.list = list;
+            read.fetched.vague = reading.nothing_there(&result);
         }
         // A source that takes no notice of the page it is asked for returns the same one.
         if last.as_ref() == Some(&found) && !found.is_empty() {
@@ -229,7 +230,7 @@ pub async fn read(
                     break;
                 }
                 asked = Some(next);
-                number += 1;
+                number = number.saturating_add(1);
             }
             Some(_) => break,
             None => {

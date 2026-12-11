@@ -152,7 +152,7 @@ function WatchRow({ watch, now, onChange }: { watch: Watch; now: number; onChang
             Log
           </Button>
         )}
-        <Button small icon={<Play size={11} fill="currentColor" />} disabled={watch.checking} onClick={() => send({ type: 'check_watch', id: watch.id })} title="Read it now, without waiting">
+        <Button small icon={<Play size={11} fill="currentColor" />} disabled={watch.checking || !watch.enabled} onClick={() => send({ type: 'check_watch', id: watch.id })} title={watch.enabled ? 'Read it now, without waiting' : 'It is switched off, and reads nothing until it is switched on'}>
           Check now
         </Button>
         <button type="button" className="icon-btn" aria-label="Change this watch" title="Change what it reads, or what it does" onClick={onChange}>
@@ -521,6 +521,7 @@ function WatchForm({ changing, onClose }: { changing?: Watch; onClose(): void })
                     setTool('');
                   }}
                 >
+                  {!chosenServer && <option value={server}>A server that is no longer there</option>}
                   {servers.map((x) => (
                     <option key={x.id} value={x.id}>
                       {x.name}

@@ -17,6 +17,8 @@ use super::reading::{Item, Picked};
 /// How many items that are no longer there a watch goes on remembering, so that one coming
 /// back is known for what it is.
 const MOST_OUT_OF_SIGHT: usize = 1_000;
+/// How many items a watch remembers in all.
+const MOST_REMEMBERED: usize = 5_000;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Memory {
@@ -26,6 +28,9 @@ pub struct Memory {
     /// How many entries the source returned at the last check.
     #[serde(default)]
     pub entries: usize,
+    /// Whether what the source returned at the last check was a list, once that is known.
+    #[serde(default)]
+    pub list: Option<bool>,
     #[serde(default)]
     pub seen: Vec<Seen>,
 }
@@ -107,6 +112,7 @@ impl Memory {
             place,
             run: None,
         };
+        self.list = Some(picked.list);
         if !self.settled {
             self.settled = true;
             self.entries = picked.entries;
@@ -168,23 +174,25 @@ impl Memory {
         let missing: Vec<usize> = (0..before.len())
             .filter(|at| !present.contains(before[*at].as_str()))
             .collect();
-        if !missing.is_empty() {
-            let can_say = !picked.cut
-                && (!picked.list
-                    || picked.whole
-                    || !pushed_out(
-                        &missing,
-                        before.len(),
-                        appeared,
-                        picked.entries,
-                        self.entries,
-                    ));
+        // A read that cannot say what is missing, cut short at its limit or with nothing
+        // where the items are, leaves what it did not see as it was: still there for all it
+        // knows, and gone only when a read that can say finds it so.
+        if !missing.is_empty() && !picked.cut && !picked.vague {
+            let out_of_sight = picked.list
+                && !picked.whole
+                && pushed_out(
+                    &missing,
+                    before.len(),
+                    appeared,
+                    picked.entries,
+                    self.entries,
+                );
             for at in &missing {
                 let Some(seen) = self.seen.iter_mut().find(|seen| seen.id == before[*at]) else {
                     continue;
                 };
                 seen.here = false;
-                if can_say {
+                if !out_of_sight {
                     seen.gone = true;
                     events.push(Event {
                         id: seen.id.clone(),
@@ -206,19 +214,33 @@ impl Memory {
     /// Let go of the items longest out of sight, beyond those there is room to remember.
     fn forget_the_oldest(&mut self) {
         let away = self.seen.iter().filter(|seen| !seen.here).count();
-        if away <= MOST_OUT_OF_SIGHT {
-            return;
+        if away > MOST_OUT_OF_SIGHT {
+            let mut last: Vec<u64> = self
+                .seen
+                .iter()
+                .filter(|seen| !seen.here)
+                .map(|seen| seen.last_ms)
+                .collect();
+            last.sort_unstable();
+            let oldest_kept = last[away - MOST_OUT_OF_SIGHT];
+            self.seen
+                .retain(|seen| seen.here || seen.last_ms >= oldest_kept);
         }
-        let mut last: Vec<u64> = self
-            .seen
-            .iter()
-            .filter(|seen| !seen.here)
-            .map(|seen| seen.last_ms)
-            .collect();
-        last.sort_unstable();
-        let oldest_kept = last[away - MOST_OUT_OF_SIGHT];
-        self.seen
-            .retain(|seen| seen.here || seen.last_ms >= oldest_kept);
+        // And of the items longest unseen whatever they are taken to be: a source that is
+        // always cut short at its limit never says that one has gone.
+        if self.seen.len() > MOST_REMEMBERED {
+            let mut last: Vec<u64> = self.seen.iter().map(|seen| seen.last_ms).collect();
+            last.sort_unstable();
+            let oldest_kept = last[self.seen.len() - MOST_REMEMBERED];
+            self.seen.retain(|seen| seen.last_ms >= oldest_kept);
+        }
+    }
+
+    /// Whether a check found one thing where there was a list before, or a list where there
+    /// was one thing: what the source returned is not what the reading was made for, and
+    /// nothing is to be made of it.
+    pub fn shape_changed(&self, picked: &Picked) -> bool {
+        self.settled && self.list.is_some_and(|was| was != picked.list)
     }
 
     /// How many items are there now.
@@ -277,6 +299,7 @@ mod tests {
             entries: items.len(),
             cut: false,
             whole: false,
+            vague: false,
         }
     }
 
@@ -374,13 +397,39 @@ mod tests {
             ..list(&[("1", "a")])
         };
         assert!(memory.take(&cut, 20).is_empty());
-        assert_eq!(memory.here(), 1);
-        // Seen again in full, they were there all along.
+        // What it did not see is there still, for all it knows.
+        assert_eq!(memory.here(), 3);
         assert!(
             memory
                 .take(&list(&[("1", "a"), ("2", "a"), ("3", "a")]), 30)
                 .is_empty()
         );
+        // And is gone once a read that can say finds it so.
+        assert!(memory.take(&cut, 40).is_empty());
+        let events = memory.take(&list(&[("1", "a"), ("3", "a")]), 50);
+        assert_eq!(told(&events), [("2".to_owned(), Happened::Went)]);
+    }
+
+    #[test]
+    fn nothing_where_the_items_are_says_nothing_has_gone() {
+        let mut memory = Memory::default();
+        memory.take(&list(&[("1", "a"), ("2", "a")]), 10);
+        let vague = Picked {
+            vague: true,
+            ..list(&[])
+        };
+        assert!(memory.take(&vague, 20).is_empty());
+        // Seen again, they were there all along.
+        assert!(memory.take(&list(&[("1", "a"), ("2", "a")]), 30).is_empty());
+        // An empty list says so itself.
+        assert_eq!(memory.take(&list(&[]), 40).len(), 2);
+        // One thing where a list was is not what the reading was made for.
+        let one = Picked {
+            list: false,
+            ..list(&[("the result", "x")])
+        };
+        assert!(memory.shape_changed(&one) && !memory.shape_changed(&list(&[])));
+        assert!(!Memory::default().shape_changed(&one));
     }
 
     #[test]

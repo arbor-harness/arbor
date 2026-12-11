@@ -167,6 +167,9 @@ pub struct Fetched {
     pub cut: bool,
     /// The source was asked for every page and said there are no more.
     pub whole: bool,
+    /// Nothing was where the items are, which is read as no items but may as well be the
+    /// source saying it failed: nothing is taken to have gone on the strength of it.
+    pub vague: bool,
 }
 
 /// One item, as a check found it.
@@ -196,6 +199,7 @@ pub struct Picked {
     pub entries: usize,
     pub cut: bool,
     pub whole: bool,
+    pub vague: bool,
 }
 
 impl Picked {
@@ -297,6 +301,8 @@ impl Reading {
             },
             // Nothing where a list is meant is an empty list.
             Value::Null => (Vec::new(), true),
+            // One line of an item a line, which was read as the data it is: a list of one.
+            other if self.split == Some(Split::Lines) => (vec![other.clone()], true),
             other => (vec![other.clone()], false),
         })
     }
@@ -380,7 +386,16 @@ impl Reading {
             entries,
             cut: fetched.cut,
             whole: fetched.whole,
+            vague: fetched.vague,
         })
+    }
+
+    /// Whether nothing at all is where the items are in `result`: the place is there, and
+    /// empty of anything.
+    pub fn nothing_there(&self, result: &Value) -> bool {
+        let mut found = Vec::new();
+        at(result, &steps(&self.items), &mut found);
+        found.len() == 1 && found[0].is_null()
     }
 
     /// A few words to call an item by: what the reading says, or failing that a part of it
@@ -429,11 +444,16 @@ impl Split {
     /// The items in `text`.
     fn cut(&self, text: &str) -> Result<Vec<Value>, String> {
         match self {
+            // A line that is data is read as data, which is how a program prints an item a
+            // line.
             Self::Lines => Ok(text
                 .lines()
                 .map(str::trim)
                 .filter(|line| !line.is_empty())
-                .map(|line| Value::String(line.to_owned()))
+                .map(|line| match serde_json::from_str::<Value>(line) {
+                    Ok(data) if data.is_object() || data.is_array() => data,
+                    _ => Value::String(line.to_owned()),
+                })
                 .collect()),
             Self::Pattern { pattern } => {
                 let pattern = Regex::new(pattern).map_err(|error| {
@@ -819,29 +839,13 @@ fn time_of(value: &Value) -> Option<u64> {
     }
 }
 
-/// What a source handed over as text, as data where it is data: JSON, or a line of JSON for
-/// each item, and otherwise the text itself.
+/// What a source handed over as text, as data where it is data, and otherwise the text
+/// itself. Text that holds an item a line stays text, for the reading to cut by lines: read
+/// as a list when there are several lines and as one thing when there is one, it would be
+/// two different things from one check to the next.
 pub fn parsed(text: &str) -> Value {
     let text = text.trim();
-    if let Ok(value) = serde_json::from_str::<Value>(text) {
-        return value;
-    }
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    let each: Option<Vec<Value>> = lines
-        .iter()
-        .map(|line| {
-            serde_json::from_str::<Value>(line)
-                .ok()
-                .filter(|value| value.is_object() || value.is_array())
-        })
-        .collect();
-    match each {
-        Some(values) if values.len() > 1 => Value::Array(values),
-        _ => Value::String(text.to_owned()),
-    }
+    serde_json::from_str::<Value>(text).unwrap_or_else(|_| Value::String(text.to_owned()))
 }
 
 /// What to ask a source for its next page with, given what it just returned: nothing when it
@@ -856,7 +860,7 @@ pub fn next_page(pages: &Pages, result: &Value, number: u64) -> Option<Value> {
                 _ => true,
             })
             .cloned(),
-        None => Some(Value::from(number + 1)),
+        None => Some(Value::from(number.saturating_add(1))),
     }
 }
 
@@ -1135,12 +1139,25 @@ mod tests {
 
     #[test]
     fn data_is_read_however_it_is_handed_over() {
-        // A line of data for each item, as a command prints them.
+        // A line of data for each item, as a command prints them: a list of them however
+        // many lines there are.
+        let by_lines = reading(json!({ "id": "id", "split": { "by": "lines" } }));
         let lines = parsed("{\"id\":1,\"name\":\"a\"}\n{\"id\":2,\"name\":\"b\"}\n");
-        assert_eq!(
-            picked(&reading(json!({ "id": "id" })), &lines).items.len(),
-            2
-        );
+        assert_eq!(picked(&by_lines, &lines).items.len(), 2);
+        let one = picked(&by_lines, &parsed("{\"id\":1,\"name\":\"a\"}\n"));
+        assert!(one.list && one.items[0].id == "1");
+        assert!(picked(&by_lines, &parsed("")).list);
+        // Nothing where the items are is no items, and is known for what it is.
+        let nothing = json!({ "data": null, "errors": ["boom"] });
+        let under = reading(json!({ "items": "data", "id": "id" }));
+        assert!(under.nothing_there(&nothing) && !under.nothing_there(&json!({ "data": [] })));
+        // A page number as large as can be written does no harm.
+        let last = Pages {
+            argument: "page".into(),
+            cursor: None,
+            first: u64::MAX,
+        };
+        assert_eq!(next_page(&last, &nothing, u64::MAX), Some(json!(u64::MAX)));
         // A long part is cut short where the item is shown, and the short ones beside it stay.
         let long = json!([{ "number": 1, "body": "b".repeat(9_000), "title": "Add watches" }]);
         let shown = &picked(&reading(json!({ "id": "number" })), &long).items[0].text;

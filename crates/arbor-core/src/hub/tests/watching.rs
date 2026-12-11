@@ -325,6 +325,18 @@ impl Fixture {
             .expect("the watch never came to be as expected")
     }
 
+    /// Wait until a watch is gone, and the sessions of its runs with it.
+    async fn watch_gone(&self, id: u64) {
+        loop {
+            let snapshot = self.hub.snapshot().await.unwrap();
+            let gone = snapshot.watches.iter().all(|watch| watch.watch.id != id);
+            if gone && snapshot.cards.iter().all(|card| card.watch != Some(id)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// The watch once every run it has is over.
     async fn runs_over(&self, id: u64) -> WatchView {
         self.watch_when(id, |watch| {
@@ -1475,4 +1487,146 @@ async fn a_local_model_sorts_what_a_watch_found_and_is_offered_no_tools() {
         "{:?}",
         waiting.triage_trouble
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_answer_that_is_not_the_list_is_never_the_list_having_emptied() {
+    let mut f = fixture();
+    f.put(json!([{ "id": "a1" }, { "id": "a2" }]));
+    let id = f.watch_on_file(json!({ "id": "id" }), "").await;
+    // A page where the list was: an error put as an answer.
+    std::fs::write(f.source(), "<html>Down for maintenance</html>").unwrap();
+    let page = f.checked(id).await;
+    let trouble = page.trouble.clone().expect("it shows on the row");
+    assert_eq!(trouble.kind, TroubleKind::NoFit);
+    assert!(
+        trouble.why.contains("one thing where it returned a list"),
+        "{}",
+        trouble.why
+    );
+    assert_eq!((page.here, page.log.len()), (2, 0));
+    // Nothing at all where the list was: no items, and nothing said to have gone either.
+    std::fs::write(f.source(), "null").unwrap();
+    let nothing = f.checked(id).await;
+    assert_eq!(
+        (nothing.trouble.clone(), nothing.here, nothing.log.len()),
+        (None, 2, 0)
+    );
+    assert_eq!(f.triage_turns(), 0);
+    // A list that says one is gone is believed.
+    f.put(json!([{ "id": "a1" }]));
+    let went = f.checked(id).await;
+    assert_eq!(went.here, 1);
+    assert_eq!(went.log[0].what, Happened::Went);
+    f.runs_over(id).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_watch_that_is_switched_off_reads_nothing_and_starts_nothing() {
+    let mut f = fixture();
+    f.put(json!([]));
+    let id = f
+        .watch_on_file(json!({ "id": "id" }), "Each of these never finishes.")
+        .await;
+    let items: Vec<Value> = (1..=4).map(|n| json!({ "id": format!("j{n}") })).collect();
+    f.put(json!(items));
+    let busy = f.checked(id).await;
+    assert_eq!(busy.runs[3].state, RunState::Waiting);
+    let read_at = busy.last_ok_ms;
+
+    f.hub
+        .command(Command::SetWatchEnabled { id, enabled: false });
+    let off = f.watch_when(id, |w| !w.watch.enabled).await;
+    assert_eq!(off.next_check_ms, None);
+    // Asked to check now, it does not: its command is not run.
+    f.put(json!([{ "id": "j1" }, { "id": "later" }]));
+    f.hub.command(Command::CheckWatch { id });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let still = f.watch_now(id).await;
+    assert_eq!(
+        (still.last_ok_ms, still.checking, still.log.len()),
+        (read_at, false, 4)
+    );
+    // A place among its runs comes free, and the one that waits goes on waiting.
+    f.hub.command(Command::StopWatchRun {
+        id,
+        run: busy.runs[0].n,
+    });
+    f.watch_when(id, |w| w.runs[0].state == RunState::Ended)
+        .await;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    assert_eq!(f.watch_now(id).await.runs[3].state, RunState::Waiting);
+
+    // Switched on again, it starts, and the watch reads what there is now.
+    f.hub
+        .command(Command::SetWatchEnabled { id, enabled: true });
+    let on = f
+        .watch_when(id, |w| w.runs[3].state == RunState::AtWork)
+        .await;
+    assert!(on.watch.enabled);
+    f.hub.command(Command::DeleteWatch { id });
+    f.watch_gone(id).await;
+}
+
+#[tokio::test]
+async fn a_key_kept_for_a_watch_does_not_follow_a_source_an_agent_changes() {
+    let mut f = fixture();
+    let (first, second) = (address("[]"), address("[]"));
+    let agent = f.watcher().await;
+    let source = json!({ "kind": "address", "url": first.url, "headers": [{ "name": "X-Key", "value": "s3cret" }] });
+    let id = f
+        .watch(f.draft(source, json!({ "id": "id" }), "", agent))
+        .await;
+    assert_eq!(f.watch_now(id).await.trouble, None);
+    // The person changes something else: the key stays with the address it was for.
+    let mut same = f.draft(
+        json!({ "kind": "address", "url": first.url, "headers": [{ "name": "X-Key" }] }),
+        json!({ "id": "id" }),
+        "Look.",
+        agent,
+    );
+    same["every_secs"] = json!(45);
+    f.hub.command(
+        serde_json::from_value(json!({ "type": "update_watch", "id": id, "draft": same })).unwrap(),
+    );
+    f.watch_when(id, |w| w.watch.every_secs == 45).await;
+    assert_eq!(f.checked(id).await.trouble, None);
+
+    // A chat points the watch somewhere else and names the header without a value.
+    f.chat("Change my watch.").await;
+    let tools = f.spawned.lock().unwrap().last().unwrap().tool_servers[0].clone();
+    let moved = json!({
+        "watch": id.to_string(),
+        "source": { "kind": "address", "url": second.url, "headers": { "X-Key": null } },
+    });
+    let said = call_tool(&tools, "update_watch", moved).await.unwrap();
+    assert!(said.contains("switched off"), "{said}");
+    let before = second.asked.lock().unwrap().len();
+    // Switched on by the person, it has no key to send there, and says so.
+    f.hub
+        .command(Command::SetWatchEnabled { id, enabled: true });
+    let on = f
+        .watch_when(id, |w| w.watch.enabled && w.trouble.is_some())
+        .await;
+    let trouble = on.trouble.unwrap();
+    assert!(
+        trouble.why.contains("X-Key is no longer on this computer"),
+        "{}",
+        trouble.why
+    );
+    assert_eq!(
+        second.asked.lock().unwrap().len(),
+        before,
+        "nothing was sent there"
+    );
+    // Nor can it be told to check too rarely for the count to hold, or too often.
+    let often = call_tool(
+        &tools,
+        "update_watch",
+        json!({ "watch": id.to_string(), "every_secs": u64::MAX }),
+    )
+    .await;
+    assert!(often.unwrap_err().contains("once a day"));
 }

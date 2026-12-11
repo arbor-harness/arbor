@@ -2412,7 +2412,7 @@ impl State {
             Command::DeleteWatch { id } => {
                 self.delete_watch(id);
             }
-            Command::CheckWatch { id } => self.check_watch(id),
+            Command::CheckWatch { id } => self.check_watch(id, true),
             Command::TryWatch {
                 request,
                 source,

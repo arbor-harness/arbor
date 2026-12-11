@@ -37,8 +37,9 @@ pub use reading::Reading;
 
 /// How often a watch checks unless told otherwise, in seconds.
 pub const USUAL_EVERY_SECS: u64 = 60;
-/// The least time between two checks, in seconds.
+/// The least time between two checks, in seconds, and the most: a day.
 pub const LEAST_EVERY_SECS: u64 = 30;
+pub const MOST_EVERY_SECS: u64 = 24 * 60 * 60;
 /// How many runs one watch has at work at once. The rest wait.
 pub const RUNS_AT_ONCE: usize = 3;
 /// How old news may be and still start anything, and how long after a run ended a change to
@@ -49,6 +50,9 @@ const LOG_KEPT: usize = 300;
 /// How many runs a watch remembers, and how many of those keep their sessions.
 const RUNS_KEPT: usize = 40;
 pub const SESSIONS_KEPT: usize = 12;
+/// How many items a watch holds for a triage model that cannot be asked. Beyond that the
+/// oldest are let go, and listed as missed.
+const HELD_KEPT: usize = 500;
 /// How many verdicts marked wrong are kept as examples.
 const EXAMPLES_KEPT: usize = 20;
 /// The most of an item that a line of the log or an example keeps, in characters.
@@ -489,6 +493,10 @@ pub struct Kept {
     pub triage_trouble: Option<String>,
     #[serde(default)]
     pub triage_fails: u32,
+    /// When triage is next asked of its own accord after it failed, in milliseconds since
+    /// the Unix epoch: a model that keeps failing is not asked at every check.
+    #[serde(default)]
+    pub triage_after_ms: u64,
     #[serde(default)]
     pub spent: Spent,
     /// How many items were too old to start anything when Arbor was last opened again.
@@ -522,6 +530,51 @@ impl Kept {
         let extra = self.log.len().saturating_sub(LOG_KEPT);
         self.log.drain(..extra);
         self.next_log
+    }
+
+    /// Hold what happened to an item until triage can be asked. An item that is held already
+    /// is held once: what is held is brought up to date, so that triage is asked of the item
+    /// as it now is and it starts one piece of work at most. One that came and went before
+    /// anyone looked is let go.
+    pub fn hold(&mut self, mut event: Event) {
+        let Some(at) = self.held.iter().position(|held| held.event.id == event.id) else {
+            let log = self.log(&event, Verdict::Waiting, "", None);
+            self.held.push(Held {
+                event,
+                log,
+                tries: 0,
+            });
+            while self.held.len() > HELD_KEPT {
+                let oldest = self.held.remove(0);
+                self.missed += 1;
+                let why = "More was waiting for triage than a watch holds.";
+                self.settle(oldest.log, Verdict::Missed, why, None);
+            }
+            return;
+        };
+        let (line, was) = (self.held[at].log, self.held[at].event.clone());
+        match (was.what, event.what) {
+            (Happened::Appeared, Happened::Went) => {
+                self.held.remove(at);
+                let why = "It was gone again before it was sorted.";
+                return self.settle(line, Verdict::Ignore, why, None);
+            }
+            // Still new to whoever sorts it, as it now is.
+            (Happened::Appeared, Happened::Changed) => {
+                event.what = Happened::Appeared;
+                event.before = None;
+            }
+            // Changed from what it was when last sorted, not from what it was a moment ago.
+            (Happened::Changed, Happened::Changed) => event.before = was.before,
+            _ => {}
+        }
+        if let Some(logged) = self.log.iter_mut().find(|logged| logged.n == line) {
+            logged.what = event.what;
+            logged.title.clone_from(&event.title);
+            logged.text = reading::shortened(&event.text, MOST_LOGGED);
+        }
+        self.held[at].event = event;
+        self.held[at].tries = 0;
     }
 
     /// Say in the line numbered `n` what was made of its item after all.
@@ -602,10 +655,11 @@ impl Kept {
     }
 
     /// Let go of the runs beyond those remembered, and of the sessions of all but the newest
-    /// of the rest. Returns the cards that are no longer kept, for their sessions to go.
-    pub fn forget_old_runs(&mut self) -> Vec<u64> {
+    /// of the rest. Returns the cards that are no longer kept, for their sessions to go. A
+    /// run whose card `live` says is at work, because the person went on with it, is left.
+    pub fn forget_old_runs(&mut self, live: impl Fn(u64) -> bool) -> Vec<u64> {
         let mut gone = Vec::new();
-        let ended = |run: &Run| run.state == RunState::Ended;
+        let ended = |run: &Run| run.state == RunState::Ended && !run.card.is_some_and(&live);
         while self.runs.len() > RUNS_KEPT {
             let Some(at) = self.runs.iter().position(ended) else {
                 break;
@@ -791,7 +845,7 @@ mod tests {
             kept.run_mut(run).unwrap().card = Some(100 + n);
             kept.ended(run, "Finished.".into(), Some(" Done. ".into()), n + 1);
         }
-        let gone = kept.forget_old_runs();
+        let gone = kept.forget_old_runs(|_| false);
         assert_eq!(kept.runs.len(), RUNS_KEPT);
         assert_eq!(kept.runs[0].n, 6);
         assert_eq!(kept.runs[0].report.as_deref(), Some("Done."));
@@ -801,6 +855,60 @@ mod tests {
         assert!(kept.keeps(100 + RUNS_KEPT as u64 + 4) && !kept.keeps(100));
         // A run at work is never let go of, however many there are.
         assert_eq!(kept.at_work(), 0);
+        // Nor one the person went on with.
+        let mut kept = Kept::default();
+        for n in 0..(SESSIONS_KEPT as u64 + 2) {
+            let run = kept.new_run("About it", vec![n.to_string()], "Task".into(), n);
+            kept.run_mut(run).unwrap().card = Some(100 + n);
+            kept.ended(run, "Finished.".into(), None, n + 1);
+        }
+        assert_eq!(kept.forget_old_runs(|card| card == 100), [101]);
+        assert!(kept.keeps(100) && !kept.keeps(101));
+    }
+
+    #[test]
+    fn an_item_is_held_once_however_much_happens_to_it_while_it_waits() {
+        let happened = |id: &str, what: Happened, text: &str| Event {
+            what,
+            text: text.into(),
+            before: (what == Happened::Changed).then(|| "older".to_owned()),
+            ..event(id)
+        };
+        let mut kept = Kept::default();
+        kept.hold(happened("a", Happened::Appeared, "one"));
+        kept.hold(happened("a", Happened::Changed, "two"));
+        assert_eq!((kept.held.len(), kept.log.len()), (1, 1));
+        let held = &kept.held[0].event;
+        assert_eq!(
+            (held.what, held.text.as_str(), &held.before),
+            (Happened::Appeared, "two", &None)
+        );
+        assert_eq!(kept.log[0].text, "two");
+        // Gone again before anyone looked: nothing is left to sort.
+        kept.hold(happened("a", Happened::Went, "two"));
+        assert!(kept.held.is_empty());
+        assert_eq!(kept.log[0].verdict, Verdict::Ignore);
+
+        kept.hold(happened("b", Happened::Changed, "three"));
+        kept.hold(happened("b", Happened::Changed, "four"));
+        let held = &kept.held[0].event;
+        assert_eq!(
+            (held.text.as_str(), held.before.as_deref()),
+            ("four", Some("older"))
+        );
+        kept.hold(happened("b", Happened::Went, "four"));
+        assert_eq!(
+            (kept.held.len(), kept.held[0].event.what),
+            (1, Happened::Went)
+        );
+
+        // Only so many wait: the oldest beyond that are listed as missed.
+        let mut kept = Kept::default();
+        for n in 0..(HELD_KEPT + 3) {
+            kept.hold(happened(&n.to_string(), Happened::Appeared, "x"));
+        }
+        assert_eq!((kept.held.len(), kept.missed), (HELD_KEPT, 3));
+        assert_eq!(kept.held[0].event.id, "3");
     }
 
     #[test]
