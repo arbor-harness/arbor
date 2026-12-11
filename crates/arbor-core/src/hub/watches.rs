@@ -917,12 +917,15 @@ impl State {
                 model.provider
             ));
         };
-        // It can change nothing, is given no tool servers, and starts where there is nothing
-        // to read; whatever it asks leave for is refused. Its conversation is not kept.
+        // It is started with none of its CLI's tools where the CLI can be, which Claude Code
+        // can. Either way it can change nothing, is given no tool servers, and starts where
+        // there is nothing to read; whatever it asks leave for is refused. Its conversation
+        // is not kept.
         let mut spec = AgentSpec::new(nowhere());
         spec.model = Some(named.to_owned()).filter(|model| !model.is_empty());
         spec.permission_mode = PermissionMode::Plan;
         spec.ephemeral = true;
+        spec.no_tools = true;
         Ok(Asker::Cli { provider, spec })
     }
 

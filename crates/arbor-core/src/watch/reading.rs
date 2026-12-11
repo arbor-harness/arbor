@@ -17,8 +17,10 @@ use sha2::{Digest, Sha256};
 /// The most items one check takes in. At that many the read is cut short, and nothing is taken
 /// to have gone.
 pub const MOST_ITEMS: usize = 200;
-/// The most of one item that is kept and shown to a model, in characters.
-const MOST_OF_AN_ITEM: usize = 2_000;
+/// The most of one item that is kept and shown to a model, in characters, and the most of any
+/// one text in it: a long body does not crowd out the short parts that say what it is.
+const MOST_OF_AN_ITEM: usize = 3_000;
+const MOST_OF_A_PART: usize = 400;
 /// The most of what an item is called, in characters.
 const MOST_OF_A_TITLE: usize = 120;
 /// The longest pattern that is accepted, in characters.
@@ -174,9 +176,10 @@ pub struct Item {
     pub id: String,
     /// A few words to call it by.
     pub title: String,
-    /// The item itself, without the parts that do not matter, as much of it as is kept.
+    /// The item itself, as much of it as is kept: all its parts, those that do not matter
+    /// too, since whoever judges it or works on it wants to know what it is.
     pub text: String,
-    /// What changes when a part that matters does.
+    /// What changes when a part that matters does, and at no other time.
     pub hash: String,
     /// When it is from, in milliseconds since the Unix epoch, where the reading says.
     pub at_ms: Option<u64>,
@@ -317,8 +320,13 @@ impl Reading {
             for path in &self.ignore {
                 without(&mut matters, &steps(path));
             }
-            let text = text_of(&matters);
-            let hash = hash_of(&text);
+            let hash = hash_of(&text_of(&matters));
+            let shown = match entry {
+                // Text is its own whole; only the parts of data are cut one by one.
+                Value::String(_) => text_of(entry),
+                data => text_of(&abridged(data)),
+            };
+            let text = shortened(&shown, MOST_OF_AN_ITEM);
             let named: Vec<String> = self
                 .id
                 .iter()
@@ -353,7 +361,7 @@ impl Reading {
             items.push(Item {
                 id,
                 title,
-                text: shortened(&text, MOST_OF_AN_ITEM),
+                text,
                 hash,
                 at_ms,
                 by_text,
@@ -695,6 +703,21 @@ fn without(value: &mut Value, steps: &[String]) {
     }
 }
 
+/// An item with every long text in it cut short, for showing.
+fn abridged(value: &Value) -> Value {
+    match value {
+        Value::Object(parts) => Value::Object(
+            parts
+                .iter()
+                .map(|(name, part)| (name.clone(), abridged(part)))
+                .collect(),
+        ),
+        Value::Array(list) => Value::Array(list.iter().map(abridged).collect()),
+        Value::String(text) => Value::String(shortened(text, MOST_OF_A_PART)),
+        other => other.clone(),
+    }
+}
+
 /// An item as text: a text as it is, data written out the same way every time.
 fn text_of(value: &Value) -> String {
     match value {
@@ -873,7 +896,11 @@ mod tests {
         assert_eq!(ids, ["19", "18"]);
         assert_eq!(found.items[0].title, "Carry on with another model");
         assert_eq!(found.items[0].at_ms, Some(1_796_839_331_000));
-        assert!(!found.items[0].text.contains("updated_at"));
+        // Whoever judges it sees all of it, the parts that do not matter too.
+        assert!(
+            found.items[0].text.contains("updated_at")
+                && found.items[0].text.contains("\"comments\":2")
+        );
 
         // A part that does not matter changes nothing; a commit pushed to it does.
         let touched = PULLS
@@ -1113,6 +1140,17 @@ mod tests {
         assert_eq!(
             picked(&reading(json!({ "id": "id" })), &lines).items.len(),
             2
+        );
+        // A long part is cut short where the item is shown, and the short ones beside it stay.
+        let long = json!([{ "number": 1, "body": "b".repeat(9_000), "title": "Add watches" }]);
+        let shown = &picked(&reading(json!({ "id": "number" })), &long).items[0].text;
+        assert!(shown.contains("\"title\":\"Add watches\"") && shown.chars().count() < 600);
+        let longer = json!([{ "number": 1, "body": format!("{}c", "b".repeat(9_000)), "title": "Add watches" }]);
+        let other = picked(&reading(json!({ "id": "number" })), &longer);
+        let first = picked(&reading(json!({ "id": "number" })), &long);
+        assert_ne!(
+            other.items[0].hash, first.items[0].hash,
+            "what is cut still counts"
         );
         // The same data whatever order its source wrote the parts in.
         let one = picked(&Reading::default(), &parsed(r#"{"a":1,"b":{"c":2,"d":3}}"#));

@@ -43,7 +43,7 @@ readable by you only, and never shown again.
   nothing does, an item's own text identifies it, and the watch says that a change cannot
   then be told from a new item.
 - *Which parts do not matter*: a counter, a time of last update. A change to one of them is
-  no change.
+  no change. They are still shown to whoever judges the item or works on it.
 - Where it applies, *the time* an item is from, and how the source is asked for its *next
   page*.
 
@@ -92,9 +92,10 @@ restarts. No model is involved.
 
 What one check found goes to the triage model in a single turn: each item, whether it
 appeared, changed or went, what it was before, your brief, and the watch's recent runs. The
-model has nothing to act with: a local model is offered no tools at all, and a CLI's model is
-started in an empty folder where it can change nothing, is given no tool servers, and has
-whatever it asks leave for refused. For each item it answers one of:
+model has nothing to act with. A local model is offered no tools at all, and so is Claude
+Code's, which is started with none of its own tools and none of the tool servers set up in
+it. A model of another CLI is started in an empty folder where it can change nothing, is
+given no tool servers, and has whatever it asks leave for refused. For each item it answers one of:
 
 - **ignore**: not what the brief is after;
 - **note**: worth your seeing in the log, with no work to do;

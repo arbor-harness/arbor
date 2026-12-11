@@ -1409,12 +1409,16 @@ async fn trying_a_source_shows_its_items_before_the_watch_is_saved() {
     assert!(!proposed.counts.go);
     assert_eq!(worked_out.items.len(), 2);
     assert_eq!(worked_out.items[0].title, "Disk is full");
-    assert!(!worked_out.items[0].text.contains("seen"));
+    assert!(
+        worked_out.items[0]
+            .text
+            .contains("\"say\":\"Disk is full\"")
+    );
     // Nothing was saved by any of it.
     assert!(f.watches().await.is_empty());
     // The model was shown what the person said, and started where there is nothing to read.
     let asked = f.spawned.lock().unwrap().last().cloned().unwrap();
     assert_eq!(asked.permission_mode, PermissionMode::Plan);
-    assert!(asked.ephemeral && asked.tool_servers.is_empty());
+    assert!(asked.ephemeral && asked.no_tools && asked.tool_servers.is_empty());
     assert!(asked.cwd.ends_with("arbor-triage"));
 }

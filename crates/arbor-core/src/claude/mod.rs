@@ -127,6 +127,11 @@ impl ClaudeCode {
         if spec.ephemeral {
             command.arg("--no-session-persistence");
         }
+        if spec.no_tools {
+            // None of the CLI's own tools, and none of the tool servers the person set up in
+            // it: only those given here, which for such an agent is none.
+            command.args(["--tools", "", "--strict-mcp-config"]);
+        }
         if spec.browser {
             // Claude in Chrome: the CLI's own tools for the browser, which reach it through
             // the extension the person has installed there. Started without it, the CLI
@@ -1395,6 +1400,21 @@ mod tests {
 
         // With no workers of the person's design, nothing is said of any of it.
         assert_eq!(architect_brief(&[], &[], None), None);
+    }
+
+    #[test]
+    fn an_agent_that_is_only_asked_something_is_started_with_no_tools() {
+        let spec = AgentSpec {
+            no_tools: true,
+            ..AgentSpec::new("/work")
+        };
+        let args = args(&spec);
+        assert!(args.windows(2).any(|pair| pair == ["--tools", ""]));
+        // Nor the tool servers the person set up in the CLI itself.
+        assert!(args.contains(&"--strict-mcp-config".to_owned()));
+        let usual = super::tests::args(&AgentSpec::new("/work"));
+        assert!(!usual.contains(&"--tools".to_owned()));
+        assert!(!usual.contains(&"--strict-mcp-config".to_owned()));
     }
 
     #[test]
