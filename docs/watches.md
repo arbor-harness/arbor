@@ -89,7 +89,10 @@ You do not write this by hand. Pick the source, say in plain words what to watch
 now. *Try* then shows the items Arbor finds with it, each with its identity, before the watch
 is saved. The reading stays there to read and to edit.
 
-**What counts**: items that appear, that change, that go away; any of the three.
+**What counts**: items that appear, that change, that go away; any of the three. Where going
+away does not count, an entry of a list that drops out and is back just as it was is the same
+one still, and starts or continues nothing: a search that shows a message at one check and
+not at the next does not have its run woken each time.
 
 **How often** it checks: every 60 seconds unless you say, 30 at the least, and once a day at
 the most rarely.

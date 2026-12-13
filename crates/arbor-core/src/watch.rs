@@ -793,6 +793,7 @@ mod tests {
             before: None,
             at_ms: None,
             found_ms: 5,
+            returned: false,
         }
     }
 

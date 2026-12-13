@@ -6,7 +6,8 @@
 //! and one that is no longer there has gone, unless the read cannot say so: a read cut short
 //! at its limit, or a list that shows only its newest entries and has pushed its oldest out
 //! to make room for new ones. Such an item is out of sight, not gone, and coming back into
-//! sight unchanged is nothing either.
+//! sight unchanged is nothing either. An entry of a list that did go and is back just as it
+//! was is marked as returned, for a watch that does not count going to make nothing of.
 
 use std::collections::HashSet;
 
@@ -94,6 +95,10 @@ pub struct Event {
     pub at_ms: Option<u64>,
     /// When the check found it.
     pub found_ms: u64,
+    /// An entry of a list that went away and is back just as it was: the same one, not a
+    /// new one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub returned: bool,
 }
 
 impl Memory {
@@ -143,13 +148,16 @@ impl Memory {
             before,
             at_ms: item.at_ms,
             found_ms: now,
+            returned: false,
         };
         let present: HashSet<&str> = picked.items.iter().map(|item| item.id.as_str()).collect();
         for (place, item) in picked.items.iter().enumerate() {
             match self.seen.iter_mut().find(|seen| seen.id == item.id) {
                 Some(seen) => {
                     if seen.gone {
-                        events.push(event(item, Happened::Appeared, None));
+                        let mut back = event(item, Happened::Appeared, None);
+                        back.returned = picked.list && seen.hash == item.hash;
+                        events.push(back);
                     } else if seen.hash != item.hash {
                         events.push(event(item, Happened::Changed, Some(seen.text.clone())));
                     }
@@ -202,6 +210,7 @@ impl Memory {
                         before: None,
                         at_ms: None,
                         found_ms: now,
+                        returned: false,
                     });
                 }
             }
@@ -333,6 +342,12 @@ mod tests {
         assert!(memory.take(&list(&[("3", "a"), ("2", "a")]), 50).is_empty());
         let events = memory.take(&list(&[("3", "a"), ("1", "b"), ("2", "a")]), 60);
         assert_eq!(told(&events), [("1".to_owned(), Happened::Appeared)]);
+        // It is back just as it was, and is marked so; one back otherwise is not.
+        assert!(events[0].returned);
+        memory.take(&list(&[("3", "a"), ("2", "a")]), 70);
+        let events = memory.take(&list(&[("3", "a"), ("1", "c"), ("2", "a")]), 80);
+        assert_eq!(told(&events), [("1".to_owned(), Happened::Appeared)]);
+        assert!(!events[0].returned);
     }
 
     #[test]
@@ -457,6 +472,7 @@ mod tests {
             told(&again),
             [("the result".to_owned(), Happened::Appeared)]
         );
+        assert!(!again[0].returned, "a condition holding again is news");
     }
 
     #[test]

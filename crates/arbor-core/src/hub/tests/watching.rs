@@ -674,6 +674,48 @@ async fn a_change_reaches_the_same_run_and_so_does_going_away() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn an_entry_that_drops_out_of_a_search_and_is_back_unchanged_continues_nothing() {
+    let mut f = fixture();
+    f.put(json!([]));
+    let reading = json!({ "id": "ts", "title": "text" });
+    let agent = f.watcher().await;
+    let source = json!({ "kind": "command", "command": "cat source.json" });
+    let mut draft = f.draft(source, reading, "Look into each alert.", agent);
+    draft["counts"] = json!({ "appear": true, "change": true, "go": false });
+    let id = f.watch(draft).await;
+
+    let found = |text: &str| json!([{ "ts": "1796829006.754719", "text": text }]);
+    f.put(found("poll is red"));
+    f.checked(id).await;
+    let first = f.runs_over(id).await;
+    let card = only_run(&first).card.unwrap();
+    assert_eq!((first.log.len(), f.heard(card).await.len()), (1, 1));
+
+    // The search leaves it out at one check and has it again at the next, as it was: the
+    // run that dealt with it is not continued, and triage is not asked.
+    for _ in 0..3 {
+        f.put(json!([]));
+        f.checked(id).await;
+        f.put(found("poll is red"));
+        f.checked(id).await;
+    }
+    let after = f.runs_over(id).await;
+    assert_eq!(after.log.len(), 1, "{:?}", verdicts(&after));
+    assert_eq!(f.heard(card).await.len(), 1);
+    assert_eq!((after.spent.turns, f.triage_turns()), (1, 1));
+
+    // Back with something different to say, it reaches its run.
+    f.put(json!([]));
+    f.checked(id).await;
+    f.put(found("poll is red again"));
+    f.checked(id).await;
+    let changed = f.runs_over(id).await;
+    assert_eq!(changed.log.len(), 2, "{:?}", verdicts(&changed));
+    assert_eq!(f.heard(card).await.len(), 2);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_run_at_work_is_told_of_a_change_when_its_agent_next_pauses() {
     let mut f = fixture();
     f.put(json!([]));
