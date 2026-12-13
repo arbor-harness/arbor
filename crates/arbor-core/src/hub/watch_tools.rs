@@ -16,7 +16,8 @@ use crate::servers::Secret;
 use crate::tools::ToolSpec;
 use crate::watch::reading::Reading;
 use crate::watch::{
-    Counts, LEAST_EVERY_SECS, Model, RunState, Runs, Source, SourceDraft, Start, Watch, WatchDraft,
+    Counts, Folder, LEAST_EVERY_SECS, Model, RunState, Runs, Source, SourceDraft, Start, Watch,
+    WatchDraft,
 };
 
 /// How many lines of its log, and how many runs, a watch read in full is shown with.
@@ -67,7 +68,12 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         "workflow": text("What to start when something needs work: this workflow's whole team, by its name or id from list_workflows. Give one of workflow, agent and architect."),
         "agent": text("Or one agent from the library, alone, by its name or id from list_agents."),
         "architect": { "type": "object", "description": "Or an architect with no team, which may lay one out for itself: {\"provider\":…,\"model\":…} from list_models." },
-        "folder": text("The folder what is started works in, as a full path. Left out, your feature's project folder."),
+        "folder": text("The folder what is started works in, as a full path. The project the work belongs to. Left out, your feature's project folder, if that is a git repository."),
+        "other_folders": {
+            "type": "array",
+            "items": { "type": "object", "properties": { "folder": { "type": "string" }, "holds": { "type": "string" } }, "required": ["folder", "holds"] },
+            "description": "For a source whose items belong to more than one project: the other folders work may be done in, each {\"folder\":a full path,\"holds\":what project or repository it is, in the words the items name it by}. The model that sorts an item says which folder its work is done in, and \"folder\" is the one for whatever belongs in none of these. Left out, everything is done in \"folder\".",
+        },
         "permissions": { "type": "string", "enum": ["plan", "default", "accept_edits", "bypass"], "description": "What a run may do without asking; anything further is refused, since nobody is there to ask. Left out, what you may yourself. Asked for more than that, the watch is made switched off, for the person to switch on." },
     });
     let with = |more: Value, required: &[&str]| {
@@ -246,6 +252,7 @@ impl State {
                     "how_it_went": run.note,
                     "reported": run.report,
                     "feature": run.card.map(|card| card.to_string()),
+                    "folder": run.cwd.as_deref().unwrap_or(&watch.start.cwd),
                 })
             })
             .collect();
@@ -424,7 +431,20 @@ impl State {
     fn watch_folder(&self, caller: Caller, arguments: &Value) -> Result<Option<String>, String> {
         let from = self.board.card(caller.card);
         let Some(folder) = filled(arguments, "folder") else {
-            return Ok(from.map(|from| from.cwd.clone()));
+            // With none named it is the caller's project, and never a folder that is no
+            // project at all: work started there has nowhere to be put.
+            let usual = from.map_or(self.config.default_cwd.as_str(), |from| from.cwd.as_str());
+            if !std::path::Path::new(usual)
+                .ancestors()
+                .any(|above| above.join(".git").exists())
+            {
+                return Err(format!(
+                    "Say the folder what it starts works in, with \"folder\": the full path of \
+                     the project the work belongs to. You are working in {usual}, which is not a \
+                     git repository, so it is not taken as that folder."
+                ));
+            }
+            return Ok(Some(usual.to_owned()));
         };
         // A feature's agents work in a copy of the project that does not outlast the feature.
         let copy = from.and_then(|from| Some((from, from.copy.as_ref()?)));
@@ -438,6 +458,44 @@ impl State {
             ));
         }
         Ok(Some(folder.to_owned()))
+    }
+
+    /// The other folders a caller's watch may work in, when it gave any.
+    fn other_folders_in(
+        &self,
+        caller: Caller,
+        arguments: &Value,
+    ) -> Result<Option<Vec<Folder>>, String> {
+        let given = match &arguments["other_folders"] {
+            Value::Null => return Ok(None),
+            Value::Array(given) => given,
+            _ => {
+                return Err("\"other_folders\" is a list of {\"folder\":…,\"holds\":…}.".to_owned());
+            }
+        };
+        let copy = self
+            .board
+            .card(caller.card)
+            .and_then(|from| from.copy.as_ref());
+        let mut folders = Vec::new();
+        for one in given {
+            let Some(cwd) = filled(one, "folder") else {
+                return Err(
+                    "Each of \"other_folders\" needs its \"folder\", a full path.".to_owned(),
+                );
+            };
+            if copy.is_some_and(|copy| std::path::Path::new(cwd).starts_with(&copy.root)) {
+                return Err(format!(
+                    "{cwd} is in the copy of the project made for your feature, which is taken \
+                     away when the feature is done. Give the project's own folder."
+                ));
+            }
+            folders.push(Folder {
+                cwd: cwd.to_owned(),
+                about: filled(one, "holds").unwrap_or_default().to_owned(),
+            });
+        }
+        Ok(Some(folders))
     }
 
     fn permissions_in(arguments: &Value) -> Result<Option<PermissionMode>, String> {
@@ -496,6 +554,9 @@ impl State {
             start: Start {
                 runs,
                 cwd,
+                other_folders: self
+                    .other_folders_in(caller, arguments)?
+                    .unwrap_or_default(),
                 permission_mode: Self::permissions_in(arguments)?.unwrap_or(maker.1),
             },
         };
@@ -554,6 +615,7 @@ impl State {
             "agent",
             "architect",
             "folder",
+            "other_folders",
             "permissions",
         ];
         let changes = parts.iter().any(|name| !arguments[*name].is_null());
@@ -592,10 +654,14 @@ impl State {
                 triage,
                 start: Start {
                     runs: self.runs_in(arguments)?.unwrap_or(was.start.runs.clone()),
-                    cwd: self
-                        .watch_folder(caller, arguments)?
-                        .filter(|_| filled(arguments, "folder").is_some())
-                        .unwrap_or(was.start.cwd.clone()),
+                    cwd: match filled(arguments, "folder") {
+                        Some(_) => self.watch_folder(caller, arguments)?,
+                        None => None,
+                    }
+                    .unwrap_or(was.start.cwd.clone()),
+                    other_folders: self
+                        .other_folders_in(caller, arguments)?
+                        .unwrap_or(was.start.other_folders.clone()),
                     permission_mode: Self::permissions_in(arguments)?
                         .unwrap_or(was.start.permission_mode),
                 },

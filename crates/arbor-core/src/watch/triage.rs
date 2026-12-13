@@ -22,6 +22,9 @@ const MOST_OF_AN_ITEM: usize = 1_500;
 const MOST_OF_A_REPORT: usize = 300;
 /// The line the items follow, which a stand-in for the model in a test looks for.
 pub const ITEMS: &str = "The items, as data:";
+/// The line the folders follow, for a watch whose work is done in more than one.
+pub const FOLDERS: &str =
+    "Work this watch starts is done in one of these folders on the person's computer, as data:";
 /// The line the runs follow.
 pub const RUNS: &str = "Runs of this watch that are already known, as data:";
 
@@ -35,6 +38,9 @@ pub struct Answer {
     pub run: Option<u64>,
     /// The other item of this turn whose work it belongs to, for [`Verdict::Join`].
     pub same_as: Option<usize>,
+    /// The folder work on it is done in, as [`super::Start::folder`] counts them, when the
+    /// watch has more than one.
+    pub folder: Option<usize>,
     pub why: String,
 }
 
@@ -129,6 +135,18 @@ pub fn prompt(watch: &Watch, events: &[&Event], runs: &[Run], now: u64) -> Strin
         })
         .collect();
     asked.push_str(&format!("{ITEMS}\n{}\n\n", Value::Array(items)));
+    let folders = !watch.start.other_folders.is_empty();
+    if folders {
+        let mut listed = vec![json!({
+            "folder": 1,
+            "path": watch.start.cwd,
+            "holds": "the usual one, for whatever belongs in none of the others",
+        })];
+        for (n, other) in watch.start.other_folders.iter().enumerate() {
+            listed.push(json!({ "folder": n + 2, "path": other.cwd, "holds": other.about }));
+        }
+        asked.push_str(&format!("{FOLDERS}\n{}\n\n", Value::Array(listed)));
+    }
     asked.push_str(
         "Answer with one JSON list and nothing else, an entry for every item:\n\
          {\"item\": 1, \"do\": \"ignore\", \"why\": \"one line\"}\n\n\
@@ -143,6 +161,13 @@ pub fn prompt(watch: &Watch, events: &[&Event], runs: &[Run], now: u64) -> Strin
          and \"join\" with \"same_as\" for the others. An item about something a known run is \
          already on joins that run rather than starting another.",
     );
+    if folders {
+        asked.push_str(
+            "\n\nWith \"start\", add \"folder\" with the number of the folder the work belongs \
+             in, going by what the item says of its project or repository and by what each \
+             folder holds. Left out, it is folder 1.",
+        );
+    }
     asked
 }
 
@@ -201,6 +226,7 @@ pub fn read(said: &str, items: usize) -> Result<Vec<Answer>, String> {
             same_as: count(&entry["same_as"])
                 .map(|other| other as usize)
                 .filter(|other| *other != item && *other >= 1 && *other <= items),
+            folder: count(&entry["folder"]).map(|folder| folder as usize),
             why: entry["why"]
                 .as_str()
                 .unwrap_or_default()
@@ -350,6 +376,7 @@ mod tests {
             note: String::new(),
             report: None,
             queued: Vec::new(),
+            cwd: None,
         };
         let (one, two) = (
             event("a2", Happened::Appeared),

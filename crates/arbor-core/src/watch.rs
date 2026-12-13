@@ -282,11 +282,38 @@ pub struct Model {
 pub struct Start {
     #[serde(flatten)]
     pub runs: Runs,
-    /// The folder the run works in.
+    /// The folder the run works in, unless triage says another of the watch's folders.
     pub cwd: String,
+    /// The other folders a run may work in, for a source whose items belong to more than
+    /// one project. Triage says which an item's work is done in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_folders: Vec<Folder>,
     /// What it may do without asking. Nobody is there to ask, so the rest is refused.
     #[serde(default)]
     pub permission_mode: PermissionMode,
+}
+
+/// One of the other folders a watch's runs may work in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    pub cwd: String,
+    /// What it holds, in the words triage chooses by.
+    #[serde(default)]
+    pub about: String,
+}
+
+impl Start {
+    /// The folder triage calls `n`: 1 is the usual one, and the others follow in order.
+    pub fn folder(&self, n: usize) -> Option<&str> {
+        match n {
+            0 => None,
+            1 => Some(self.cwd.as_str()),
+            n => self
+                .other_folders
+                .get(n - 2)
+                .map(|other| other.cwd.as_str()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,6 +476,9 @@ pub struct Run {
     /// its items since.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued: Vec<String>,
+    /// The folder it works in, when triage chose one. `None` is the watch's usual folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 /// An item held until the triage model can be asked.
@@ -607,6 +637,7 @@ impl Kept {
             note: "Waiting for a run of this watch to end.".to_owned(),
             report: None,
             queued: vec![task],
+            cwd: None,
         });
         self.next_run
     }

@@ -11,7 +11,7 @@ use axum::routing::{get, post};
 
 use super::*;
 use crate::library::{AgentDraft, Place};
-use crate::watch::triage::{ITEMS, RUNS};
+use crate::watch::triage::{FOLDERS, ITEMS, RUNS};
 use crate::watch::{
     A_DAY_MS, Happened, RUNS_AT_ONCE, Run, RunState, Runs, Source, TroubleKind, Verdict,
 };
@@ -87,6 +87,11 @@ pub(super) fn stand_in(text: &str) -> Option<Result<String, String>> {
                 json!({ "item": n, "do": "join", "run": run, "why": "The same incident." })
             } else if text.contains("one incident") && at > 0 {
                 json!({ "item": n, "do": "join", "same_as": 1, "why": "The same incident." })
+            } else if let Some(folder) = listed(FOLDERS).iter().find(|folder| {
+                let holds = folder["holds"].as_str().unwrap_or_default();
+                item["text"].as_str().is_some_and(|text| text.contains(holds))
+            }) {
+                json!({ "item": n, "do": "start", "folder": folder["folder"], "why": "It needs work." })
             } else {
                 json!({ "item": n, "do": "start", "why": "It needs work." })
             }
@@ -531,6 +536,60 @@ async fn what_appears_starts_a_run_and_what_was_there_already_does_not() {
         (1, 1, 1)
     );
     assert_eq!(f.triage_turns(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_watch_with_several_folders_starts_each_run_in_the_one_triage_names() {
+    let mut f = fixture();
+    let api = f.dir.path().join("api");
+    std::fs::create_dir(&api).unwrap();
+    f.put(json!([]));
+    let agent = f.watcher().await;
+    let source = json!({ "kind": "command", "command": "cat source.json" });
+    let mut draft = f.draft(
+        source,
+        json!({ "id": "id", "title": "say" }),
+        "Look into it.",
+        agent,
+    );
+    draft["start"]["other_folders"] =
+        json!([{ "cwd": api.display().to_string(), "about": "the api repository" }]);
+    let id = f.watch(draft).await;
+
+    f.put(json!([
+        { "id": "a1", "say": "Tests fail in the api repository" },
+        { "id": "a2", "say": "The site is down" },
+    ]));
+    f.checked(id).await;
+    let over = f.runs_over(id).await;
+    assert_eq!(over.runs.len(), 2, "{:?}", over.runs);
+    let snapshot = f.hub.snapshot().await.unwrap();
+    let worked_in = |item: &str| {
+        let run = over.runs.iter().find(|run| run.items == [item]).unwrap();
+        let card = run.card.expect("its session");
+        let card = snapshot.cards.iter().find(|c| c.id == card).unwrap();
+        (run.cwd.clone(), PathBuf::from(&card.cwd))
+    };
+    // What belongs to the other project is worked on there, and the rest in the usual folder.
+    assert_eq!(
+        worked_in("a1"),
+        (Some(api.display().to_string()), api.clone())
+    );
+    assert_eq!(worked_in("a2"), (None, f.dir.path().to_path_buf()));
+
+    // A folder with nothing said of what it holds cannot be told from the others.
+    let mut unsaid = f.draft(
+        json!({ "kind": "command", "command": "cat source.json" }),
+        json!({}),
+        "",
+        agent,
+    );
+    unsaid["start"]["other_folders"] = json!([{ "cwd": api.display().to_string() }]);
+    let command: Command =
+        serde_json::from_value(json!({ "type": "create_watch", "draft": unsaid })).unwrap();
+    f.hub.command(command);
+    assert_eq!(f.watches().await.len(), 1);
 }
 
 #[cfg(unix)]
@@ -1330,16 +1389,27 @@ async fn a_watch_an_agent_makes_that_reaches_further_than_it_may_is_made_switche
     });
     f.card_in(Column::Review).await;
     let tools = f.spawned.lock().unwrap().last().unwrap().tool_servers[0].clone();
+    let folder = f.dir.path().display().to_string();
     let asked = |permissions: &str| {
         json!({
             "source": { "kind": "tool", "server": "things", "tool": "list_things" },
             "reading": { "items": "things", "id": "id" },
             "triage": { "provider": "claude" },
             "agent": "responder",
+            "folder": folder,
             "permissions": permissions,
             "every_secs": 45,
         })
     };
+    // With no folder named, and its maker at work in no project, there is nowhere to start
+    // work that could be put anywhere: it is told to say the folder.
+    let mut nowhere = asked("default");
+    nowhere.as_object_mut().unwrap().remove("folder");
+    let refused = call_tool(&tools, "add_watch", nowhere).await.unwrap_err();
+    assert!(
+        refused.contains("Say the folder") && refused.contains("not a git repository"),
+        "{refused}"
+    );
     // Within what its maker may do, and on a tool marked read-only: it runs.
     let said = call_tool(&tools, "add_watch", asked("default"))
         .await
