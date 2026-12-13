@@ -103,6 +103,13 @@ since it costs none of your subscription.
 [library](agents.md), or an architect with no team, which may lay out one of its own. And the
 folder it works in, and what it may do without asking.
 
+**Other folders**, when the source's items belong to more than one project, such as the
+issues of several repositories read in one go. For each, say what it holds, in the words the
+items name it by. The triage model then says, with each item it starts work on, which folder
+that work is done in, and the run's session is started there. What belongs in none of them
+is done in the watch's own folder. An agent sets them with `other_folders` of `add_watch`
+and `update_watch`.
+
 Everything present when a watch is saved counts as seen. So does everything present after you
 change where or how it reads.
 

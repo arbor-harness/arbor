@@ -370,7 +370,13 @@ export type WatchStart = (
   | { runs: 'agent'; agent: number }
   | { runs: 'workflow'; workflow: number }
   | { runs: 'architect'; provider: string; model: string | null; effort: string | null }
-) & { cwd: string; permission_mode: PermissionMode };
+) & { cwd: string; other_folders?: WatchFolder[]; permission_mode: PermissionMode };
+
+/** Another folder a watch's runs may work in, and what it holds, which triage chooses by. */
+export interface WatchFolder {
+  cwd: string;
+  about: string;
+}
 
 export type WatchVerdict = 'waiting' | 'missed' | 'ignore' | 'note' | 'join' | 'start';
 export type WatchHappened = 'appeared' | 'changed' | 'went';
@@ -399,6 +405,8 @@ export interface WatchRun {
   ended_ms: number | null;
   note: string;
   report: string | null;
+  /** The folder it works in, when it is not the watch's usual one. */
+  cwd?: string;
 }
 
 export interface WatchTrouble {

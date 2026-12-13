@@ -2,13 +2,13 @@
 // or a command that prints. Only what is new in it is put to a model, in one turn, which says
 // for each item whether to ignore it, note it, add it to a run already known, or start work.
 
-import { ChevronDown, ChevronRight, ExternalLink, Pencil, Play, Plus, Radar, Square, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, ExternalLink, FolderOpen, Pencil, Play, Plus, Radar, Square, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { effortOn, usualModel } from '../models';
 import { useDictation } from '../dictation';
 import { useStore } from '../store';
 import { LOCAL, firstProvider, inOrder, providerLabel, rememberedFolder, rememberedMode } from '../team';
-import type { PermissionMode, Watch, WatchCounts, WatchDraft, WatchHappened, WatchLogged, WatchModel, WatchReading, WatchRun, WatchSetUp, WatchSource, WatchSourceDraft, WatchStart, WatchStored, WatchTry, WatchVerdict, WatchWords } from '../types';
+import type { PermissionMode, Watch, WatchCounts, WatchDraft, WatchFolder, WatchHappened, WatchLogged, WatchModel, WatchReading, WatchRun, WatchSetUp, WatchSource, WatchSourceDraft, WatchStart, WatchStored, WatchTry, WatchVerdict, WatchWords } from '../types';
 import { Modal } from './Dialogs';
 import { SpeechArea, useAfterSpeech } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
@@ -155,6 +155,7 @@ function WatchRow({ watch, now, onChange }: { watch: Watch; now: number; onChang
           <span>{started}</span>
           <span className="mono schedule-folder" title={watch.start.cwd}>
             {shortFolder(watch.start.cwd)}
+            {watch.start.other_folders?.length ? ` and ${watch.start.other_folders.length} more` : ''}
           </span>
           {watch.made_by && <span title="It was set up with Arbor’s tools, not by you here.">Set up by {watch.made_by}</span>}
         </div>
@@ -283,6 +284,11 @@ function WatchRunOpen({ watch, run, now }: { watch: Watch; run: WatchRun; now: n
         </span>
       </p>
       {run.note && <p className="schedule-run-none watch-run-note">{run.note}</p>}
+      {run.cwd && (
+        <p className="schedule-run-none watch-run-note mono" title={run.cwd}>
+          In {shortFolder(run.cwd)}
+        </p>
+      )}
       {(session || run.state !== 'ended') && (
         <div className="schedule-run-open row">
           {session && (
@@ -297,7 +303,7 @@ function WatchRunOpen({ watch, run, now }: { watch: Watch; run: WatchRun; now: n
           )}
         </div>
       )}
-      {run.report ? <Prose text={run.report} folder={watch.start.cwd} /> : run.state === 'ended' && <p className="schedule-run-none">It left no report.</p>}
+      {run.report ? <Prose text={run.report} folder={run.cwd ?? watch.start.cwd} /> : run.state === 'ended' && <p className="schedule-run-none">It left no report.</p>}
     </div>
   );
 }
@@ -702,6 +708,9 @@ function WatchForm({ changing, filled, onClose, onSaved, onBack }: { changing?: 
   const [leadModel, setLeadModel] = useState<string | null>(was?.runs === 'architect' ? was.model : null);
   const [leadEffort, setLeadEffort] = useState<string | null>(was?.runs === 'architect' ? was.effort : null);
   const [cwd, setCwd] = useState(() => was?.cwd ?? (rememberedFolder() || defaultCwd));
+  const [others, setOthers] = useState<WatchFolder[]>(() => was?.other_folders ?? []);
+  const setOther = (at: number, change: Partial<WatchFolder>) => setOthers(others.map((other, n) => (n === at ? { ...other, ...change } : other)));
+  const pickFolder = useStore((s) => s.backend?.pickFolder);
   const [mode, setMode] = useState<PermissionMode>(() => was?.permission_mode ?? rememberedMode());
 
   // The read-only tools of the server chosen, asked for each time another is chosen.
@@ -765,7 +774,7 @@ function WatchForm({ changing, filled, onClose, onSaved, onBack }: { changing?: 
   const triageReady = triage.provider !== LOCAL || triage.model !== null;
   const picked = agents.find((a) => a.id === agent);
   const laidOut = workflows.find((w) => w.id === workflow);
-  const startReady = (runs === 'workflow' ? laidOut !== undefined : runs === 'agent' ? picked !== undefined : lead !== '') && cwd.trim() !== '';
+  const startReady = (runs === 'workflow' ? laidOut !== undefined : runs === 'agent' ? picked !== undefined : lead !== '') && cwd.trim() !== '' && others.every((other) => other.cwd.trim() !== '' && other.about.trim() !== '');
   const ready = name.trim() !== '' && sourceProblem === null && readingValue !== null && everyProblem === null && triageReady && startReady;
   // The CLI its permissions are those of: the workflow's, the agent's, or the architect's.
   const runsOn = (runs === 'workflow' ? laidOut?.team.provider : runs === 'agent' ? picked?.provider : lead) || firstProvider(providers);
@@ -786,7 +795,7 @@ function WatchForm({ changing, filled, onClose, onSaved, onBack }: { changing?: 
   };
   const save = () => {
     if (!ready || readingValue === null) return;
-    const base = { cwd: cwd.trim(), permission_mode: mode };
+    const base = { cwd: cwd.trim(), other_folders: others.map((other) => ({ cwd: other.cwd.trim(), about: other.about.trim() })), permission_mode: mode };
     const start: WatchStart =
       runs === 'workflow' ? { runs, workflow, ...base } : runs === 'agent' ? { runs, agent, ...base } : { runs, provider: lead, model: leadModel, effort: leadEffort, ...base };
     const draft = { name: name.trim(), source, words: words.trim(), reading: readingValue, counts, every_secs: seconds, brief: brief.trim(), triage, start };
@@ -1084,6 +1093,34 @@ function WatchForm({ changing, filled, onClose, onSaved, onBack }: { changing?: 
         </div>
       )}
       <FolderField cwd={cwd} setCwd={setCwd} hint="The work it starts is done inside this folder, as it is: not in a copy. A command is run here too." />
+      <Field
+        label="Other folders"
+        hint="For a source whose items belong to more than one project. Say what each folder holds, as the items name it: the model that sorts an item chooses the folder its work is done in, and the folder above is for whatever belongs in none of these."
+      >
+        {others.map((other, at) => (
+          <div className="row" key={at}>
+            <input className="mono" spellCheck={false} value={other.cwd} placeholder="/home/me/dev/api" onChange={(e) => setOther(at, { cwd: e.target.value })} />
+            {pickFolder && (
+              <Button
+                icon={<FolderOpen size={14} />}
+                onClick={async () => {
+                  const folder = await pickFolder();
+                  if (folder) setOther(at, { cwd: folder });
+                }}
+              >
+                Browse
+              </Button>
+            )}
+            <input value={other.about} placeholder="What it holds: the repository acme/api" onChange={(e) => setOther(at, { about: e.target.value })} />
+            <Button icon={<Trash2 size={14} />} title="Take this folder away" onClick={() => setOthers(others.filter((_, n) => n !== at))} />
+          </div>
+        ))}
+        <div className="row">
+          <Button small icon={<Plus size={12} />} onClick={() => setOthers([...others, { cwd: '', about: '' }])}>
+            Add a folder
+          </Button>
+        </div>
+      </Field>
       <PermissionField mode={mode} setMode={setMode} runsOn={runsOn} hint="Nobody is there to ask when it runs. Whatever it would have asked about is refused, and the run’s steps say so." />
     </Modal>
   );

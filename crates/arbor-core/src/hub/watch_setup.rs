@@ -580,6 +580,9 @@ impl SetUp {
                     Some(cwd) if !cwd.is_empty() => cwd.to_owned(),
                     _ => self.default_cwd.clone(),
                 },
+                other_folders: base
+                    .map(|base| base.start.other_folders.clone())
+                    .unwrap_or_default(),
                 permission_mode: base
                     .map_or(PermissionMode::Default, |base| base.start.permission_mode),
             },

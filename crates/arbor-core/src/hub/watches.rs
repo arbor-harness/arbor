@@ -315,6 +315,17 @@ impl State {
         if !Path::new(cwd).is_dir() {
             return Some(format!("The folder {cwd} does not exist."));
         }
+        for other in &draft.start.other_folders {
+            let cwd = other.cwd.trim();
+            if !Path::new(cwd).is_dir() {
+                return Some(format!("The folder {cwd} does not exist."));
+            }
+            if other.about.trim().is_empty() {
+                return Some(format!(
+                    "Say what {cwd} holds, so that work can be told apart from the other folders'."
+                ));
+            }
+        }
         None
     }
 
@@ -381,6 +392,10 @@ impl State {
             examples: Vec::new(),
         };
         watch.start.cwd = watch.start.cwd.trim().to_owned();
+        for other in &mut watch.start.other_folders {
+            other.cwd = other.cwd.trim().to_owned();
+            other.about = other.about.trim().to_owned();
+        }
         watch.held = self.watch_held(&watch, maker.as_ref());
         watch.enabled = watch.held.is_none();
         self.board.watches.push(watch);
@@ -439,6 +454,10 @@ impl State {
             ..was.clone()
         };
         watch.start.cwd = watch.start.cwd.trim().to_owned();
+        for other in &mut watch.start.other_folders {
+            other.cwd = other.cwd.trim().to_owned();
+            other.about = other.about.trim().to_owned();
+        }
         match self.watch_held(&watch, maker.as_ref()) {
             Some(why) => {
                 watch.held = Some(why);
@@ -1077,7 +1096,15 @@ impl State {
         // Each line by its place in what was asked, which is how the answers name the items.
         let answer_for = |at: usize| answers.iter().find(|answer| answer.item == at + 1);
         let line_at = |at: usize| lines.get(at).copied();
-        let mut starts: Vec<(Held, String)> = Vec::new();
+        let mut starts: Vec<(Held, String, Option<String>)> = Vec::new();
+        // The folder an answer names, when it is another than the usual one.
+        let folder_of = |answer: &Answer| {
+            answer
+                .folder
+                .filter(|n| *n > 1)
+                .and_then(|n| watch.start.folder(n))
+                .map(str::to_owned)
+        };
         let mut joins: Vec<(Held, &Answer)> = Vec::new();
         for held in &asked {
             let Some(at) = lines.iter().position(|line| *line == held.log) else {
@@ -1098,7 +1125,9 @@ impl State {
             };
             kept.held.retain(|waiting| waiting.log != held.log);
             match answer.verdict {
-                Verdict::Start => starts.push((held.clone(), answer.why.clone())),
+                Verdict::Start => {
+                    starts.push((held.clone(), answer.why.clone(), folder_of(answer)));
+                }
                 Verdict::Join => joins.push((held.clone(), answer)),
                 verdict => kept.settle(held.log, verdict, &answer.why, None),
             }
@@ -1107,7 +1136,7 @@ impl State {
         let from = self.source_in_words(&watch.source);
         let now = now_ms();
         let mut started: HashMap<u64, u64> = HashMap::new();
-        for (held, why) in &starts {
+        for (held, why, folder) in &starts {
             let with: Vec<&(Held, &Answer)> = joins
                 .iter()
                 .filter(|(_, answer)| {
@@ -1123,6 +1152,9 @@ impl State {
             let items = about.iter().map(|(event, _)| event.id.clone()).collect();
             let kept = self.watching.kept.of(id);
             let run = kept.new_run(&held.event.title, items, task, now);
+            if let Some(started) = kept.run_mut(run) {
+                started.cwd = folder.clone();
+            }
             kept.settle(held.log, Verdict::Start, why, Some(run));
             for (joined, answer) in with {
                 kept.settle(joined.log, Verdict::Join, &answer.why, Some(run));
@@ -1158,6 +1190,9 @@ impl State {
                     let task = triage::task(&watch, &from, &[(&held.event, answer.why.as_str())]);
                     let items = vec![held.event.id.clone()];
                     let run = kept.new_run(&held.event.title, items, task, now);
+                    if let Some(started) = kept.run_mut(run) {
+                        started.cwd = folder_of(answer);
+                    }
                     kept.settle(held.log, Verdict::Start, &answer.why, Some(run));
                 }
             }
@@ -1327,8 +1362,9 @@ impl State {
             return Err("It is no longer remembered.".to_owned());
         };
         let told = run.queued.join("\n\n");
-        if !Path::new(&watch.start.cwd).is_dir() {
-            return Err(format!("The folder {} does not exist.", watch.start.cwd));
+        let cwd = run.cwd.clone().unwrap_or_else(|| watch.start.cwd.clone());
+        if !Path::new(&cwd).is_dir() {
+            return Err(format!("The folder {cwd} does not exist."));
         }
         let (name, team, deadline_secs) = self.watch_team(&watch)?;
         let continued = run.card.filter(|card| self.board.card(*card).is_some());
@@ -1358,7 +1394,7 @@ impl State {
                     images: Vec::new(),
                     title: format!("{name}: {}", run.title),
                     description: told,
-                    cwd: watch.start.cwd.clone(),
+                    cwd,
                     team,
                     permission_mode: watch.start.permission_mode,
                     ticket: None,
