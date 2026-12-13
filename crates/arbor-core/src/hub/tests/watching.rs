@@ -1389,16 +1389,27 @@ async fn a_watch_an_agent_makes_that_reaches_further_than_it_may_is_made_switche
     });
     f.card_in(Column::Review).await;
     let tools = f.spawned.lock().unwrap().last().unwrap().tool_servers[0].clone();
+    let folder = f.dir.path().display().to_string();
     let asked = |permissions: &str| {
         json!({
             "source": { "kind": "tool", "server": "things", "tool": "list_things" },
             "reading": { "items": "things", "id": "id" },
             "triage": { "provider": "claude" },
             "agent": "responder",
+            "folder": folder,
             "permissions": permissions,
             "every_secs": 45,
         })
     };
+    // With no folder named, and its maker at work in no project, there is nowhere to start
+    // work that could be put anywhere: it is told to say the folder.
+    let mut nowhere = asked("default");
+    nowhere.as_object_mut().unwrap().remove("folder");
+    let refused = call_tool(&tools, "add_watch", nowhere).await.unwrap_err();
+    assert!(
+        refused.contains("Say the folder") && refused.contains("not a git repository"),
+        "{refused}"
+    );
     // Within what its maker may do, and on a tool marked read-only: it runs.
     let said = call_tool(&tools, "add_watch", asked("default"))
         .await

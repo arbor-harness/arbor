@@ -103,6 +103,10 @@ since it costs none of your subscription.
 [library](agents.md), or an architect with no team, which may lay out one of its own. And the
 folder it works in, and what it may do without asking.
 
+The folder is yours to choose, in the form and when a watch is set up from what you say: it
+is shown before the watch is saved. An agent that makes a watch without naming a folder gets
+its own feature's project, and is told to name one when it is at work in no git repository.
+
 **Other folders**, when the source's items belong to more than one project, such as the
 issues of several repositories read in one go. For each, say what it holds, in the words the
 items name it by. The triage model then says, with each item it starts work on, which folder

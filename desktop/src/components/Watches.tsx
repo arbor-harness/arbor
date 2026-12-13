@@ -498,11 +498,14 @@ function WatchSetUpForm({ changing, onClose, onSaved, onDetails }: { changing?: 
   const chosen = model ? `${model.provider}|${model.model ?? ''}` : '';
   const offered = chosen === '' || (model?.provider === LOCAL ? usable.some((m) => m.name === model.model) : ready.some((p) => p.id === model?.provider && (model.model === null || p.models.some((m) => m.id === model.model))));
 
+  // Where its work is done is the person's to say: what is set up from words knows no folder.
+  const [cwd, setCwd] = useState(() => changing?.start.cwd ?? rememberedFolder());
+  const inFolder = (draft: WatchDraft): WatchDraft => ({ ...draft, start: { ...draft.start, cwd: cwd.trim() } });
   const draft = shown?.watch ?? changing;
   const ask = (said: string[], typed: boolean, confirmed?: true) => {
     const request = newRequest();
     keep({ asked: { request, said, typed } });
-    send({ type: 'set_up_watch', request, ...(model ? { model } : {}), said, ...(draft ? { draft: draftOf(draft) } : {}), ...(changing ? { watch: changing.id } : {}), ...(confirmed ? { confirmed } : {}) });
+    send({ type: 'set_up_watch', request, ...(model ? { model } : {}), said, ...(draft ? { draft: inFolder(draftOf(draft)) } : {}), ...(changing ? { watch: changing.id } : {}), ...(confirmed ? { confirmed } : {}) });
   };
   // Pressed while still talking, it stops the microphone and goes ahead once the last words
   // are written in, so that what is set up is everything that was said. The words are read
@@ -519,8 +522,8 @@ function WatchSetUpForm({ changing, onClose, onSaved, onDetails }: { changing?: 
     onClose();
   };
   const save = () => {
-    if (!shown?.watch) return;
-    const draft = draftOf(shown.watch);
+    if (!shown?.watch || cwd.trim() === '') return;
+    const draft = inFolder(draftOf(shown.watch));
     send(changing ? { type: 'update_watch', id: changing.id, draft } : { type: 'create_watch', draft });
     onSaved();
   };
@@ -544,7 +547,7 @@ function WatchSetUpForm({ changing, onClose, onSaved, onDetails }: { changing?: 
           <span className="modal-foot-gap" />
           <Button onClick={cancel}>Cancel</Button>
           {shown && (
-            <Button variant="primary" disabled={pending || shown.confirm !== null} onClick={save}>
+            <Button variant="primary" disabled={pending || shown.confirm !== null || cwd.trim() === ''} onClick={save}>
               {changing ? 'Save' : 'Create'}
             </Button>
           )}
@@ -552,6 +555,7 @@ function WatchSetUpForm({ changing, onClose, onSaved, onDetails }: { changing?: 
       }
     >
       {shown && <SetUp set_up={shown} />}
+      {shown && <FolderField cwd={cwd} setCwd={setCwd} hint="The work it starts is done inside this folder, as it is: not in a copy. Choose the project the work belongs to." />}
       {shown?.confirm && (
         <div className="field">
           <pre className="prompt-told watch-confirm">{shown.confirm}</pre>

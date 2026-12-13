@@ -68,7 +68,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         "workflow": text("What to start when something needs work: this workflow's whole team, by its name or id from list_workflows. Give one of workflow, agent and architect."),
         "agent": text("Or one agent from the library, alone, by its name or id from list_agents."),
         "architect": { "type": "object", "description": "Or an architect with no team, which may lay one out for itself: {\"provider\":…,\"model\":…} from list_models." },
-        "folder": text("The folder what is started works in, as a full path. Left out, your feature's project folder."),
+        "folder": text("The folder what is started works in, as a full path. The project the work belongs to. Left out, your feature's project folder, if that is a git repository."),
         "other_folders": {
             "type": "array",
             "items": { "type": "object", "properties": { "folder": { "type": "string" }, "holds": { "type": "string" } }, "required": ["folder", "holds"] },
@@ -431,7 +431,20 @@ impl State {
     fn watch_folder(&self, caller: Caller, arguments: &Value) -> Result<Option<String>, String> {
         let from = self.board.card(caller.card);
         let Some(folder) = filled(arguments, "folder") else {
-            return Ok(from.map(|from| from.cwd.clone()));
+            // With none named it is the caller's project, and never a folder that is no
+            // project at all: work started there has nowhere to be put.
+            let usual = from.map_or(self.config.default_cwd.as_str(), |from| from.cwd.as_str());
+            if !std::path::Path::new(usual)
+                .ancestors()
+                .any(|above| above.join(".git").exists())
+            {
+                return Err(format!(
+                    "Say the folder what it starts works in, with \"folder\": the full path of \
+                     the project the work belongs to. You are working in {usual}, which is not a \
+                     git repository, so it is not taken as that folder."
+                ));
+            }
+            return Ok(Some(usual.to_owned()));
         };
         // A feature's agents work in a copy of the project that does not outlast the feature.
         let copy = from.and_then(|from| Some((from, from.copy.as_ref()?)));
@@ -641,10 +654,11 @@ impl State {
                 triage,
                 start: Start {
                     runs: self.runs_in(arguments)?.unwrap_or(was.start.runs.clone()),
-                    cwd: self
-                        .watch_folder(caller, arguments)?
-                        .filter(|_| filled(arguments, "folder").is_some())
-                        .unwrap_or(was.start.cwd.clone()),
+                    cwd: match filled(arguments, "folder") {
+                        Some(_) => self.watch_folder(caller, arguments)?,
+                        None => None,
+                    }
+                    .unwrap_or(was.start.cwd.clone()),
                     other_folders: self
                         .other_folders_in(caller, arguments)?
                         .unwrap_or(was.start.other_folders.clone()),
