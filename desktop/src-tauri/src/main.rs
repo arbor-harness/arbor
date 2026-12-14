@@ -197,6 +197,17 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("stay")
+                .on_navigation(|_, url| {
+                    let stays = stays_in_window(url);
+                    if !stays {
+                        let _ = tauri_plugin_opener::open_url(url.as_str(), None::<&str>);
+                    }
+                    stays
+                })
+                .build(),
+        )
         .setup(move |app| {
             let paths = app.path();
             let store = match std::env::var_os("ARBOR_BOARD") {
@@ -327,4 +338,43 @@ fn main() {
             }
         }
     });
+}
+
+/// Whether the window may go to `url`: Arbor's own pages, and Arbor on another computer of
+/// the home network. Anything else on the web belongs in the person's browser, since the
+/// window has no way back from it.
+fn stays_in_window(url: &tauri::Url) -> bool {
+    use std::net::IpAddr;
+    if !matches!(url.scheme(), "http" | "https") {
+        return true;
+    }
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+    match host.trim_matches(['[', ']']).parse() {
+        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(IpAddr::V6(ip)) => {
+            ip.is_loopback() || matches!(ip.segments()[0] & 0xfe00, 0xfc00 | 0xfe00)
+        }
+        Err(_) => host == "localhost" || host.ends_with(".localhost"),
+    }
+}
+
+#[cfg(test)]
+mod stay_tests {
+    use super::stays_in_window;
+
+    fn stays(url: &str) -> bool {
+        stays_in_window(&url.parse().unwrap())
+    }
+
+    #[test]
+    fn only_arbor_itself_keeps_the_window() {
+        assert!(stays("tauri://localhost/"));
+        assert!(stays("http://tauri.localhost/"));
+        assert!(stays("http://localhost:5173/"));
+        assert!(stays("http://192.168.1.41:51000/"));
+        assert!(!stays("https://github.com/arbor-harness/arbor/pull/32"));
+        assert!(!stays("http://8.8.8.8/"));
+    }
 }

@@ -260,3 +260,19 @@ export function openExternal(url: string): void {
     window.open(url, '_blank', 'noopener,noreferrer');
   }
 }
+
+/**
+ * Keep every link from taking the window over. A middle click is no `click`, so it passes
+ * the links' own handlers, and the window would go to the page and leave Arbor behind.
+ */
+export function watchLinks(): void {
+  for (const kind of ['click', 'auxclick'] as const) {
+    window.addEventListener(kind, (event) => {
+      if (event.defaultPrevented || !(event.target instanceof Element)) return;
+      const link = event.target.closest('a[href]');
+      if (!link || link.hasAttribute('download')) return;
+      event.preventDefault();
+      openExternal(link.getAttribute('href') ?? '');
+    });
+  }
+}
