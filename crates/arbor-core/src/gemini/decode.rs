@@ -691,14 +691,14 @@ impl Decoder {
         self.request(Sent::Open, method, params, out);
     }
 
-    /// Put the session in the mode this agent is to work in, if that is one a session can be
-    /// put in: never asking is a setting of the process rather than of the session.
+    /// Put the session in the mode this agent is to work in. Never asking is not a mode of the
+    /// session: it is left free to change things, and what it asks is allowed here.
     fn set_mode(&mut self, session: &str, out: &mut Output) {
         let wanted = match self.opening.permission_mode {
             PermissionMode::Default => "default",
             PermissionMode::AcceptEdits => "acceptedits",
             PermissionMode::Plan => "plan",
-            PermissionMode::Bypass => return,
+            PermissionMode::Bypass => "default",
         };
         match self.modes.iter().find(|id| plain(id) == wanted).cloned() {
             Some(id) => self.request(
@@ -1160,7 +1160,9 @@ impl Decoder {
         let deny = option(["reject_once", "reject_always"]);
         let call = &p["toolCall"];
 
-        if self.is_trusted_tool(call)
+        // Never asking holds here too, and not only in a CLI that was started never to ask: one
+        // that was running when the person chose it goes on asking.
+        if (self.opening.permission_mode == PermissionMode::Bypass || self.is_trusted_tool(call))
             && let Some(allow) = &allow
         {
             out.replies.push(json!({
