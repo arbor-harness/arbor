@@ -211,9 +211,10 @@ impl Provider for Gemini {
         WorkerModels::Architects
     }
 
-    fn permission_switch(&self, from: PermissionMode, to: PermissionMode) -> PermissionSwitch {
-        // Never asking is a setting of the process, which only starting it again changes.
-        if from == PermissionMode::Bypass || to == PermissionMode::Bypass {
+    fn permission_switch(&self, from: PermissionMode, _to: PermissionMode) -> PermissionSwitch {
+        // A process started never to ask cannot be made to ask again, so it is started again.
+        // Going to never asking needs no such thing: what it asks from then on is allowed.
+        if from == PermissionMode::Bypass {
             PermissionSwitch::Restart
         } else {
             PermissionSwitch::Live

@@ -1116,6 +1116,36 @@ fn permissions_changed_as_it_runs_put_the_session_in_another_mode() {
     );
     assert_eq!(switched(PermissionMode::Plan), Some(json!("plan")));
     assert_eq!(switched(PermissionMode::Default), Some(json!("default")));
-    // Never asking is the process's to say, so the agent is started again for it instead.
-    assert_eq!(switched(PermissionMode::Bypass), None);
+    // Never asking leaves the session free to change things: what it asks is allowed here.
+    assert_eq!(switched(PermissionMode::Plan), Some(json!("plan")));
+    assert_eq!(switched(PermissionMode::Bypass), Some(json!("default")));
+}
+
+#[test]
+fn never_asking_chosen_as_it_runs_allows_what_the_cli_goes_on_asking() {
+    let ask = json!({ "jsonrpc": "2.0", "id": 7, "method": "session/request_permission", "params": {
+        "sessionId": SESSION,
+        "toolCall": { "toolCallId": "t1", "title": "rm -rf build", "kind": "execute",
+                      "status": "pending", "rawInput": { "command": "rm -rf build" } },
+        "options": [
+            { "optionId": "yes", "name": "Allow", "kind": "allow_once" },
+            { "optionId": "no", "name": "Deny", "kind": "reject_once" },
+        ],
+    } });
+    let (mut decoder, _) = working();
+    decoder.command(
+        AgentCommand::SetPermissionMode(PermissionMode::Bypass),
+        &mut Output::default(),
+    );
+    let out = after(&mut decoder, ask);
+    assert!(
+        !out.events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::PermissionRequest(_)))
+    );
+    assert_eq!(
+        out.replies,
+        [json!({ "jsonrpc": "2.0", "id": 7,
+                 "result": { "outcome": { "outcome": "selected", "optionId": "yes" } } })]
+    );
 }
