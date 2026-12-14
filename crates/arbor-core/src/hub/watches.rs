@@ -901,6 +901,12 @@ impl State {
             if !watch.counts.has(event.what) {
                 continue;
             }
+            // Where going does not count, an entry of a list that went and is back just as
+            // it was never left: a search that shows it at one check and not at the next
+            // would otherwise have its run continued every time, to say it is the same.
+            if event.returned && !watch.counts.go {
+                continue;
+            }
             let kept = self.watching.kept.of(id);
             // After Arbor was closed for long, what is old starts nothing: with no time of
             // its own to go by, an item may be as old as Arbor was closed.

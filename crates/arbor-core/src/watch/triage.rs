@@ -353,6 +353,7 @@ mod tests {
             before: (what == Happened::Changed).then(|| "older".to_owned()),
             at_ms: None,
             found_ms: 0,
+            returned: false,
         }
     }
 
