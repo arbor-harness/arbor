@@ -218,7 +218,12 @@ async fn a_feature_is_started_with_the_library_agents_its_team_uses() {
         |roles: &[Role]| -> Vec<String> { roles.iter().map(|role| role.name.clone()).collect() };
     // The one on the feature's own provider is a worker of the architect's like any other.
     assert_eq!(names(&spec.team), ["builder", "docs"]);
-    assert_eq!(spec.team[1].instructions, "You merge.");
+    // Followed by the person's own words, which every worker of a feature is handed.
+    assert!(
+        spec.team[1]
+            .instructions
+            .starts_with("You merge.\n\nWhat the person asked for")
+    );
     // The other is not its CLI's to start: the architect is told how to hand it a task.
     assert_eq!(names(&spec.outside), ["pr-merger"]);
     let told = spec.instructions.unwrap();
@@ -294,7 +299,11 @@ async fn a_feature_is_started_with_the_library_agents_its_team_uses() {
     f.save_agent(Some(1), changed).await;
     f.started_with("Add filters", vec![1]).await;
     let next = f.spawned.lock().unwrap()[1].clone();
-    assert_eq!(next.team[1].instructions, "You merge, and say so.");
+    assert!(
+        next.team[1]
+            .instructions
+            .starts_with("You merge, and say so.\n\n")
+    );
 
     // A feature that uses none of them is started as it always was.
     f.finished("Fix a typo").await;

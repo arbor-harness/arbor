@@ -4,6 +4,16 @@
 use super::{Card, State, layout};
 use crate::library::{self, AgentDraft};
 
+/// What a worker of a feature is told of `brief`, the feature's brief: so that it has the
+/// person's own words, and not only the architect's account of them.
+pub(super) fn asked_for(brief: &str) -> String {
+    format!(
+        "What the person asked for, in their own words. The work is judged against this, so \
+         keep to it:\n{}",
+        brief.trim()
+    )
+}
+
 impl State {
     /// `card` with the team it is started with: its own workers, and the agents it uses from
     /// the library as they stand there now.
@@ -18,6 +28,15 @@ impl State {
             let found = layout::for_a_worker(found);
             for worker in &mut team.workers {
                 worker.instructions = format!("{}\n\n{found}", worker.instructions.trim())
+                    .trim()
+                    .to_owned();
+            }
+        }
+        let brief = card.brief();
+        if card.is_feature() && !brief.is_empty() {
+            let asked = asked_for(&brief);
+            for worker in &mut team.workers {
+                worker.instructions = format!("{}\n\n{asked}", worker.instructions.trim())
                     .trim()
                     .to_owned();
             }

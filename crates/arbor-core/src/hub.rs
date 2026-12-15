@@ -2276,9 +2276,15 @@ impl State {
                     return self.notify(NoticeLevel::Error, "A feature needs a title.");
                 }
                 let was = self.board.card(id).map(|card| card.permission_mode);
+                let described = self.board.card(id).map(|card| card.description.clone());
                 self.board_dirty |= self.board.edit(id, draft);
                 if let Some(was) = was {
                     self.permissions_changed(id, was);
+                }
+                if self.board.card(id).is_some_and(|card| {
+                    Some(card.description.trim()) != described.as_deref().map(str::trim)
+                }) {
+                    self.rebriefed(id, "the person");
                 }
             }
             Command::SetPermissions { id, mode } => {
@@ -5595,7 +5601,7 @@ impl State {
             }
             name if setup_tools::is_one(name) => self.setup_tool(caller, name, arguments),
             "add_feature" => self.add_feature(caller.card, arguments),
-            "update_feature" => self.update_feature(arguments),
+            "update_feature" => self.update_feature(caller, arguments),
             "move_feature" => self.move_feature(caller.card, arguments),
             "message_feature" => self.message_feature(caller.card, arguments),
             other => ToolReply::error(format!("There is no tool named {other}.")),
@@ -5871,7 +5877,7 @@ impl State {
         }
     }
 
-    fn update_feature(&mut self, arguments: &Value) -> ToolReply {
+    fn update_feature(&mut self, caller: Caller, arguments: &Value) -> ToolReply {
         let card = match self.feature_named(arguments) {
             Ok(card) => card.clone(),
             Err(reply) => return reply,
@@ -5901,12 +5907,42 @@ impl State {
         };
         self.board.edit(card.id, draft);
         self.board_dirty = true;
-        ToolReply::ok(if rebriefed && card.session.is_some() {
+        let who = self.who_is(caller);
+        ToolReply::ok(if rebriefed && self.rebriefed(card.id, &who) {
+            "Changed. Its agents at work were told the new description in full."
+        } else if rebriefed && card.session.is_some() {
             "Changed. Its agents were briefed with the description as it was and have not been \
              told of the change: tell them with message_feature if it matters to their work."
         } else {
             "Changed."
         })
+    }
+
+    /// Tell the agents at work on feature `id` that `who` changed its description, and what
+    /// it says now. Returns whether there were agents to tell.
+    fn rebriefed(&mut self, id: u64, who: &str) -> bool {
+        let Some(description) = self
+            .board
+            .card(id)
+            .map(|card| card.description.trim().to_owned())
+        else {
+            return false;
+        };
+        let Some(tracked) = self.runs.get_mut(&id) else {
+            return false;
+        };
+        let now = match description.is_empty() {
+            true => "It now has none.".to_owned(),
+            false => format!("It now reads, in full:\n\n{description}\n\n"),
+        };
+        tracked.dirty = true;
+        tracked.run.remind(
+            &format!(
+                "[Sent automatically by Arbor.] This feature's description was changed by {who}. \
+                 {now}The work is judged against it from here on: carry on with it in mind."
+            ),
+            &format!("Arbor told the architect that {who} changed the description."),
+        )
     }
 
     fn move_feature(&mut self, caller: u64, arguments: &Value) -> ToolReply {
@@ -6066,6 +6102,8 @@ impl State {
             .find(|worker| !name.is_empty() && worker.name.eq_ignore_ascii_case(name))
             .copied()
             .cloned();
+        // A worker of the team was handed the person's words with its instructions.
+        let of_the_team = named.is_some();
         let asked = text("provider");
         let role = match named {
             Some(role) => role,
@@ -6267,6 +6305,11 @@ impl State {
         // An agent of its own, set up as the worker: its model, its effort, its standing
         // instructions, and what the person lets this feature's agents do unasked.
         let mut standing = crate::raise::standing(&role.instructions);
+        let brief = card.brief();
+        if !of_the_team && card.is_feature() && !brief.is_empty() {
+            standing.push_str("\n\n");
+            standing.push_str(&agents::asked_for(&brief));
+        }
         // One the architect brought in may bring in helpers of its own, and is told so.
         let mut tool_servers = Vec::new();
         if depth < outside::DEEPEST {

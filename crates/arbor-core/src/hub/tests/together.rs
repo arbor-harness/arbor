@@ -79,3 +79,71 @@ async fn what_was_said_during_a_turn_is_read_once_the_turn_is_over() {
     .unwrap();
     assert!(shipped.contains("pull/8"), "{shipped}");
 }
+
+#[tokio::test]
+async fn a_new_description_is_said_in_full_to_the_agents_at_work() {
+    let mut f = fixture();
+    let card = f.finished("Add search").await;
+    f.hub.command(Command::EditCard {
+        id: card.id,
+        draft: CardDraft {
+            description: "Search titles only, and say it all back.".into(),
+            ..draft("Add search")
+        },
+    });
+    f.told(card.id, "the person changed the description").await;
+    let answered = |said: &[Entry]| {
+        said.iter().any(|entry| {
+            matches!(
+                entry,
+                Entry::Text { text, .. } if text.contains("changed by the person")
+                    && text.contains("Search titles only, and say it all back.")
+            )
+        })
+    };
+    while !answered(&f.root_entries(card.id).await) {
+        tokio::time::sleep(THINKING).await;
+    }
+
+    // An agent changing its own feature's brief is heard by its architect too.
+    let said = call_tool(
+        &f.tools_of(0),
+        "update_feature",
+        json!({ "feature": card.id, "description": "Search everything." }),
+    )
+    .await
+    .unwrap();
+    assert!(said.contains("were told the new description"), "{said}");
+    assert!(!said.contains("have not been told"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_worker_is_handed_the_persons_own_words() {
+    let mut f = fixture();
+    f.hub.command(Command::CreateCard {
+        draft: CardDraft {
+            description: "Only titles, never bodies.".into(),
+            team: TeamDesign {
+                workers: vec![Role {
+                    name: "reviewer".into(),
+                    description: "Reviews.".into(),
+                    instructions: "You review.".into(),
+                    model: None,
+                    effort: None,
+                    runs_on: None,
+                }],
+                ..TeamDesign::default()
+            },
+            ..draft("Add search")
+        },
+        start: true,
+    });
+    f.card_in(Column::Review).await;
+    let worker = f.spawned.lock().unwrap()[0].team[0].instructions.clone();
+    assert!(
+        worker.starts_with("You review.")
+            && worker.contains("What the person asked for, in their own words")
+            && worker.ends_with("Add search\n\nOnly titles, never bodies."),
+        "{worker}"
+    );
+}

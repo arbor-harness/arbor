@@ -236,7 +236,8 @@ async fn a_local_model_is_set_up_tried_and_told_to_every_architect() {
     let spec = f.spawned.lock().unwrap()[1].clone();
     let theirs = &spec.team[0].instructions;
     assert!(
-        theirs.starts_with("You only build.\n\nLocal models. This computer runs"),
+        theirs.starts_with("You only build.\n\n")
+            && theirs.contains("\n\nLocal models. This computer runs"),
         "{theirs}"
     );
     assert!(
@@ -844,7 +845,7 @@ async fn an_agent_set_to_run_on_a_local_model_is_run_by_it_when_handed_a_task() 
     let asked = server.asked();
     let first = &asked[asked.len() - 2]["messages"];
     let standing = first[0]["content"].as_str().unwrap();
-    assert!(standing.ends_with("Your standing instructions, which hold for every task you are given:\nRun cargo test. Report only the failures."), "{standing}");
+    assert!(standing.contains("Your standing instructions, which hold for every task you are given:\nRun cargo test. Report only the failures."), "{standing}");
     assert_eq!(first[1]["content"], "Run the tests.\nAll of them.");
     // It shows as that worker of the feature.
     let done = f
