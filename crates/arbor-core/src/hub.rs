@@ -5,6 +5,7 @@
 //! native window, a browser tab and a test all drive exactly the same thing. Agents reach it
 //! too, through a small set of tools for finding out what other sessions know.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -65,6 +66,7 @@ mod jobs;
 mod layout;
 mod local;
 mod setup_tools;
+mod sharing;
 mod watch_setup;
 mod watch_tools;
 mod watches;
@@ -1913,6 +1915,10 @@ struct Tracked {
     /// What was said to the architect while it was in the middle of a turn, each with who said
     /// it: its CLI hands such messages on only once that turn is over.
     unread: Vec<(String, String)>,
+    /// The provider whose nearly spent subscription this feature was asked to leave to one
+    /// ahead of it on the board, until it is told to carry on: see [`sharing`]. Not kept
+    /// across a restart of the application.
+    held_back: Option<String>,
 }
 
 impl Tracked {
@@ -1937,6 +1943,7 @@ impl Tracked {
             goal_wait: goals::GoalWait::No,
             laid_out: false,
             unread: Vec::new(),
+            held_back: None,
         }
     }
 
@@ -2246,6 +2253,7 @@ impl State {
                 Some(call) = tool_calls.recv() => self.tool_call(call),
                 _ = ticks.tick() => {
                     self.switch_settled();
+                    self.share_limits();
                     self.flush();
                 }
                 _ = schedule_checks.tick() => {
@@ -4197,7 +4205,9 @@ impl State {
         }
         // An architect that laid the work out ended its turn to be given its team, not to hand
         // anything over.
-        let mut handed_over = handed_over(&tracked.run) && !tracked.laid_out;
+        // Nor did one that stopped because it was held back from a nearly spent subscription.
+        let mut handed_over =
+            handed_over(&tracked.run) && !tracked.laid_out && tracked.held_back.is_none();
         if handed_over {
             handed_over = match tracked.run.plan.handed_over() {
                 Gate::Open => true,
@@ -5641,11 +5651,12 @@ impl State {
     // ---------------------------------------------------------------- the board, as tools
 
     /// What a card's agents are doing, in a few words, and what they say they are on.
-    fn standing(&self, card: &Card) -> (&'static str, Option<String>) {
-        match self.runs.get(&card.id).map(|tracked| &tracked.run) {
+    fn standing(&self, card: &Card) -> (Cow<'static, str>, Option<String>) {
+        let tracked = self.runs.get(&card.id);
+        match tracked.map(|tracked| &tracked.run) {
             Some(run) if run.is_live() => {
                 let status = if !run.approvals.is_empty() {
-                    "waiting for the person to approve something"
+                    "waiting for the person to approve something".into()
                 } else if run.status == RunStatus::Working
                     || run
                         .tree
@@ -5654,15 +5665,21 @@ impl State {
                         .any(|node| node.state == NodeState::Working)
                 {
                     // A worker left running outlasts the architect's turn.
-                    "working"
+                    "working".into()
+                } else if let Some(provider) = tracked.and_then(|t| t.held_back.as_deref()) {
+                    format!(
+                        "held back while {} is nearly spent",
+                        self.label_of(provider)
+                    )
+                    .into()
                 } else {
-                    "waiting for the person"
+                    "waiting for the person".into()
                 };
                 let doing = run.tree.root().activity.clone().or(run.headline.clone());
                 (status, doing)
             }
-            _ if card.session.is_some() => ("stopped", None),
-            _ => ("not started", None),
+            _ if card.session.is_some() => ("stopped".into(), None),
+            _ => ("not started".into(), None),
         }
     }
 
@@ -6130,6 +6147,9 @@ impl State {
         let refuse = |reply: oneshot::Sender<ToolReply>, why: String| {
             let _ = reply.send(ToolReply::error(why));
         };
+        if let Some(why) = self.held_back(caller.card) {
+            return refuse(reply, why);
+        }
         let text = |name: &str| arguments[name].as_str().map(str::trim).unwrap_or_default();
         let (name, task) = (text("worker"), text("task"));
         if task.is_empty() {
@@ -6815,8 +6835,8 @@ impl State {
             })
             .map(|card| {
                 let (status, doing) = match self.standing(card) {
-                    ("stopped", _) => (
-                        "stopped, but it can still answer from its saved conversation",
+                    (status, _) if status == "stopped" => (
+                        "stopped, but it can still answer from its saved conversation".into(),
                         None,
                     ),
                     other => other,
@@ -7878,6 +7898,7 @@ mod tests {
     mod moving_providers;
     mod scheduled_agents;
     mod setup_tools;
+    mod sharing;
     mod together;
     mod watching;
     mod workflows;
