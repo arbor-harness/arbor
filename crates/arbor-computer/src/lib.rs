@@ -207,6 +207,16 @@ fn act(action: &str, arguments: &Value, picture: (u32, u32)) -> Result<(), Strin
                 .as_str()
                 .ok_or("`keys` is missing: say which.")?;
             let keys = chord(keys)?;
+            if cfg!(target_os = "macos") {
+                // A character on its own is typed, which is right on any keyboard.
+                if let [Key::Unicode(letter)] = keys[..] {
+                    return hands.text(&letter.to_string()).map_err(failed);
+                }
+            }
+            let keys = keys
+                .into_iter()
+                .map(|key| pressable(key, cfg!(target_os = "macos")))
+                .collect::<Result<Vec<_>, _>>()?;
             let Some((last, held)) = keys.split_last() else {
                 return Err("`keys` is empty: say which.".to_owned());
             };
@@ -253,6 +263,27 @@ fn chord(keys: &str) -> Result<Vec<Key>, String> {
                 found
             }
         })
+}
+
+/// The key as it can be pressed. On a Mac a character is looked up in the keyboard's layout,
+/// which macOS allows on the main thread alone and ends the whole application anywhere else,
+/// so there a character is pressed by where its key is on an American keyboard.
+fn pressable(key: Key, mac: bool) -> Result<Key, String> {
+    match key {
+        Key::Unicode(letter) if mac => mac_key(letter).map(Key::Other).ok_or(format!(
+            "{letter} cannot be held with other keys here: only a letter, a digit or one of \
+             `-=[];',./\\ can."
+        )),
+        other => Ok(other),
+    }
+}
+
+/// The number macOS gives the key that carries this character on an American keyboard.
+fn mac_key(letter: char) -> Option<u32> {
+    const KEYS: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\0\0`";
+    KEYS.chars()
+        .position(|key| key == letter && key != '\0')
+        .map(|at| at as u32)
 }
 
 fn key(name: &str) -> Option<Key> {
@@ -324,6 +355,27 @@ mod tests {
             chord("ctrl+nothing").unwrap_err(),
             "There is no key called nothing."
         );
+    }
+
+    #[test]
+    fn on_a_mac_a_character_is_pressed_by_its_key_and_never_looked_up() {
+        for (letter, code) in [
+            ('a', 0),
+            ('v', 9),
+            ('b', 11),
+            ('t', 17),
+            ('0', 29),
+            ('p', 35),
+            ('l', 37),
+            ('.', 47),
+            ('`', 50),
+        ] {
+            assert_eq!(pressable(Key::Unicode(letter), true), Ok(Key::Other(code)));
+        }
+        assert_eq!(pressable(Key::Meta, true), Ok(Key::Meta));
+        assert!(pressable(Key::Unicode('é'), true).is_err());
+        assert!(pressable(Key::Unicode('\0'), true).is_err());
+        assert_eq!(pressable(Key::Unicode('t'), false), Ok(Key::Unicode('t')));
     }
 
     #[test]
