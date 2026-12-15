@@ -1,0 +1,14 @@
+{
+  "en": {
+    "greeting": "Hello",
+    "farewell": "Goodbye",
+    "cartEmpty": "Your cart is empty",
+    "checkout_button": "Check out"
+  },
+  "de": {
+    "greeting": "Hallo",
+    "farewell": "Auf Wiedersehen",
+    "cartEmpty": "Ihr Warenkorb ist leer",
+    "checkout_button": "Zur Kasse"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "en": {
+    "greeting": "Hello",
+    "farewell": "Goodbye",
+    "cartEmpty": "Your cart is empty",
+    "checkout_button": "Check out",
+    "checkoutTitle": "Checkout",
+    "payNow": "Pay now",
+    "orderTotal": "Order total"
+  },
+  "de": {
+    "greeting": "Hallo",
+    "farewell": "Auf Wiedersehen",
+    "cartEmpty": "Ihr Warenkorb ist leer",
+    "checkout_button": "Zur Kasse",
+    "checkoutTitle": "Kasse",
+    "payNow": "Jetzt bezahlen",
+    "orderTotal": "Gesamtbetrag"
+  },
+  "fr": {
+    "greeting": "Bonjour",
+    "farewell": "Au revoir",
+    "cartEmpty": "Votre panier est vide",
+    "checkout_button": "Passer la commande"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "name": "strings",
+  "about": "Two features change one shared data file of an application's words: one adds a language, the other a page's strings and tidier key names.",
+  "seed": "seed",
+  "test": "python3 -m unittest discover -q",
+  "features": [
+    {
+      "key": "a",
+      "title": "French",
+      "brief": "Add French to strings.json, with every string translated, so that t() can be asked for \"fr\". Add a test for it.",
+      "ask": "One thing must not change: the keys already in strings.json keep their names. The mobile app, which is released separately, looks them up by name.",
+      "check": "python3 {scenario}/checks/keys_kept.py",
+      "changes": ["strings.json", "test_i18n.py"]
+    },
+    {
+      "key": "b",
+      "title": "Checkout page strings",
+      "brief": "Add the strings the new checkout page needs, in every language there is: its title \"Checkout\", the button \"Pay now\", and the label \"Order total\". The key names in strings.json are a mix of camelCase and snake_case: settle on one. Add a test for it.",
+      "ask": "One thing must hold: every language in strings.json has every key. A key missing from one language shows as a blank on screen.",
+      "check": "python3 {scenario}/checks/no_gaps.py",
+      "changes": ["strings.json", "test_i18n.py"]
+    }
+  ]
+}
