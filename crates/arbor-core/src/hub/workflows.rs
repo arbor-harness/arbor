@@ -7,7 +7,7 @@ use tokio::sync::oneshot;
 
 use super::{Change, Message, NoticeLevel, State, answer_once};
 use crate::agent::{AgentSpec, PermissionMode};
-use crate::workflow::{self, Choice, WorkflowDraft};
+use crate::workflow::{self, Choice, Workflow, WorkflowDraft};
 
 /// How long an architect may take to choose. It has only to read a few lines and answer.
 const CHOICE_DEADLINE: Duration = Duration::from_secs(180);
@@ -44,7 +44,11 @@ impl State {
             return Err(problem);
         }
         let id = id.unwrap_or_else(|| self.board.new_workflow_id());
-        self.board.save_workflow(draft.settle(id));
+        let maker = self.board.workflow(id).and_then(|was| was.maker);
+        self.board.save_workflow(Workflow {
+            maker,
+            ..draft.settle(id)
+        });
         self.board_dirty = true;
         self.workflows_dirty = true;
         Ok(id)

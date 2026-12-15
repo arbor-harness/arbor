@@ -1664,6 +1664,15 @@ struct Caller {
     under: Option<u64>,
 }
 
+impl Caller {
+    /// Whether it acts for the person directly: a chat they are having, or a program they
+    /// connected. Any other caller is an agent at work on something of its own, and does not
+    /// stop or rewrite what is another's.
+    fn for_the_person(&self) -> bool {
+        self.chat || self.card == OUTSIDE
+    }
+}
+
 /// A question from one session to another that is still being answered.
 struct Ask {
     target: u64,
@@ -5602,7 +5611,7 @@ impl State {
             name if setup_tools::is_one(name) => self.setup_tool(caller, name, arguments),
             "add_feature" => self.add_feature(caller.card, arguments),
             "update_feature" => self.update_feature(caller, arguments),
-            "move_feature" => self.move_feature(caller.card, arguments),
+            "move_feature" => self.move_feature(caller, arguments),
             "message_feature" => self.message_feature(caller.card, arguments),
             other => ToolReply::error(format!("There is no tool named {other}.")),
         };
@@ -5894,6 +5903,18 @@ impl State {
             return taken;
         }
         let rebriefed = description.is_some_and(|new| new != card.description.trim());
+        if rebriefed
+            && card.id != caller.card
+            && card.has_conversation()
+            && !caller.for_the_person()
+        {
+            return ToolReply::error(format!(
+                "\"{}\" has been started, and the person's brief of a started feature is theirs \
+                 to change. Nothing was changed. To tell its architect something, use \
+                 message_feature.",
+                card.title
+            ));
+        }
         let draft = CardDraft {
             // Only the person puts images in, so the ones there stay.
             images: card.images,
@@ -5945,7 +5966,7 @@ impl State {
         )
     }
 
-    fn move_feature(&mut self, caller: u64, arguments: &Value) -> ToolReply {
+    fn move_feature(&mut self, caller: Caller, arguments: &Value) -> ToolReply {
         let (id, title, from) = match self.feature_named(arguments) {
             Ok(card) => (card.id, card.title.clone(), card.column),
             Err(reply) => return reply,
@@ -5953,7 +5974,7 @@ impl State {
         let Ok(column) = serde_json::from_value::<Column>(arguments["column"].clone()) else {
             return ToolReply::error("The column is one of: backlog, in_progress, review, done.");
         };
-        if id == caller {
+        if id == caller.card {
             return ToolReply::error(
                 "That is your own feature. Arbor moves it as you work, and the person moves it \
                  when they have looked at what you did.",
@@ -5973,6 +5994,12 @@ impl State {
             return ToolReply::ok(format!("\"{title}\" is already there."));
         }
         let live = self.runs.get(&id).is_some_and(|t| t.run.is_live());
+        if live && matches!(column, Column::Done | Column::Backlog) && !caller.for_the_person() {
+            return ToolReply::error(format!(
+                "The agents of \"{title}\" are at work, and stopping them is for the person. \
+                 Nothing was moved. To reach its architect, use message_feature."
+            ));
+        }
         self.board.move_card(id, column, None);
         self.board_dirty = true;
         match column {
@@ -7091,6 +7118,7 @@ impl State {
         saved.job = draft.job;
         // Whoever set it up, what it says and does now is as the person has it.
         saved.made_by = None;
+        saved.maker = None;
         self.refresh_due(id);
         self.board_dirty = true;
         self.schedules_dirty = true;
@@ -9093,16 +9121,17 @@ mod tests {
         let cards = f.hub.snapshot().await.unwrap().cards;
         assert_eq!(cards[1].ticket, None);
 
+        // Its agents are at work, and stopping them is not another feature's to do.
         let done = call_tool(
             &agent,
             "move_feature",
             json!({ "feature": feature, "column": "done" }),
         )
         .await
-        .unwrap();
-        assert!(done.contains("done"), "{done}");
+        .unwrap_err();
+        assert!(done.contains("stopping them is for the person"), "{done}");
         let cards = f.hub.snapshot().await.unwrap().cards;
-        assert_eq!(cards[1].column, Column::Done);
+        assert_ne!(cards[1].column, Column::Done);
     }
 
     /// Switch the tools for programs outside on or off, and say how they are then reached.

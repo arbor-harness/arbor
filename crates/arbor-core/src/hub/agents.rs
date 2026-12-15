@@ -2,7 +2,7 @@
 //! staffing a feature's team from the ones it uses.
 
 use super::{Card, State, layout};
-use crate::library::{self, AgentDraft};
+use crate::library::{self, AgentDraft, LibraryAgent};
 
 /// What a worker of a feature is told of `brief`, the feature's brief: so that it has the
 /// person's own words, and not only the architect's account of them.
@@ -89,7 +89,11 @@ impl State {
             ));
         }
         let id = id.unwrap_or_else(|| self.board.new_agent_id());
-        self.board.save_agent(draft.settle(id));
+        let maker = self.board.agent(id).and_then(|was| was.maker);
+        self.board.save_agent(LibraryAgent {
+            maker,
+            ..draft.settle(id)
+        });
         // The library is kept with the board, and a stage that named the agent follows a new
         // name, so the cards may have changed with it.
         self.board_dirty = true;

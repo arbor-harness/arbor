@@ -28,6 +28,10 @@ pub struct Workflow {
     pub description: String,
     /// The team it gives a feature. Its provider is the one its model names belong to.
     pub team: TeamDesign,
+    /// The card whose agent set it up with the application's tools. Only that agent may change
+    /// or delete it, besides the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker: Option<u64>,
 }
 
 /// What a new or changed workflow is made of, as an interface sends it.
@@ -86,6 +90,7 @@ impl WorkflowDraft {
                 choose_workflow: false,
                 ..self.team
             },
+            maker: None,
         }
     }
 }
@@ -493,6 +498,7 @@ mod tests {
             effort: None,
             place: Place::AtEnd,
             every_feature: false,
+            maker: None,
         };
         let loose = Workflow {
             team: TeamDesign {

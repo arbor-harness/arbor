@@ -388,6 +388,7 @@ impl State {
             start: draft.start,
             enabled: true,
             made_by: maker.as_ref().map(|(who, _)| who.clone()),
+            maker: None,
             held: None,
             examples: Vec::new(),
         };
@@ -451,6 +452,7 @@ impl State {
             start: draft.start,
             // The person's change makes it theirs again.
             made_by: maker.as_ref().map(|(who, _)| who.clone()),
+            maker: was.maker.filter(|_| maker.is_some()),
             ..was.clone()
         };
         watch.start.cwd = watch.start.cwd.trim().to_owned();

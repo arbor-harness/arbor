@@ -59,6 +59,10 @@ pub struct Schedule {
     /// then not the person's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_by: Option<String>,
+    /// The card whose agent set it up with the application's tools. Only that agent may change
+    /// or delete it, besides the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker: Option<u64>,
     /// A test of a workflow: it runs only when the person asks, to see how the workflow
     /// performs, never on its timer. It is shown with its workflow and not among the
     /// schedules, and a workflow has one at most.
@@ -354,6 +358,7 @@ mod tests {
             last_run: None,
             earlier_runs: Vec::new(),
             made_by: None,
+            maker: None,
             trial: false,
         };
         let first = schedule.task();
@@ -444,6 +449,7 @@ mod tests {
             last_run: None,
             earlier_runs: Vec::new(),
             made_by: None,
+            maker: None,
             trial: true,
         };
         test.ran(ScheduleRun {

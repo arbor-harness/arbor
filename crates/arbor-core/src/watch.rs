@@ -88,6 +88,10 @@ pub struct Watch {
     /// Who set it up, when that was not the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_by: Option<String>,
+    /// The card whose agent set it up with the application's tools. Only that agent may change
+    /// or delete it, besides the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker: Option<u64>,
     /// Why it is switched off until the person switches it on, when Arbor switched it off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<String>,

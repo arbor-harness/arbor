@@ -62,6 +62,10 @@ pub struct LibraryAgent {
     /// Whether a new feature is given it without anybody asking.
     #[serde(default)]
     pub every_feature: bool,
+    /// The card whose agent set it up with the application's tools. Only that agent may change
+    /// or delete it, besides the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker: Option<u64>,
 }
 
 impl LibraryAgent {
@@ -152,6 +156,7 @@ impl AgentDraft {
             effort,
             place: self.place,
             every_feature: self.every_feature,
+            maker: None,
         }
     }
 }
@@ -279,6 +284,7 @@ mod tests {
             effort: None,
             place: Place::AnyTime,
             every_feature: false,
+            maker: None,
         }
     }
 

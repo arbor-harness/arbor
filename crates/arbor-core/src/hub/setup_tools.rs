@@ -487,26 +487,26 @@ impl State {
         let done = match name {
             "list_models" => Ok(self.list_models()),
             "list_agents" => Ok(self.list_agents()),
-            "add_agent" => self.add_agent(arguments),
+            "add_agent" => self.add_agent(caller, arguments),
             "update_agent" => self.update_agent(caller, arguments),
-            "remove_agent" => self.remove_agent(arguments),
+            "remove_agent" => self.remove_agent(caller, arguments),
             "list_workflows" => Ok(self.list_workflows()),
             "add_workflow" => self.add_workflow(caller, arguments),
             "update_workflow" => self.update_workflow(caller, arguments),
-            "remove_workflow" => self.remove_workflow(arguments),
+            "remove_workflow" => self.remove_workflow(caller, arguments),
             "list_schedules" => Ok(self.list_schedules()),
             "get_schedule" => self
                 .schedule_named(arguments)
                 .map(|schedule| pretty(&self.schedule_view(schedule, true))),
             "add_schedule" => self.add_schedule(caller, arguments),
             "update_schedule" => self.update_schedule(caller, arguments),
-            "remove_schedule" => self.remove_schedule(arguments),
+            "remove_schedule" => self.remove_schedule(caller, arguments),
             "run_schedule" => self.run_schedule(caller, arguments),
             "list_watches" => Ok(self.list_watches()),
             "get_watch" => self.get_watch(arguments),
             "add_watch" => self.add_watch(caller, arguments),
             "update_watch" => self.update_watch(caller, arguments),
-            "remove_watch" => self.remove_watch(arguments),
+            "remove_watch" => self.remove_watch(caller, arguments),
             other => Err(format!("There is no tool named {other}.")),
         };
         match done {
@@ -553,6 +553,32 @@ impl State {
             }
             None => "a program outside Arbor".to_owned(),
         }
+    }
+
+    /// Whether the caller may change or delete `what` (named as at the start of a sentence),
+    /// which the agent of the card `maker` set up, as `made_by` words who that was: only what it
+    /// set up itself, unless it acts for the person directly. Says why not.
+    pub(super) fn may_change(
+        &self,
+        caller: Caller,
+        what: &str,
+        maker: Option<u64>,
+        made_by: Option<&str>,
+    ) -> Result<(), String> {
+        if caller.for_the_person() || maker == Some(caller.card) {
+            return Ok(());
+        }
+        let by = match (made_by, maker.and_then(|maker| self.board.card(maker))) {
+            (Some(who), _) => format!("was set up by {who}"),
+            (None, Some(card)) => {
+                format!("was set up by an agent of the feature \"{}\"", card.title)
+            }
+            (None, None) => "was not set up by you".to_owned(),
+        };
+        Err(format!(
+            "{what} {by}. Changing or deleting it is for the person, in the app or by asking in \
+             a chat. Nothing was changed."
+        ))
     }
 
     /// Whether a schedule's agent may do more without asking than the caller may.
@@ -868,7 +894,7 @@ impl State {
         pretty(&json!(agents))
     }
 
-    fn add_agent(&mut self, arguments: &Value) -> Result<String, String> {
+    fn add_agent(&mut self, caller: Caller, arguments: &Value) -> Result<String, String> {
         let given = |name: &str| filled(arguments, name).map(str::to_owned);
         let draft = AgentDraft {
             name: text(arguments, "name").unwrap_or_default().to_owned(),
@@ -895,6 +921,9 @@ impl State {
         let name = draft.name.trim().to_owned();
         let draft_on_local = draft.provider.as_deref() == Some(crate::local::PROVIDER);
         let id = self.save_agent(None, draft)?;
+        if let Some(made) = self.board.agents.iter_mut().find(|agent| agent.id == id) {
+            made.maker = (!caller.for_the_person()).then_some(caller.card);
+        }
         let mut said = format!(
             "Added to the library as agent {id}, \"{name}\". Name it under \"agents\" in \
              add_feature or add_workflow to put it in a team, or give it a task on a timer \
@@ -914,6 +943,12 @@ impl State {
 
     fn update_agent(&mut self, caller: Caller, arguments: &Value) -> Result<String, String> {
         let was = self.agent_named(&arguments["agent"])?.clone();
+        self.may_change(
+            caller,
+            &format!("The agent \"{}\"", was.name),
+            was.maker,
+            None,
+        )?;
         let parts = [
             "name",
             "description",
@@ -1083,8 +1118,14 @@ impl State {
         held
     }
 
-    fn remove_agent(&mut self, arguments: &Value) -> Result<String, String> {
+    fn remove_agent(&mut self, caller: Caller, arguments: &Value) -> Result<String, String> {
         let agent = self.agent_named(&arguments["agent"])?;
+        self.may_change(
+            caller,
+            &format!("The agent \"{}\"", agent.name),
+            agent.maker,
+            None,
+        )?;
         let (id, name) = (agent.id, agent.name.clone());
         let ran =
             |schedule: &&Schedule| schedule.job.as_ref().and_then(AgentJob::runs_agent) == Some(id);
@@ -1272,6 +1313,9 @@ impl State {
             team,
         };
         let id = self.save_workflow(None, draft)?;
+        if let Some(made) = self.board.workflows.iter_mut().find(|made| made.id == id) {
+            made.maker = (!caller.for_the_person()).then_some(caller.card);
+        }
         let mut said = format!(
             "Kept as workflow {id}, \"{name}\". A feature follows it when it is named under \
              \"workflow\" in add_feature, or when the person picks it. Features already made \
@@ -1285,6 +1329,12 @@ impl State {
 
     fn update_workflow(&mut self, caller: Caller, arguments: &Value) -> Result<String, String> {
         let was = self.workflow_named(&arguments["workflow"])?.clone();
+        self.may_change(
+            caller,
+            &format!("The workflow \"{}\"", was.name),
+            was.maker,
+            None,
+        )?;
         // What a workflow lays out is what a schedule's team does with that schedule's leave,
         // so a schedule that reaches further than the caller is held once it is changed. A
         // test of it runs only when the person asks, with the leave they give it then.
@@ -1392,8 +1442,10 @@ impl State {
         Ok(said)
     }
 
-    fn remove_workflow(&mut self, arguments: &Value) -> Result<String, String> {
+    fn remove_workflow(&mut self, caller: Caller, arguments: &Value) -> Result<String, String> {
         let workflow = self.workflow_named(&arguments["workflow"])?;
+        let what = format!("The workflow \"{}\"", workflow.name);
+        self.may_change(caller, &what, workflow.maker, None)?;
         let (id, name) = (workflow.id, workflow.name.clone());
         let ran = |schedule: &&Schedule| {
             !schedule.trial && schedule.job.as_ref().and_then(|job| job.workflow) == Some(id)
@@ -1608,6 +1660,7 @@ impl State {
             return Err("It could not be kept.".to_owned());
         };
         made.made_by = Some(who.clone());
+        made.maker = (!caller.for_the_person()).then_some(caller.card);
         made.enabled = held.is_none();
         let made = made.clone();
         self.refresh_due(id);
@@ -1658,6 +1711,8 @@ impl State {
 
     fn update_schedule(&mut self, caller: Caller, arguments: &Value) -> Result<String, String> {
         let was = self.schedule_named(arguments)?.clone();
+        let what = format!("Schedule {}", was.id);
+        self.may_change(caller, &what, was.maker, was.made_by.as_deref())?;
         let (cron, task) = (filled(arguments, "cron"), filled(arguments, "task"));
         let enabled = arguments["enabled"].as_bool();
         if cron.is_none() && task.is_none() && enabled.is_none() {
@@ -1699,8 +1754,11 @@ impl State {
         })
     }
 
-    fn remove_schedule(&mut self, arguments: &Value) -> Result<String, String> {
-        let id = self.schedule_named(arguments)?.id;
+    fn remove_schedule(&mut self, caller: Caller, arguments: &Value) -> Result<String, String> {
+        let schedule = self.schedule_named(arguments)?;
+        let id = schedule.id;
+        let what = format!("Schedule {id}");
+        self.may_change(caller, &what, schedule.maker, schedule.made_by.as_deref())?;
         let at_work = self.running_job(id).is_some();
         if self.board.remove_schedule(id) {
             // An agent it was running stops with it.

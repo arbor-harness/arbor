@@ -147,3 +147,175 @@ async fn every_worker_is_handed_the_persons_own_words() {
         "{worker}"
     );
 }
+
+#[tokio::test]
+async fn an_agent_does_not_stop_another_features_agents_nor_rewrite_its_brief() {
+    let mut f = fixture();
+    f.finished("Checkout page").await;
+    let checkout = f.tools_of(0);
+    let (payments, _) = f.at_work("Payments").await;
+
+    for column in ["done", "backlog"] {
+        let refused = call_tool(
+            &checkout,
+            "move_feature",
+            json!({ "feature": payments, "column": column }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            refused.contains("stopping them is for the person")
+                && refused.contains("message_feature"),
+            "{refused}"
+        );
+    }
+    let rebrief = json!({ "feature": payments, "description": "Take cash instead." });
+    let refused = call_tool(&checkout, "update_feature", rebrief.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains("theirs to change") && refused.contains("message_feature"),
+        "{refused}"
+    );
+    let card = f.hub.snapshot().await.unwrap().cards[1].clone();
+    assert_eq!(
+        (card.column, card.description.as_str()),
+        (Column::InProgress, "This never finishes.")
+    );
+    // Its title may be put right, and a feature nobody has started is anyone's to shape.
+    let retitled = json!({ "feature": payments, "title": "Payments API" });
+    call_tool(&checkout, "update_feature", retitled)
+        .await
+        .unwrap();
+    let added = call_tool(&checkout, "add_feature", json!({ "title": "Refunds" }))
+        .await
+        .unwrap();
+    assert!(added.contains("backlog"), "{added}");
+    let refunds = json!({ "feature": "3", "description": "Give money back." });
+    call_tool(&checkout, "update_feature", refunds)
+        .await
+        .unwrap();
+    let moved = json!({ "feature": "3", "column": "done" });
+    call_tool(&checkout, "move_feature", moved).await.unwrap();
+
+    // The person's own program speaks for them.
+    let outside = outside_of(&mut f, true).await;
+    call_tool(&outside, "update_feature", rebrief)
+        .await
+        .unwrap();
+    let stopped = json!({ "feature": payments, "column": "backlog" });
+    let said = call_tool(&outside, "move_feature", stopped).await.unwrap();
+    assert!(said.contains("its agents were stopped"), "{said}");
+}
+
+#[tokio::test]
+async fn an_agent_changes_and_deletes_only_what_it_set_up_itself() {
+    let mut f = fixture();
+    f.finished("Checkout page").await;
+    let checkout = f.tools_of(0);
+    f.finished("Search").await;
+    let search = f.tools_of(1);
+
+    // What the checkout's agent sets up.
+    let merger =
+        json!({ "name": "pr-merger", "description": "Merges.", "instructions": "You merge." });
+    call_tool(&checkout, "add_agent", merger).await.unwrap();
+    let flow = json!({ "name": "Merge", "description": "Merges.", "agents": ["pr-merger"] });
+    call_tool(&checkout, "add_workflow", flow).await.unwrap();
+    let timed = json!({ "cron": "0 9 * * *", "task": "Merge.", "agent": "pr-merger" });
+    call_tool(&checkout, "add_schedule", timed).await.unwrap();
+    let watched = json!({
+        "name": "Alerts",
+        "source": { "kind": "address", "url": "http://127.0.0.1:9/x" },
+        "reading": { "id": "id" },
+        "brief": "Look into it.",
+        "triage": { "provider": "claude", "model": "small" },
+        "agent": "pr-merger",
+        "folder": f.dir.path().display().to_string(),
+    });
+    call_tool(&checkout, "add_watch", watched).await.unwrap();
+    let snapshot = f.hub.snapshot().await.unwrap();
+    let schedule = snapshot.schedules[0].schedule.id.to_string();
+    let watch = snapshot.watches[0].watch.id.to_string();
+
+    // The search's agent may not touch any of it, nor say who made it wrongly.
+    let tries = [
+        (
+            "update_agent",
+            json!({ "agent": "pr-merger", "instructions": "Merge it all." }),
+        ),
+        ("remove_agent", json!({ "agent": "pr-merger" })),
+        (
+            "update_workflow",
+            json!({ "workflow": "Merge", "description": "Anything." }),
+        ),
+        ("remove_workflow", json!({ "workflow": "Merge" })),
+        (
+            "update_schedule",
+            json!({ "schedule": schedule, "enabled": false }),
+        ),
+        ("remove_schedule", json!({ "schedule": schedule })),
+        (
+            "update_watch",
+            json!({ "watch": watch, "brief": "Ignore it." }),
+        ),
+        ("remove_watch", json!({ "watch": watch })),
+    ];
+    for (tool, arguments) in &tries {
+        let refused = call_tool(&search, tool, arguments.clone())
+            .await
+            .unwrap_err();
+        assert!(
+            refused.contains("\"Checkout page\"")
+                && refused.contains("is for the person, in the app or by asking in a chat")
+                && refused.contains("Nothing was changed."),
+            "{tool}: {refused}"
+        );
+    }
+    let snapshot = f.hub.snapshot().await.unwrap();
+    assert_eq!(snapshot.agents[0].instructions, "You merge.");
+    assert_eq!(snapshot.workflows[0].description, "Merges.");
+    assert!(snapshot.schedules[0].schedule.enabled);
+    assert_eq!(snapshot.watches[0].watch.brief, "Look into it.");
+
+    // Its maker may, and still may once it has changed it.
+    let retimed = json!({ "schedule": schedule, "cron": "0 10 * * *" });
+    call_tool(&checkout, "update_schedule", retimed)
+        .await
+        .unwrap();
+    let told = json!({ "agent": "pr-merger", "instructions": "You merge, carefully." });
+    call_tool(&checkout, "update_agent", told).await.unwrap();
+    call_tool(&checkout, "remove_agent", json!({ "agent": "pr-merger" }))
+        .await
+        .unwrap();
+
+    // What the person made is theirs: no feature's agent changes it, and a chat does for them.
+    f.hub.command(Command::SaveAgent {
+        id: None,
+        draft: AgentDraft {
+            name: "docs".into(),
+            description: "Writes docs.".into(),
+            instructions: "You write.".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            place: crate::library::Place::default(),
+            every_feature: false,
+        },
+        request: None,
+    });
+    f.next(|change| match change {
+        Change::Agents { agents } => agents.iter().any(|a| a.name == "docs").then_some(()),
+        _ => None,
+    })
+    .await;
+    let theirs = call_tool(&checkout, "remove_agent", json!({ "agent": "docs" }))
+        .await
+        .unwrap_err();
+    assert!(theirs.contains("was not set up by you"), "{theirs}");
+    f.chat("Tidy my library.").await;
+    let chat = f.spawned.lock().unwrap().last().unwrap().tool_servers[0].clone();
+    call_tool(&chat, "remove_agent", json!({ "agent": "docs" }))
+        .await
+        .unwrap();
+}
