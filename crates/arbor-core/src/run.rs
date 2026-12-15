@@ -60,6 +60,8 @@ pub struct Run {
     /// The agent's process, for stopping it should the application die before it does.
     pub pid: Option<u32>,
     control: Option<AgentController>,
+    /// Arbor told the process to stop, so however it exits is not a failure.
+    asked_to_go: bool,
 }
 
 /// Every worker of the team an agent leads: its own CLI's, then those that run elsewhere.
@@ -134,6 +136,7 @@ impl Run {
             prompt: None,
             pid: None,
             control: None,
+            asked_to_go: false,
         }
     }
 
@@ -566,7 +569,13 @@ impl Run {
         self.control.is_some()
     }
 
-    pub fn apply(&mut self, event: AgentEvent) {
+    pub fn apply(&mut self, mut event: AgentEvent) {
+        // A CLI told to stop says so with a status of its own, such as 143. That is no failure.
+        if let AgentEvent::Exited { code } = &mut event
+            && self.asked_to_go
+        {
+            *code = None;
+        }
         self.unkept.extend(Record::of(&event));
         // Before the tree marks everyone stopped: what were they in the middle of?
         if matches!(event, AgentEvent::Exited { .. }) {
@@ -814,6 +823,7 @@ impl Run {
     pub fn shutdown(&mut self) {
         if let Some(control) = &self.control {
             control.shutdown();
+            self.asked_to_go = true;
         }
     }
 
@@ -953,6 +963,26 @@ mod tests {
                 (node.title.clone(), node.role.clone(), said.collect())
             })
             .collect()
+    }
+
+    #[test]
+    fn being_told_to_stop_is_not_a_failed_exit() {
+        let mut live = at_work();
+        live.asked_to_go = true;
+        live.apply(AgentEvent::Exited { code: Some(143) });
+        let said = &terminals(&live)[0].2;
+        assert!(
+            said.iter().any(
+                |entry| matches!(entry, Entry::Notice { text, .. } if text == "Agent stopped.")
+            ),
+        );
+        assert!(said.iter().all(|entry| !matches!(
+            entry,
+            Entry::Notice {
+                level: NoticeLevel::Error,
+                ..
+            }
+        )),);
     }
 
     #[test]

@@ -65,7 +65,8 @@ export function runTone(run: RunView | undefined): Tone {
   // closed after they finished, left what they handed over waiting just the same.
   if (run.status === 'ended' && run.stopped) return 'ended';
   if (run.last_turn?.outcome.status === 'failed') return 'failed';
-  if (run.last_turn) return 'waiting';
+  // Agents that are there and have yet to take a turn are waiting to be told something.
+  if (run.last_turn || run.live) return 'waiting';
   return run.status === 'ended' ? 'ended' : 'none';
 }
 

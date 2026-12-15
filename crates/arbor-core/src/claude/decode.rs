@@ -33,6 +33,8 @@ pub(crate) struct Output {
 #[derive(Debug, Default)]
 pub(crate) struct Decoder {
     running: bool,
+    /// The CLI said the model did not answer and that it is trying again.
+    retrying: bool,
     interrupting: bool,
     announced: Option<SessionInfo>,
     /// Blocks seen streaming whose complete message has not arrived yet, per API message id.
@@ -276,6 +278,13 @@ impl Decoder {
         }
     }
 
+    /// The model has answered: it is no longer being waited on.
+    fn answered(&mut self, out: &mut Output) {
+        if std::mem::take(&mut self.retrying) {
+            out.events.push(AgentEvent::Activity(None));
+        }
+    }
+
     fn mark_running(&mut self, out: &mut Output) {
         if !self.running {
             self.running = true;
@@ -312,6 +321,23 @@ impl Decoder {
                 }
             }
             "task_summary" => out.events.push(AgentEvent::Activity(owned(&v["detail"]))),
+            // The model's service did not answer and the CLI is trying again, which can go on
+            // for minutes with nothing else to show for it.
+            "api_retry" => {
+                let why = match (str_of(&v["error"]), v["error_status"].as_u64()) {
+                    ("", Some(status)) => format!(" (error {status})"),
+                    ("", None) => String::new(),
+                    (error, _) => format!(" ({})", error.replace('_', " ")),
+                };
+                let tries = match (v["attempt"].as_u64(), v["max_retries"].as_u64()) {
+                    (Some(attempt), Some(most)) => format!(", try {attempt} of {most}"),
+                    _ => String::new(),
+                };
+                self.retrying = true;
+                out.events.push(AgentEvent::Activity(Some(format!(
+                    "Waiting for the model to answer{why}{tries}"
+                ))));
+            }
             // The lifecycle of a sub-agent, which Claude Code calls a task.
             "task_started" => {
                 if str_of(&v["task_type"]) != "local_agent" {
@@ -406,6 +432,7 @@ impl Decoder {
             return;
         }
         self.mark_running(out);
+        self.answered(out);
         let event = &v["event"];
         if str_of(&event["type"]) == "message_start" {
             self.last_message_id = owned(&event["message"]["id"]);
@@ -465,6 +492,9 @@ impl Decoder {
     fn assistant(&mut self, v: &Value, out: &mut Output) {
         let parent = owned(&v["parent_tool_use_id"]);
         self.mark_running(out);
+        if parent.is_none() {
+            self.answered(out);
+        }
         let message = &v["message"];
         let message_id = str_of(&message["id"]);
         // A sub-agent's own messages are the only place that says which model it really runs.
@@ -1607,6 +1637,32 @@ mod tests {
                   "tools": [{ "name": "search", "annotations": { "readOnly": true } }] },
             ] },
         } })
+    }
+
+    #[test]
+    fn a_model_that_is_being_waited_on_is_said_until_it_answers() {
+        let mut decoder = Decoder::default();
+        let out = feed(
+            &mut decoder,
+            json!({ "type": "system", "subtype": "api_retry", "attempt": 2, "max_retries": 10,
+                    "retry_delay_ms": 4000, "error_status": 529, "error": "overloaded" }),
+        );
+        assert_eq!(
+            out.events,
+            [AgentEvent::Activity(Some(
+                "Waiting for the model to answer (overloaded), try 2 of 10".into()
+            ))]
+        );
+        let out = feed(
+            &mut decoder,
+            json!({ "type": "stream_event", "parent_tool_use_id": null,
+                    "event": { "type": "message_start", "message": { "id": "m" } } }),
+        );
+        assert!(
+            out.events.contains(&AgentEvent::Activity(None)),
+            "{:?}",
+            out.events
+        );
     }
 
     fn feed(decoder: &mut Decoder, line: Value) -> Output {
