@@ -602,6 +602,7 @@ function Activity({ card, run, onSwitch }: { card: Card; run: RunView; onSwitch(
   const split = useTreeSplit('arbor.treeShare', 0.38);
   const selected = useStore((s) => s.selectedNode[card.id] ?? 0);
   const selectNode = useStore((s) => s.selectNode);
+  const send = useStore((s) => s.send);
   const entries = useStore((s) => s.transcripts[card.id]?.[selected]);
   const node = run.nodes[selected] ?? run.nodes[0];
 
@@ -667,6 +668,16 @@ function Activity({ card, run, onSwitch }: { card: Card; run: RunView; onSwitch(
             <Chip tone="waiting" title="The agents are started again as soon as none of them is in the middle of anything: with the conversation kept, or on another provider with what was said handed over.">
               Changes once idle
             </Chip>
+          )}
+          {run.switching && run.status === 'working' && (
+            <button
+              type="button"
+              className="chip chip-button"
+              onClick={() => send({ type: 'switch_now', id: card.id })}
+              title="Do not wait: stop the agents now and start them again on what you chose. What they were in the middle of is picked up from there."
+            >
+              Change now
+            </button>
           )}
           <span className="terminal-meta">
             {node.tokens !== null && <span>{count(node.tokens)} tokens</span>}

@@ -195,6 +195,11 @@ pub enum Command {
     StopCard {
         id: u64,
     },
+    /// Start the card's agents again now for a change that is waiting for them to have nothing
+    /// under way. What is cut off is picked up by the agents that take their place.
+    SwitchNow {
+        id: u64,
+    },
     SendMessage {
         id: u64,
         text: String,
@@ -2357,6 +2362,7 @@ impl State {
                 }
             }
             Command::StopCard { id } => self.stop_card(id),
+            Command::SwitchNow { id } => self.switch_now(id),
             Command::SetGoal { id, goal } => {
                 if let Err(why) = self.set_goal(id, goal) {
                     self.notify(NoticeLevel::Error, &why);
@@ -4389,7 +4395,7 @@ impl State {
                             "The agents are being started again to use it."
                         } else {
                             "The agents are started again to use it as soon as none of them is \
-                             in the middle of anything; stop the turn to have that sooner."
+                             in the middle of anything; choose Change now to have that at once."
                         }
                     ),
                 );
@@ -4478,7 +4484,7 @@ impl State {
                             "they are being started again."
                         } else {
                             "they are started again as soon as none of them is in the middle \
-                             of anything; stop the turn to have that sooner."
+                             of anything; choose Change now to have that at once."
                         }
                     ),
                 );
@@ -4620,7 +4626,7 @@ impl State {
             "The agents are being started again there."
         } else {
             "The agents are started again there as soon as none of them is in the middle of \
-             anything; stop the turn to have that sooner."
+             anything; choose Change now to have that at once."
         };
         let how = if tracked.provider == provider {
             // Back to where these agents have been running all along.
@@ -4922,6 +4928,34 @@ impl State {
                 tracked.run.shutdown();
             }
         }
+    }
+
+    /// The person will not wait for the agents of the feature `id` to have nothing under way:
+    /// they are stopped now, and started again on what was chosen. Work that never pauses
+    /// would otherwise keep the change waiting for as long as it lasts.
+    fn switch_now(&mut self, id: u64) {
+        if self
+            .runs
+            .get(&id)
+            .is_none_or(|tracked| tracked.switch != Switch::Pending)
+        {
+            return;
+        }
+        // What the turn handed to a local model stops with the turn.
+        self.stop_local_tasks(id, None);
+        let Some(tracked) = self.runs.get_mut(&id) else {
+            return;
+        };
+        tracked.switch = Switch::Stopping;
+        tracked.quiet_since = None;
+        tracked.dirty = true;
+        tracked.run.notice(
+            NoticeLevel::Info,
+            "The agents are being started again now. What they were in the middle of is \
+             picked up from there.",
+        );
+        tracked.run.shutdown();
+        tracked.stop_outside();
     }
 
     fn notify(&mut self, level: NoticeLevel, text: &str) {

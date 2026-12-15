@@ -42,7 +42,7 @@ function takes(run: RunView, kind: string, worker: string | null): string {
   if (worker === null && kind === 'claude') return 'The architect uses it from its very next step, in the middle of a turn too. Nothing is restarted.';
   if (worker !== null && kind === 'codex') return `Arbor tells the architect, which uses it the next time it gives the ${worker} a task.`;
   return `Arbor starts the agents again to use it, with the conversation kept, as soon as none of them is in the middle of anything. ${
-    run.status === 'working' ? 'Stop the turn to have that sooner. ' : ''
+    run.status === 'working' ? 'Choose Change now, beside the model, to have that at once. ' : ''
   }${worker !== null ? `A ${worker} already at work finishes on what it has.` : ''}`;
 }
 
@@ -56,7 +56,7 @@ function moves(run: RunView, label: string, back: boolean): string {
     : `A conversation cannot go from one provider to another, so Arbor tells the architect on ${label} what was said in this one and where the work stands, and it carries on from there.`;
   if (!run.live) return `These agents have stopped. Continue the feature to carry on, on ${label}. ${told}`;
   return `Arbor starts the agents again on ${label} as soon as none of them is in the middle of anything. ${
-    run.status === 'working' ? 'Stop the turn to have that sooner. ' : ''
+    run.status === 'working' ? 'Choose Change now, beside the model, to have that at once. ' : ''
   }${told} Workers lose the models chosen for them unless ${label} has the same ones.`;
 }
 
