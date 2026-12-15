@@ -3812,8 +3812,6 @@ impl State {
             return self.notify(NoticeLevel::Error, "That feature has no copy of its own.");
         };
         let (title, done) = (card.title.clone(), card.column == Column::Done);
-        // Once merged, the copy changes nothing the project does not have.
-        let overlapping = self.overlapping(id);
         if let Some(tracked) = self.runs.get(&id).filter(|t| !t.unread.is_empty()) {
             let mut from: Vec<&str> = Vec::new();
             for (who, _) in &tracked.unread {
@@ -3830,6 +3828,8 @@ impl State {
                 ),
             );
         }
+        // Once merged, the copy changes nothing the project does not have.
+        let overlapping = self.overlapping(id);
         match own_copy::merge(&copy) {
             Ok(into) => {
                 let mut said = format!("The work of \"{title}\" was merged into {into}.");

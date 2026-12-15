@@ -320,9 +320,9 @@ async fn an_agent_changes_and_deletes_only_what_it_set_up_itself() {
         .unwrap();
 }
 
-#[tokio::test]
-async fn a_feature_hears_of_another_changing_the_same_files() {
-    let mut f = fixture();
+/// A git repository in the test's folder holding `a.txt` and `b.txt`, for features to have
+/// copies of.
+fn project(f: &Fixture) -> PathBuf {
     let project = f.dir.path().join("shop");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("a.txt"), "one\n").unwrap();
@@ -334,42 +334,68 @@ async fn a_feature_hears_of_another_changing_the_same_files() {
         &["add", "."],
         &["commit", "-q", "-m", "first"],
     ] {
-        let done = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&project)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(done.status.success(), "git {args:?}");
+        git(&project, args);
     }
-    for title in ["Add search", "Add filters"] {
-        f.hub.command(Command::CreateCard {
+    project
+}
+
+fn git(at: &Path, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .arg("-C")
+        .arg(at)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "git {args:?}");
+}
+
+impl Fixture {
+    /// Start a feature in `project`, which gives it a copy of its own, and wait until it has
+    /// handed its work over.
+    async fn finished_in(&mut self, project: &Path, title: &str) -> Card {
+        self.hub.command(Command::CreateCard {
             draft: CardDraft {
                 cwd: project.display().to_string(),
                 ..draft(title)
             },
             start: true,
         });
-        f.next(|change| match change {
+        self.next(|change| match change {
             Change::Board { cards } => cards
                 .iter()
                 .find(|c| c.title == title && c.column == Column::Review)
-                .map(|_| ()),
+                .cloned(),
             _ => None,
         })
-        .await;
+        .await
     }
-    let cards = f.hub.snapshot().await.unwrap().cards;
-    let copy = |nth: usize| PathBuf::from(&cards[nth].copy.as_ref().unwrap().root);
-    std::fs::write(copy(0).join("a.txt"), "search\n").unwrap();
-    std::fs::write(copy(1).join("a.txt"), "filters\n").unwrap();
-    std::fs::write(copy(1).join("b.txt"), "filters\n").unwrap();
+
+    /// The next notice for the person with `part` in it.
+    async fn notice_with(&mut self, part: &str) -> String {
+        self.next(|change| match change {
+            Change::Notice { text, .. } if text.contains(part) => Some(text.clone()),
+            _ => None,
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_feature_hears_of_another_changing_the_same_files() {
+    let mut f = fixture();
+    let project = project(&f);
+    let search = f.finished_in(&project, "Add search").await;
+    let filters = f.finished_in(&project, "Add filters").await;
+    let copy = |card: &Card| PathBuf::from(&card.copy.as_ref().unwrap().root);
+    std::fs::write(copy(&search).join("a.txt"), "search\n").unwrap();
+    std::fs::write(copy(&filters).join("a.txt"), "filters\n").unwrap();
+    std::fs::write(copy(&filters).join("b.txt"), "filters\n").unwrap();
 
     // Another feature's work is there to read, as fact.
     let read = call_tool(
         &f.tools_of(0),
         "get_feature",
-        json!({ "feature": cards[1].id }),
+        json!({ "feature": filters.id }),
     )
     .await
     .unwrap();
@@ -387,8 +413,57 @@ async fn a_feature_hears_of_another_changing_the_same_files() {
     assert!(
         shipped.contains(&format!(
             "Feature {}, \"Add filters\", is changing some of the same files: a.txt.",
-            cards[1].id
+            filters.id
         )) && shipped.contains("reconciled"),
         "{shipped}"
+    );
+
+    // The person merging one is told of the other.
+    git(&copy(&search), &["commit", "-q", "-am", "search"]);
+    f.hub.command(Command::MergeCopy { id: search.id });
+    let merged = f.notice_with("was merged into main").await;
+    assert!(
+        merged.contains("\"Add filters\" changes some of the same files (a.txt)"),
+        "{merged}"
+    );
+}
+
+#[tokio::test]
+async fn a_feature_is_not_merged_past_a_message_it_has_not_read() {
+    let mut f = fixture();
+    let project = project(&f);
+    f.finished_in(&project, "Add search").await;
+    let search = f.tools_of(0);
+    f.hub.command(Command::CreateCard {
+        draft: CardDraft {
+            cwd: project.display().to_string(),
+            description: "This never finishes.".into(),
+            ..draft("Add filters")
+        },
+        start: true,
+    });
+    let filters = f
+        .next(|change| match change {
+            Change::Run { card, run } if *card != 1 && run.status == RunStatus::Working => {
+                Some(*card)
+            }
+            _ => None,
+        })
+        .await;
+    call_tool(
+        &search,
+        "message_feature",
+        json!({ "feature": filters, "text": "Leave b.txt alone." }),
+    )
+    .await
+    .unwrap();
+
+    f.hub.command(Command::MergeCopy { id: filters });
+    let refused = f.notice_with("has not yet read a message").await;
+    assert!(
+        refused.contains("The architect of \"Add filters\"")
+            && refused.contains("\"Add search\"")
+            && refused.contains("Merge once it has taken it in."),
+        "{refused}"
     );
 }

@@ -303,14 +303,24 @@ pub fn merge(copy: &OwnCopy) -> Result<String, String> {
 
 /// The files the work in `copy` changes, committed or not, as paths from the top of the
 /// project: those that differ between the copy as it is and where its branch parted from the
-/// project's checked-out branch. Nothing where git cannot tell.
+/// project's checked-out branch, both paths of a file it moved, and the new files git does not
+/// keep yet but does not ignore. Nothing where git cannot tell.
 pub fn changed(copy: &OwnCopy) -> Vec<String> {
+    let root = Path::new(&copy.root);
     let Ok(base) = git(Path::new(&copy.repo), &["merge-base", "HEAD", &copy.branch]) else {
         return Vec::new();
     };
-    git(Path::new(&copy.root), &["diff", "--name-only", &base])
-        .map(|said| said.lines().map(str::to_owned).collect())
-        .unwrap_or_default()
+    let differ = git(root, &["diff", "--name-only", "--no-renames", "-z", &base]);
+    let added = git(root, &["ls-files", "--others", "--exclude-standard", "-z"]);
+    let (Ok(differ), Ok(added)) = (differ, added) else {
+        return Vec::new();
+    };
+    differ
+        .split('\0')
+        .chain(added.split('\0'))
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// What a feature's architect is told about working in `copy`.
@@ -536,15 +546,27 @@ mod tests {
     fn what_a_copy_changes_is_what_it_has_done_since_it_parted_from_the_project() {
         let dir = project();
         let repo = dir.path().join("shop");
+        commit(&repo, "old name.txt", "kept\n");
         let copy = make(&repo, 9, "Change").expect("a copy");
         let root = Path::new(&copy.root);
         assert!(changed(&copy).is_empty());
 
         commit(root, "new.txt", "done\n");
         std::fs::write(root.join("api/main.txt"), "draft\n").expect("a change");
+        git(root, &["mv", "old name.txt", "moved.txt"]).expect("a move");
+        std::fs::write(root.join("draft.txt"), "not added\n").expect("a new file");
         // The project moving on is none of the copy's doing.
         commit(&repo, "other.txt", "theirs\n");
-        assert_eq!(changed(&copy), ["api/main.txt", "new.txt"]);
+        assert_eq!(
+            changed(&copy),
+            [
+                "api/main.txt",
+                "moved.txt",
+                "new.txt",
+                "old name.txt",
+                "draft.txt"
+            ]
+        );
 
         discard(&copy).expect("discarded");
         assert!(changed(&copy).is_empty(), "nothing where git cannot tell");
