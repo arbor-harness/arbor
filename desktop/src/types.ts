@@ -991,6 +991,7 @@ export type Command =
   | { type: 'start_card'; id: number }
   | { type: 'continue_card'; id: number }
   | { type: 'stop_card'; id: number }
+  | { type: 'switch_now'; id: number }
   | { type: 'send_message'; id: number; text: string; images?: Image[] }
   | { type: 'interrupt'; id: number }
   | { type: 'answer_approval'; id: number; request: string; allow: boolean }

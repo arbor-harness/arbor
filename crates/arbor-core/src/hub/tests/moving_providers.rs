@@ -177,3 +177,38 @@ async fn a_feature_never_started_is_moved_with_nothing_to_hand_over() {
     });
     assert!(f.notice().await.contains("does not have \"nowhere\""));
 }
+
+#[tokio::test(start_paused = true)]
+async fn agents_that_never_pause_are_moved_at_once_when_asked() {
+    let mut f = fixture();
+    f.hub.command(Command::CreateCard {
+        draft: with_builder("claude", "Add search"),
+        start: true,
+    });
+    let card = f.card_in(Column::Review).await;
+
+    // A turn that waits on an approval has something under way for as long as it is left.
+    f.hub.command(Command::SendMessage {
+        images: Vec::new(),
+        id: card.id,
+        text: "Deploy, with approval".into(),
+    });
+    f.run_where(|run| !run.approvals.is_empty()).await;
+    f.hub.command(to_codex(card.id));
+    f.run_where(|run| run.switching).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert!(f.on_codex.lock().unwrap().is_empty());
+    assert!(f.hub.snapshot().await.unwrap().runs[0].run.switching);
+
+    f.hub.command(Command::SwitchNow { id: card.id });
+    // The architect there is told what was said, and takes the work up without being asked.
+    f.run_where(|run| !run.switching && run.status == RunStatus::Working)
+        .await;
+    assert_eq!(f.on_codex.lock().unwrap().len(), 1);
+    let said = f.root_entries(card.id).await;
+    assert!(noticed(&said, "The agents are being started again now."));
+    assert!(noticed(
+        &said,
+        "Arbor told the architect here what was said"
+    ));
+}
