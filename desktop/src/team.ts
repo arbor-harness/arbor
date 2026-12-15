@@ -341,6 +341,17 @@ export function teamProblem(team: TeamDesign, library: LibraryAgent[] = []): str
   return null;
 }
 
+/** How many workers make a team large enough to be worth a word of advice. */
+const LARGE_TEAM = 5;
+
+/** Advice, not a problem: it does not stop a team being saved. `null` unless the team is large. */
+export function teamAdvice(team: TeamDesign): string | null {
+  const workers = team.workers.length + (team.library?.length ?? 0);
+  return workers > LARGE_TEAM
+    ? 'A team this large tends to leave some of its workers idle and loses more between handoffs. Give each worker a piece of its own, or use fewer.'
+    : null;
+}
+
 /** Every account, each CLI's usual one followed by the ones added to it. */
 export function inOrder(providers: ProviderInfo[]): ProviderInfo[] {
   const usual = providers.filter((p) => !p.added);

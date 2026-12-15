@@ -8,7 +8,7 @@ import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models'
 import { projectOf } from '../projects';
 import { insertSpoken } from '../dictation';
 import { useStore } from '../store';
-import { CLOSING_STAGE, LOCAL, USUAL_ROUNDS, addStage, agentRunsOn, editStage, inOrder, kindOf, moveLead, moveStage, newWorker, permissionChoices, placeWorker, placesOf, removeStage, renameInStages, providerLabel, runByArbor, shortProvider, stageAfter, stageOf, teamProblem, times, usableLocal, usedAgents, withAgent, withPlaces, wrapsUp } from '../team';
+import { CLOSING_STAGE, LOCAL, USUAL_ROUNDS, addStage, agentRunsOn, editStage, inOrder, kindOf, moveLead, moveStage, newWorker, permissionChoices, placeWorker, placesOf, removeStage, renameInStages, providerLabel, runByArbor, shortProvider, stageAfter, stageOf, teamAdvice, teamProblem, times, usableLocal, usedAgents, withAgent, withPlaces, wrapsUp } from '../team';
 import { COLUMNS, type ApprovalView, type Card, type CardDraft, type Image, type NodeView, type PermissionMode, type Role, type RunView, type TeamDesign } from '../types';
 import { openExternal } from '../api';
 import { ProviderProblem } from './Accounts';
@@ -1132,6 +1132,7 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
     setTeam(patch.name !== undefined && patch.name !== editing.name ? renameInStages(next, editing.name, patch.name) : next);
   };
   const problem = teamProblem(team, library);
+  const advice = problem ? null : teamAdvice(team);
 
   /** The stage a band of the picture is, or null for one that is not a stage of the team's own. */
   const stageIn = (lane: string | null | undefined) => (lane?.startsWith('stage:') ? Number(lane.slice(6)) : null);
@@ -1528,6 +1529,7 @@ export function TeamDesigner({ team, setTeam, selected, select, children, provid
             </div>
           )}
           {problem && <p className="design-problem">{problem}</p>}
+          {advice && <span className="field-hint">{advice}</span>}
         </div>
       </section>
     </div>
