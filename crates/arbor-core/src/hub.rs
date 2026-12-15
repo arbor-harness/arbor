@@ -1644,6 +1644,14 @@ fn random_token() -> Option<String> {
     Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+/// How long the person leaves a feature's description as it is before its architect is told
+/// of their change: what they type is saved at every pause.
+const TYPED: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(20)
+};
+
 /// `files` as a sentence names them: the first ten, and how many more there are.
 fn some_files(files: &[String]) -> String {
     let named = files
@@ -1915,6 +1923,9 @@ struct Tracked {
     /// What was said to the architect while it was in the middle of a turn, each with who said
     /// it: its CLI hands such messages on only once that turn is over.
     unread: Vec<(String, String)>,
+    /// The description its architect was last told of, and since when the person has left a
+    /// newer one as it is: see [`TYPED`].
+    rebrief: Option<(String, Instant)>,
     /// The provider whose nearly spent subscription this feature was asked to leave to one
     /// ahead of it on the board, until it is told to carry on: see [`sharing`]. Not kept
     /// across a restart of the application.
@@ -1943,6 +1954,7 @@ impl Tracked {
             goal_wait: goals::GoalWait::No,
             laid_out: false,
             unread: Vec::new(),
+            rebrief: None,
             held_back: None,
         }
     }
@@ -2254,6 +2266,7 @@ impl State {
                 _ = ticks.tick() => {
                     self.switch_settled();
                     self.share_limits();
+                    self.rebrief_typed();
                     self.flush();
                 }
                 _ = schedule_checks.tick() => {
@@ -2311,10 +2324,15 @@ impl State {
                 if let Some(was) = was {
                     self.permissions_changed(id, was);
                 }
-                if self.board.card(id).is_some_and(|card| {
+                // Saved at every pause in their typing: the architect is told once they stop.
+                let changed = self.board.card(id).is_some_and(|card| {
                     Some(card.description.trim()) != described.as_deref().map(str::trim)
-                }) {
-                    self.rebriefed(id, "the person");
+                });
+                if let (true, Some(told), Some(tracked)) =
+                    (changed, described, self.runs.get_mut(&id))
+                {
+                    let told = tracked.rebrief.take().map_or(told, |(told, _)| told);
+                    tracked.rebrief = Some((told, Instant::now()));
                 }
             }
             Command::SetPermissions { id, mode } => {
@@ -5984,6 +6002,31 @@ impl State {
         })
     }
 
+    /// Tell the architects of features whose description the person has stopped changing what
+    /// it says now, unless it is back to what they were last told.
+    fn rebrief_typed(&mut self) {
+        let typed: Vec<(u64, String)> = self
+            .runs
+            .iter()
+            .filter_map(|(id, tracked)| {
+                let (told, since) = tracked.rebrief.as_ref()?;
+                (since.elapsed() >= TYPED).then(|| (*id, told.clone()))
+            })
+            .collect();
+        for (id, told) in typed {
+            let same = self
+                .board
+                .card(id)
+                .is_some_and(|card| card.description.trim() == told.trim());
+            if let Some(tracked) = self.runs.get_mut(&id) {
+                tracked.rebrief = None;
+            }
+            if !same {
+                self.rebriefed(id, "the person");
+            }
+        }
+    }
+
     /// Tell the agents at work on feature `id` that `who` changed its description, and what
     /// it says now. Returns whether there were agents to tell.
     fn rebriefed(&mut self, id: u64, who: &str) -> bool {
@@ -6002,6 +6045,7 @@ impl State {
             false => format!("It now reads, in full:\n\n{description}\n\n"),
         };
         tracked.dirty = true;
+        tracked.rebrief = None;
         tracked.run.remind(
             &format!(
                 "[Sent automatically by Arbor.] This feature's description was changed by {who}. \

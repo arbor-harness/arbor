@@ -117,6 +117,78 @@ async fn a_new_description_is_said_in_full_to_the_agents_at_work() {
     assert!(!said.contains("have not been told"), "{said}");
 }
 
+#[tokio::test]
+async fn the_person_typing_a_description_is_told_once_they_stop() {
+    let mut f = fixture();
+    let card = f.finished("Add search").await;
+    for typed in [
+        "Search",
+        "Search titles",
+        "Search titles only, and say it all back.",
+    ] {
+        f.hub.command(Command::EditCard {
+            id: card.id,
+            draft: CardDraft {
+                description: typed.into(),
+                ..draft("Add search")
+            },
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    f.told(card.id, "the person changed the description").await;
+    while !f
+        .said_all(card.id)
+        .await
+        .contains("only, and say it all back.")
+    {
+        tokio::time::sleep(THINKING).await;
+    }
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let entries = f.root_entries(card.id).await;
+    let told = entries
+        .iter()
+        .filter(|entry| matches!(entry, Entry::Notice { text, .. } if text.contains("the person changed the description")))
+        .count();
+    assert_eq!(told, 1, "{entries:?}");
+    let said = f.said_all(card.id).await;
+    assert!(
+        !said.contains("reads, in full:\n\nSearch titles\n"),
+        "{said}"
+    );
+
+    // Typed back to what it was told, nothing is said.
+    for typed in [
+        "Search titles only",
+        "Search titles only, and say it all back.",
+    ] {
+        f.hub.command(Command::EditCard {
+            id: card.id,
+            draft: CardDraft {
+                description: typed.into(),
+                ..draft("Add search")
+            },
+        });
+    }
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let again = f.root_entries(card.id).await;
+    assert_eq!(again.len(), entries.len(), "{again:?}");
+}
+
+impl Fixture {
+    /// All the architect of `card` said.
+    async fn said_all(&self, card: u64) -> String {
+        self.root_entries(card)
+            .await
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn every_worker_is_handed_the_persons_own_words() {
     let mut f = fixture();
