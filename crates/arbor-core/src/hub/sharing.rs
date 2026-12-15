@@ -47,7 +47,7 @@ impl State {
     }
 
     /// The features drawing on `provider`, in the person's order on the board: those in
-    /// progress whose architect is at work on it, and those already held back from it.
+    /// progress whose agents have something under way on it, and those already held back from it.
     fn sharing(&self, provider: &str) -> Vec<u64> {
         self.board
             .cards
@@ -59,8 +59,9 @@ impl State {
                 self.runs.get(&card.id).is_some_and(|tracked| {
                     tracked.run.is_live()
                         && tracked.provider == provider
-                        && (tracked.run.status == RunStatus::Working
-                            || tracked.held_back.as_deref() == Some(provider))
+                        // Waiting on a worker, an approval or a goal's check is still at work:
+                        // one that only paused between turns keeps its place.
+                        && (!tracked.quiet() || tracked.held_back.as_deref() == Some(provider))
                 })
             })
             .map(|card| card.id)

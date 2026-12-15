@@ -168,11 +168,7 @@ async fn a_feature_held_back_carries_on_once_the_one_ahead_of_it_has_finished() 
     f.used(0.92).await;
     f.told_soon(search, PAUSED).await;
 
-    f.hub.command(Command::SendMessage {
-        images: Vec::new(),
-        id: checkout,
-        text: "That will do.".into(),
-    });
+    f.hub.command(Command::StopCard { id: checkout });
     f.told_soon(search, CARRIED_ON).await;
 }
 
