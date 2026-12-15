@@ -301,6 +301,18 @@ pub fn merge(copy: &OwnCopy) -> Result<String, String> {
     }
 }
 
+/// The files the work in `copy` changes, committed or not, as paths from the top of the
+/// project: those that differ between the copy as it is and where its branch parted from the
+/// project's checked-out branch. Nothing where git cannot tell.
+pub fn changed(copy: &OwnCopy) -> Vec<String> {
+    let Ok(base) = git(Path::new(&copy.repo), &["merge-base", "HEAD", &copy.branch]) else {
+        return Vec::new();
+    };
+    git(Path::new(&copy.root), &["diff", "--name-only", &base])
+        .map(|said| said.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
 /// What a feature's architect is told about working in `copy`.
 pub fn brief(copy: &OwnCopy) -> String {
     format!(
@@ -310,7 +322,9 @@ pub fn brief(copy: &OwnCopy) -> String {
          as you finish each part of it: only what is committed on this branch can be brought \
          back into the project, which the person does from Arbor. Do not merge or push it \
          yourself unless they ask. Files that git does not keep, such as installed packages, \
-         build output and local settings, are not in this copy until you make them.",
+         build output and local settings, are not in this copy until you make them. Other \
+         features may be at work in copies of their own: get_feature shows which files another \
+         feature is changing, so look there rather than assume what it does.",
         copy.root, copy.branch
     )
 }
@@ -516,6 +530,24 @@ mod tests {
 
         assert!(!Path::new(&copy.root).exists());
         assert!(make(&repo, 4, "Scrap").is_ok(), "and can be made afresh");
+    }
+
+    #[test]
+    fn what_a_copy_changes_is_what_it_has_done_since_it_parted_from_the_project() {
+        let dir = project();
+        let repo = dir.path().join("shop");
+        let copy = make(&repo, 9, "Change").expect("a copy");
+        let root = Path::new(&copy.root);
+        assert!(changed(&copy).is_empty());
+
+        commit(root, "new.txt", "done\n");
+        std::fs::write(root.join("api/main.txt"), "draft\n").expect("a change");
+        // The project moving on is none of the copy's doing.
+        commit(&repo, "other.txt", "theirs\n");
+        assert_eq!(changed(&copy), ["api/main.txt", "new.txt"]);
+
+        discard(&copy).expect("discarded");
+        assert!(changed(&copy).is_empty(), "nothing where git cannot tell");
     }
 
     #[test]

@@ -319,3 +319,76 @@ async fn an_agent_changes_and_deletes_only_what_it_set_up_itself() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn a_feature_hears_of_another_changing_the_same_files() {
+    let mut f = fixture();
+    let project = f.dir.path().join("shop");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("a.txt"), "one\n").unwrap();
+    std::fs::write(project.join("b.txt"), "two\n").unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "t"],
+        &["config", "user.email", "t@t"],
+        &["add", "."],
+        &["commit", "-q", "-m", "first"],
+    ] {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}");
+    }
+    for title in ["Add search", "Add filters"] {
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                cwd: project.display().to_string(),
+                ..draft(title)
+            },
+            start: true,
+        });
+        f.next(|change| match change {
+            Change::Board { cards } => cards
+                .iter()
+                .find(|c| c.title == title && c.column == Column::Review)
+                .map(|_| ()),
+            _ => None,
+        })
+        .await;
+    }
+    let cards = f.hub.snapshot().await.unwrap().cards;
+    let copy = |nth: usize| PathBuf::from(&cards[nth].copy.as_ref().unwrap().root);
+    std::fs::write(copy(0).join("a.txt"), "search\n").unwrap();
+    std::fs::write(copy(1).join("a.txt"), "filters\n").unwrap();
+    std::fs::write(copy(1).join("b.txt"), "filters\n").unwrap();
+
+    // Another feature's work is there to read, as fact.
+    let read = call_tool(
+        &f.tools_of(0),
+        "get_feature",
+        json!({ "feature": cards[1].id }),
+    )
+    .await
+    .unwrap();
+    let read: Value = serde_json::from_str(&read).unwrap();
+    assert_eq!(read["branch"], "arbor/2-add-filters");
+    assert_eq!(read["changing"], json!(["a.txt", "b.txt"]));
+
+    let shipped = call_tool(
+        &f.tools_of(0),
+        "note_shipped",
+        json!({ "links": ["https://github.com/jo/arbor/pull/9"] }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        shipped.contains(&format!(
+            "Feature {}, \"Add filters\", is changing some of the same files: a.txt.",
+            cards[1].id
+        )) && shipped.contains("reconciled"),
+        "{shipped}"
+    );
+}

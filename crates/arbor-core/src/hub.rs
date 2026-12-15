@@ -1642,6 +1642,19 @@ fn random_token() -> Option<String> {
     Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+/// `files` as a sentence names them: the first ten, and how many more there are.
+fn some_files(files: &[String]) -> String {
+    let named = files
+        .iter()
+        .take(10)
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    match files.len() {
+        all if all > 10 => format!("{} and {} more", named.join(", "), all - 10),
+        _ => named.join(", "),
+    }
+}
+
 /// The card of a caller that is no card's agent: a program outside the application, using
 /// the key the person gave it. No card has this id: they are numbered from 1.
 const OUTSIDE: u64 = 0;
@@ -3791,6 +3804,8 @@ impl State {
             return self.notify(NoticeLevel::Error, "That feature has no copy of its own.");
         };
         let (title, done) = (card.title.clone(), card.column == Column::Done);
+        // Once merged, the copy changes nothing the project does not have.
+        let overlapping = self.overlapping(id);
         if let Some(tracked) = self.runs.get(&id).filter(|t| !t.unread.is_empty()) {
             let mut from: Vec<&str> = Vec::new();
             for (who, _) in &tracked.unread {
@@ -3809,10 +3824,15 @@ impl State {
         }
         match own_copy::merge(&copy) {
             Ok(into) => {
-                self.notify(
-                    NoticeLevel::Info,
-                    &format!("The work of \"{title}\" was merged into {into}."),
-                );
+                let mut said = format!("The work of \"{title}\" was merged into {into}.");
+                for (_, other, files) in overlapping {
+                    said.push_str(&format!(
+                        " \"{other}\" changes some of the same files ({}), which will need \
+                         reconciling when it is merged.",
+                        some_files(&files)
+                    ));
+                }
+                self.notify(NoticeLevel::Info, &said);
                 // A finished feature was only keeping its copy for this.
                 if done {
                     self.tidy_copy(id);
@@ -5725,7 +5745,7 @@ impl State {
             .into_iter()
             .map(|shipped| json!({ "url": shipped.url, "what": shipped.label }))
             .collect();
-        let feature = json!({
+        let mut feature = json!({
             "feature": card.id.to_string(),
             "yours": card.id == caller,
             "title": card.title,
@@ -5740,6 +5760,14 @@ impl State {
             "goal": card.goal.as_ref().map(goals::listed),
             "shipped": shipped,
         });
+        if let Some(copy) = &card.copy {
+            let changing = own_copy::changed(copy);
+            feature["branch"] = json!(copy.branch);
+            feature["changing"] = json!(changing.iter().take(200).collect::<Vec<_>>());
+            if changing.len() > 200 {
+                feature["more"] = json!(changing.len() - 200);
+            }
+        }
         ToolReply::ok(serde_json::to_string_pretty(&feature).unwrap_or_default())
     }
 
@@ -6729,11 +6757,48 @@ impl State {
         if !problems.is_empty() {
             told.push_str(&format!("\n\nNot added:\n{}", problems.join("\n")));
         }
-        let _ = reply.send(if kept.is_empty() && !problems.is_empty() {
-            ToolReply::error(told)
-        } else {
-            ToolReply::ok(told)
-        });
+        if kept.is_empty() && !problems.is_empty() {
+            let _ = reply.send(ToolReply::error(told));
+            return;
+        }
+        for (other, title, files) in self.overlapping(card) {
+            told.push_str(&format!(
+                "\n\nFeature {other}, \"{title}\", is changing some of the same files: {}. \
+                 Merging both will need those reconciled; ask_session or message_feature \
+                 reaches its architect.",
+                some_files(&files)
+            ));
+        }
+        let _ = reply.send(ToolReply::ok(told));
+    }
+
+    /// The other features at work in copies of the same project as feature `id`'s that change
+    /// some of the same files: each with its id, its title and those files.
+    fn overlapping(&self, id: u64) -> Vec<(u64, String, Vec<String>)> {
+        let Some(copy) = self.board.card(id).and_then(|card| card.copy.as_ref()) else {
+            return Vec::new();
+        };
+        let mine = own_copy::changed(copy);
+        if mine.is_empty() {
+            return Vec::new();
+        }
+        self.board
+            .cards
+            .iter()
+            .filter(|other| other.id != id && other.archived.is_none())
+            .filter(|other| matches!(other.column, Column::InProgress | Column::Review))
+            .filter_map(|other| {
+                let theirs = other
+                    .copy
+                    .as_ref()
+                    .filter(|theirs| theirs.repo == copy.repo)?;
+                let shared: Vec<String> = own_copy::changed(theirs)
+                    .into_iter()
+                    .filter(|file| mine.contains(file))
+                    .collect();
+                (!shared.is_empty()).then(|| (other.id, other.title.clone(), shared))
+            })
+            .collect()
     }
 
     /// The other sessions an agent could ask, as the JSON it is shown.
