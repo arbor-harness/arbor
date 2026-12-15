@@ -1888,6 +1888,9 @@ struct Tracked {
     /// Its architect laid the work out itself, and has yet to be told that the team is there:
     /// that is said once its agents have been started again as that team.
     laid_out: bool,
+    /// What was said to the architect while it was in the middle of a turn, each with who said
+    /// it: its CLI hands such messages on only once that turn is over.
+    unread: Vec<(String, String)>,
 }
 
 impl Tracked {
@@ -1911,6 +1914,7 @@ impl Tracked {
             handed_on: Vec::new(),
             goal_wait: goals::GoalWait::No,
             laid_out: false,
+            unread: Vec::new(),
         }
     }
 
@@ -2396,6 +2400,11 @@ impl State {
                              sent as soon as they are back.",
                         );
                         return true;
+                    }
+                    if tracked.run.status == RunStatus::Working {
+                        tracked
+                            .unread
+                            .push(("the person".to_owned(), text.to_owned()));
                     }
                     tracked.run.send_shown(text, &images, &folder)
                 });
@@ -3767,6 +3776,22 @@ impl State {
             return self.notify(NoticeLevel::Error, "That feature has no copy of its own.");
         };
         let (title, done) = (card.title.clone(), card.column == Column::Done);
+        if let Some(tracked) = self.runs.get(&id).filter(|t| !t.unread.is_empty()) {
+            let mut from: Vec<&str> = Vec::new();
+            for (who, _) in &tracked.unread {
+                if !from.contains(&who.as_str()) {
+                    from.push(who);
+                }
+            }
+            return self.notify(
+                NoticeLevel::Error,
+                &format!(
+                    "The architect of \"{title}\" has not yet read a message {} sent it. Merge \
+                     once it has taken it in.",
+                    from.join(" and ")
+                ),
+            );
+        }
         match own_copy::merge(&copy) {
             Ok(into) => {
                 self.notify(
@@ -4072,6 +4097,7 @@ impl State {
             }
             AgentEvent::TurnFinished(turn) => {
                 tracked.working_since_ms = None;
+                tracked.unread.clear();
                 signed_out =
                     matches!(&turn.outcome, TurnOutcome::Failed(why) if is_about_signing_in(why));
                 let rejected = tracked
@@ -4086,6 +4112,7 @@ impl State {
             }
             AgentEvent::Exited { .. } => {
                 tracked.working_since_ms = None;
+                tracked.unread.clear();
             }
             AgentEvent::RateLimit(limit) => {
                 let provider = tracked.provider.clone();
@@ -5982,6 +6009,9 @@ impl State {
         let sent = self.runs.get_mut(&id).is_some_and(|tracked| {
             tracked.dirty = true;
             tracked.quiet_since = None;
+            if tracked.run.status == RunStatus::Working {
+                tracked.unread.push((who.clone(), text.to_owned()));
+            }
             tracked.run.send_from_tools(&who, text)
         });
         if !sent {
@@ -6511,6 +6541,24 @@ impl State {
             let _ = reply.send(ToolReply::error(
                 "Give the pull request addresses or pushed commit ids.".to_owned(),
             ));
+            return;
+        }
+        // Told them once, it has them in front of it: the next call goes through.
+        let unread = self
+            .runs
+            .get_mut(&card)
+            .map(|tracked| std::mem::take(&mut tracked.unread))
+            .unwrap_or_default();
+        if !unread.is_empty() {
+            let said: Vec<String> = unread
+                .iter()
+                .map(|(who, text)| format!("From {who}:\n{text}"))
+                .collect();
+            let _ = reply.send(ToolReply::error(format!(
+                "Nothing was recorded. Messages arrived while you were working, and you have not \
+                 read them yet:\n\n{}\n\nTake them into account, then call note_shipped again.",
+                said.join("\n\n")
+            )));
             return;
         }
         let Some(cwd) = self
@@ -7694,6 +7742,7 @@ mod tests {
     mod moving_providers;
     mod scheduled_agents;
     mod setup_tools;
+    mod together;
     mod watching;
     mod workflows;
 
