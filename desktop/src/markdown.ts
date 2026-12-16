@@ -87,6 +87,15 @@ const PAGES: Record<string, View> = {
   settings: { kind: 'settings' },
 };
 
+/**
+ * A link to a card as agents write them, to paste into what is said to another session: it
+ * opens the card when clicked, and tells the agent that reads it which feature is meant.
+ */
+export function cardLink(id: number, title: string): string {
+  const name = title.replace(/[\\[\]]/g, '\\$&').replace(/\s+/g, ' ').trim();
+  return `[${name || `Feature ${id}`}](arbor:feature/${id})`;
+}
+
 /** Whether an address is one of Arbor's own, whether or not anything is there. */
 export function isPlace(href: string | undefined): boolean {
   return /^arbor:/i.test(href?.trim() ?? '');
