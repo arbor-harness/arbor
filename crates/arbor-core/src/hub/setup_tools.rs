@@ -20,10 +20,11 @@ use serde_json::{Value, json};
 
 use super::{Caller, NoticeLevel, State, id_in};
 use crate::agent::{PermissionMode, ProviderStatus, Role, Stage};
-use crate::board::TeamDesign;
+use crate::board::{Maker, TeamDesign};
 use crate::library::{self, AgentDraft, LibraryAgent, Place};
 use crate::schedule::{self, AgentJob, Schedule, ScheduleDraft, ScheduleRun};
 use crate::tools::{ToolReply, ToolSpec};
+use crate::watch::Runs;
 use crate::workflow::{self, Workflow, WorkflowDraft};
 
 /// The tools here that change something, which a copy made to answer a question may not use.
@@ -555,29 +556,123 @@ impl State {
         }
     }
 
+    /// Who the caller is as the maker of what it sets up: its feature, or the schedule or the
+    /// watch it runs for. `None` for a caller that acts for the person directly, whose setting
+    /// up is theirs.
+    pub(super) fn maker_of(&self, caller: Caller) -> Option<Maker> {
+        if caller.for_the_person() {
+            return None;
+        }
+        Some(match self.board.card(caller.card) {
+            Some(card) => match (card.schedule, card.watch) {
+                (Some(schedule), _) => Maker::Schedule(schedule),
+                (_, Some(watch)) => Maker::Watch(watch),
+                _ => Maker::Feature(card.id),
+            },
+            None => match self.schedule_run_as(caller.generation) {
+                Some(schedule) => Maker::Schedule(schedule),
+                None => Maker::Feature(caller.card),
+            },
+        })
+    }
+
     /// Whether the caller may change or delete `what` (named as at the start of a sentence),
-    /// which the agent of the card `maker` set up, as `made_by` words who that was: only what it
-    /// set up itself, unless it acts for the person directly. Says why not.
+    /// which `maker` set up, as `made_by` words who that was: only what it set up itself,
+    /// unless it acts for the person directly. Says why not.
     pub(super) fn may_change(
         &self,
         caller: Caller,
         what: &str,
-        maker: Option<u64>,
+        maker: Option<Maker>,
         made_by: Option<&str>,
     ) -> Result<(), String> {
-        if caller.for_the_person() || maker == Some(caller.card) {
+        if caller.for_the_person()
+            || maker.is_some_and(|maker| Some(maker) == self.maker_of(caller))
+        {
             return Ok(());
         }
-        let by = match (made_by, maker.and_then(|maker| self.board.card(maker))) {
+        let by = match (made_by, maker) {
             (Some(who), _) => format!("was set up by {who}"),
-            (None, Some(card)) => {
-                format!("was set up by an agent of the feature \"{}\"", card.title)
+            (None, Some(Maker::Feature(card))) => match self.board.card(card) {
+                Some(card) => format!("was set up by an agent of the feature \"{}\"", card.title),
+                None => "was set up by an agent of a feature that is gone".to_owned(),
+            },
+            (None, Some(Maker::Schedule(_))) => {
+                "was set up by an agent run by a schedule".to_owned()
             }
+            (None, Some(Maker::Watch(_))) => "was set up by an agent run by a watch".to_owned(),
             (None, None) => "was not set up by you".to_owned(),
         };
         Err(format!(
             "{what} {by}. Changing or deleting it is for the person, in the app or by asking in \
              a chat. Nothing was changed."
+        ))
+    }
+
+    /// Whether the caller may remove `what` (named as at the start of a sentence): the library
+    /// agent `agent` or the workflow `workflow`. Taking either away deletes the schedules and the
+    /// watches that run it and changes the teams and workflows that use it, and none of those
+    /// may be another's, unless the caller acts for the person directly. Says why not.
+    fn may_remove(
+        &self,
+        caller: Caller,
+        what: &str,
+        agent: Option<u64>,
+        workflow: Option<u64>,
+    ) -> Result<(), String> {
+        if caller.for_the_person() {
+            return Ok(());
+        }
+        let me = self.maker_of(caller);
+        let theirs = |maker: Option<Maker>| maker.is_none() || maker != me;
+        let mut users = Vec::new();
+        for schedule in &self.board.schedules {
+            let job = schedule.job.as_ref();
+            let runs = job.is_some_and(|job| {
+                (agent.is_some() && job.runs_agent() == agent)
+                    || (workflow.is_some() && job.workflow == workflow)
+            });
+            if runs && theirs(schedule.maker) {
+                users.push(match schedule.trial {
+                    true => "the person's test of it".to_owned(),
+                    false => format!("schedule {}", schedule.id),
+                });
+            }
+        }
+        for watch in &self.board.watches {
+            let runs = match &watch.start.runs {
+                Runs::Agent { agent: runs } => Some(*runs) == agent,
+                Runs::Workflow { workflow: runs } => Some(*runs) == workflow,
+                Runs::Architect { .. } => false,
+            };
+            if runs && theirs(watch.maker) {
+                users.push(format!("the watch \"{}\"", watch.name));
+            }
+        }
+        for card in &self.board.cards {
+            let uses = agent.is_some_and(|agent| card.team.library.contains(&agent))
+                || (workflow.is_some() && card.team.workflow == workflow);
+            if uses
+                && card.is_feature()
+                && card.archived.is_none()
+                && theirs(Some(Maker::Feature(card.id)))
+            {
+                users.push(format!("the feature \"{}\"", card.title));
+            }
+        }
+        for other in &self.board.workflows {
+            let uses = agent.is_some_and(|agent| other.team.library.contains(&agent));
+            if uses && theirs(other.maker) {
+                users.push(format!("the workflow \"{}\"", other.name));
+            }
+        }
+        if users.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "{what} is used by {}, which removing it would change or delete. Removing it is for \
+             the person, in the app or by asking in a chat. Nothing was changed.",
+            users.join(", ")
         ))
     }
 
@@ -921,8 +1016,9 @@ impl State {
         let name = draft.name.trim().to_owned();
         let draft_on_local = draft.provider.as_deref() == Some(crate::local::PROVIDER);
         let id = self.save_agent(None, draft)?;
+        let by = self.maker_of(caller);
         if let Some(made) = self.board.agents.iter_mut().find(|agent| agent.id == id) {
-            made.maker = (!caller.for_the_person()).then_some(caller.card);
+            made.maker = by;
         }
         let mut said = format!(
             "Added to the library as agent {id}, \"{name}\". Name it under \"agents\" in \
@@ -1120,12 +1216,9 @@ impl State {
 
     fn remove_agent(&mut self, caller: Caller, arguments: &Value) -> Result<String, String> {
         let agent = self.agent_named(&arguments["agent"])?;
-        self.may_change(
-            caller,
-            &format!("The agent \"{}\"", agent.name),
-            agent.maker,
-            None,
-        )?;
+        let what = format!("The agent \"{}\"", agent.name);
+        self.may_change(caller, &what, agent.maker, None)?;
+        self.may_remove(caller, &what, Some(agent.id), None)?;
         let (id, name) = (agent.id, agent.name.clone());
         let ran =
             |schedule: &&Schedule| schedule.job.as_ref().and_then(AgentJob::runs_agent) == Some(id);
@@ -1313,8 +1406,9 @@ impl State {
             team,
         };
         let id = self.save_workflow(None, draft)?;
+        let by = self.maker_of(caller);
         if let Some(made) = self.board.workflows.iter_mut().find(|made| made.id == id) {
-            made.maker = (!caller.for_the_person()).then_some(caller.card);
+            made.maker = by;
         }
         let mut said = format!(
             "Kept as workflow {id}, \"{name}\". A feature follows it when it is named under \
@@ -1446,6 +1540,7 @@ impl State {
         let workflow = self.workflow_named(&arguments["workflow"])?;
         let what = format!("The workflow \"{}\"", workflow.name);
         self.may_change(caller, &what, workflow.maker, None)?;
+        self.may_remove(caller, &what, None, Some(workflow.id))?;
         let (id, name) = (workflow.id, workflow.name.clone());
         let ran = |schedule: &&Schedule| {
             !schedule.trial && schedule.job.as_ref().and_then(|job| job.workflow) == Some(id)
@@ -1650,6 +1745,7 @@ impl State {
             .filter(|job| job.permission_mode.reach() > leave.reach());
         let held = held.map(|job| job.permission_mode);
         let who = self.who_is(caller);
+        let by = self.maker_of(caller);
         let id = self.create_schedule(ScheduleDraft {
             card,
             question: task,
@@ -1660,7 +1756,7 @@ impl State {
             return Err("It could not be kept.".to_owned());
         };
         made.made_by = Some(who.clone());
-        made.maker = (!caller.for_the_person()).then_some(caller.card);
+        made.maker = by;
         made.enabled = held.is_none();
         let made = made.clone();
         self.refresh_due(id);

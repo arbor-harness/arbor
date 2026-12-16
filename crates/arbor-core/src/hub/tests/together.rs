@@ -539,3 +539,124 @@ async fn a_feature_is_not_merged_past_a_message_it_has_not_read() {
         "{refused}"
     );
 }
+
+#[tokio::test]
+async fn what_a_schedules_agent_set_up_stays_its_own_from_run_to_run() {
+    let mut f = fixture();
+    f.hub.command(Command::SaveAgent {
+        id: None,
+        draft: AgentDraft {
+            name: "sweeper".into(),
+            description: "Sweeps.".into(),
+            instructions: String::new(),
+            provider: Some("codex".into()),
+            model: None,
+            effort: None,
+            place: crate::library::Place::default(),
+            every_feature: false,
+        },
+        request: None,
+    });
+    let sweeper = f
+        .next(|change| match change {
+            Change::Agents { agents } => agents.first().map(|agent| agent.id),
+            _ => None,
+        })
+        .await;
+    f.hub.command(Command::CreateSchedule {
+        draft: ScheduleDraft {
+            card: None,
+            question: "Build something that never finishes.".into(),
+            cron: "0 9 * * *".into(),
+            job: Some(crate::schedule::AgentJob {
+                agent: sweeper,
+                workflow: None,
+                cwd: f.dir.path().display().to_string(),
+                permission_mode: PermissionMode::Bypass,
+            }),
+        },
+    });
+    let id = f.schedules().await[0].schedule.id;
+    let mut runs = Vec::new();
+    for nth in 1..=2 {
+        f.hub.command(Command::RunSchedule { id });
+        let tools = loop {
+            if let Some(spec) = f.on_codex.lock().unwrap().get(nth - 1) {
+                break spec.tool_servers[0].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        if nth == 1 {
+            let laid_out = json!({
+                "name": "Sweep",
+                "description": "For tidying up.",
+                "workers": [{ "name": "sweeper-2", "description": "Sweeps." }],
+            });
+            call_tool(&tools, "add_workflow", laid_out).await.unwrap();
+            f.hub.command(Command::StopSchedule { id });
+            while f.hub.snapshot().await.unwrap().schedules[0]
+                .running
+                .is_some()
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        runs.push(tools);
+    }
+
+    // Its next run is the same maker.
+    let changed = json!({ "workflow": "Sweep", "description": "For tidying up, weekly." });
+    call_tool(&runs[1], "update_workflow", changed)
+        .await
+        .unwrap();
+    // A feature is not.
+    f.finished("Checkout page").await;
+    let checkout = f.spawned.lock().unwrap().last().unwrap().tool_servers[0].clone();
+    let refused = call_tool(&checkout, "remove_workflow", json!({ "workflow": "Sweep" }))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains("was set up by an agent run by a schedule"),
+        "{refused}"
+    );
+    f.hub.command(Command::StopSchedule { id });
+}
+
+#[tokio::test]
+async fn an_agent_does_not_remove_what_another_relies_on() {
+    let mut f = fixture();
+    f.finished("Checkout page").await;
+    let checkout = f.tools_of(0);
+    let merger =
+        json!({ "name": "pr-merger", "description": "Merges.", "instructions": "You merge." });
+    call_tool(&checkout, "add_agent", merger).await.unwrap();
+    let agent = f.hub.snapshot().await.unwrap().agents[0].id;
+    // The person puts it on a timer of their own.
+    f.hub.command(Command::CreateSchedule {
+        draft: ScheduleDraft {
+            card: None,
+            question: "Merge.".into(),
+            cron: "0 9 * * *".into(),
+            job: Some(crate::schedule::AgentJob {
+                agent,
+                workflow: None,
+                cwd: f.dir.path().display().to_string(),
+                permission_mode: PermissionMode::Default,
+            }),
+        },
+    });
+    let schedule = f.schedules().await[0].schedule.id;
+
+    let refused = call_tool(&checkout, "remove_agent", json!({ "agent": "pr-merger" }))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains(&format!(
+            "The agent \"pr-merger\" is used by schedule {schedule}, which removing it would \
+             change or delete. Removing it is for the person"
+        )),
+        "{refused}"
+    );
+    let snapshot = f.hub.snapshot().await.unwrap();
+    assert_eq!((snapshot.agents.len(), snapshot.schedules.len()), (1, 1));
+}

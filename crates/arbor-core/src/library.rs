@@ -17,7 +17,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{Role, Stage};
-use crate::board::TeamDesign;
+use crate::board::{Maker, TeamDesign};
 
 /// What the stage of the agents that wrap a feature up is called.
 pub const CLOSING_STAGE: &str = "Wrap up";
@@ -62,10 +62,11 @@ pub struct LibraryAgent {
     /// Whether a new feature is given it without anybody asking.
     #[serde(default)]
     pub every_feature: bool,
-    /// The card whose agent set it up with the application's tools. Only that agent may change
-    /// or delete it, besides the person.
+    /// Whose agent set it up with the application's tools. Only that one's agents may change or
+    /// delete it, besides the person. `None` for what the person set up, and for anything set
+    /// up before this was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub maker: Option<u64>,
+    pub maker: Option<Maker>,
 }
 
 impl LibraryAgent {

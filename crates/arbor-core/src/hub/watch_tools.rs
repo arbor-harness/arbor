@@ -562,8 +562,9 @@ impl State {
         };
         let who = maker.0.clone();
         let id = self.create_watch(draft, Some(maker))?;
+        let by = self.maker_of(caller);
         if let Some(made) = self.board.watch_mut(id) {
-            made.maker = (!caller.for_the_person()).then_some(caller.card);
+            made.maker = by;
         }
         self.said_of_watch(id, &who, "Made as")
     }

@@ -18,6 +18,16 @@ use crate::shipped::Shipped;
 use crate::watch::{Runs, Watch};
 use crate::workflow::Workflow;
 
+/// Who set something up with the application's tools, as it is known from one run to the
+/// next: a feature, or a schedule or a watch, whose every run has a card of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Maker {
+    Feature(u64),
+    Schedule(u64),
+    Watch(u64),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Column {
