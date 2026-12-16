@@ -9,7 +9,7 @@ import { openExternal } from '../api';
 import { useStore } from '../store';
 import type { ProviderInfo, Secret, Server, ServerCheck, ServerDraft, SignInDraft } from '../types';
 import { Modal } from './Dialogs';
-import { Button, Field, Spinner } from './ui';
+import { Button, Field, Spinner, copyText } from './ui';
 
 export function ServersDialog() {
   const open = useStore((s) => s.serversOpen);
@@ -156,19 +156,7 @@ function OwnServerRow() {
 function Copied({ label, value, shown, hidden }: { label: string; value: string; shown?: string; hidden?: boolean }) {
   const [done, setDone] = useState(false);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-    } catch {
-      // Where a window may not write to the clipboard directly, copying a selection still works.
-      const area = document.createElement('textarea');
-      area.value = value;
-      area.style.position = 'fixed';
-      area.style.opacity = '0';
-      document.body.appendChild(area);
-      area.select();
-      document.execCommand('copy');
-      area.remove();
-    }
+    await copyText(value);
     setDone(true);
     window.setTimeout(() => setDone(false), 1500);
   };

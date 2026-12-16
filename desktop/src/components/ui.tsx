@@ -166,3 +166,20 @@ export function renameCard(card: Card, title: string): Command {
   const { description, images, cwd, team, permission_mode, ticket } = card;
   return { type: 'edit_card', id: card.id, draft: { title, description, images, cwd, team, permission_mode, ticket } };
 }
+
+/** Puts text on the clipboard. */
+export async function copyText(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Where a window may not write to the clipboard directly, copying a selection still works.
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand('copy');
+    area.remove();
+  }
+}

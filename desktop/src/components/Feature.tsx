@@ -1,7 +1,7 @@
 // One feature: its agents as a tree with the selected agent's terminal under it, what it has
 // changed in its folder, or its brief and team design.
 
-import { ArrowDown, ArrowLeft, ArrowUp, Bot, CalendarClock, Check, ChevronDown, CircleCheck, Ellipsis, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, Radar, RotateCcw, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus, Workflow, Archive as ArchiveIcon } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Bot, CalendarClock, Check, ChevronDown, CircleCheck, Link, Ellipsis, ExternalLink, Folder, FolderOpen, GitBranch, Play, Plus, Radar, RotateCcw, ScrollText, SendHorizontal, Square, Ticket, Trash2, UserMinus, Workflow, Archive as ArchiveIcon } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { ago, count, duration, latestShipped, ticketName, when } from '../format';
 import { defaultLine, effortOn, findModel, runsOn, usualModel } from '../models';
@@ -11,6 +11,7 @@ import { useStore } from '../store';
 import { CLOSING_STAGE, LOCAL, USUAL_ROUNDS, addStage, agentRunsOn, editStage, inOrder, kindOf, moveLead, moveStage, newWorker, permissionChoices, placeWorker, placesOf, removeStage, renameInStages, providerLabel, runByArbor, shortProvider, stageAfter, stageOf, teamAdvice, teamProblem, times, usableLocal, usedAgents, withAgent, withPlaces, wrapsUp } from '../team';
 import { COLUMNS, type ApprovalView, type Card, type CardDraft, type Image, type NodeView, type PermissionMode, type Role, type RunView, type TeamDesign } from '../types';
 import { openExternal } from '../api';
+import { cardLink } from '../markdown';
 import { ProviderProblem } from './Accounts';
 import { Changes } from './Changes';
 import { AgentTree, MOST_ROUNDS, type TreeDesign, type TreeItem, type TreeLane } from './AgentTree';
@@ -23,7 +24,7 @@ import { SpendTab } from './Spend';
 import { SessionToldDialog } from './SystemPrompt';
 import { Terminal } from './Terminal';
 import { TreeSplitter, useTreeSplit } from './TreeSplit';
-import { Button, Chip, Field, NodeMark, Rename, Spinner, ToneDot, busyAgents, runTone, toneLabel, useNarrow } from './ui';
+import { Button, Chip, Field, NodeMark, Rename, Spinner, ToneDot, busyAgents, copyText, runTone, toneLabel, useNarrow } from './ui';
 
 type Tab = 'activity' | 'changes' | 'notes' | 'spend' | 'goal' | 'design';
 
@@ -64,6 +65,12 @@ export function Feature({ card }: { card: Card }) {
   const [designing, setDesigning] = useState<Part>('architect');
   /** Reading what this session's architect was told from its start. */
   const [toldOpen, setToldOpen] = useState(false);
+  const [linked, setLinked] = useState(false);
+  const copyLink = async () => {
+    await copyText(cardLink(card.id, card.title));
+    setLinked(true);
+    window.setTimeout(() => setLinked(false), 1500);
+  };
 
   const lastMove = (card.moves ?? []).at(-1);
   /** When the feature was completed, if it sits in Done because of its latest move. */
@@ -231,6 +238,7 @@ export function Feature({ card }: { card: Card }) {
                 !run?.live && !choosing && !isRun && (card.session || card.moved_from) && { label: 'Start again', icon: <RotateCcw size={14} />, run: restart },
                 canMarkDone && { label: 'Mark done', icon: <CircleCheck size={14} />, run: markDone },
                 canArchive && { label: 'Archive', icon: <ArchiveIcon size={14} />, run: archive },
+                { label: 'Copy link', icon: <Link size={14} />, run: copyLink },
                 run && { label: 'System prompt', icon: <ScrollText size={14} />, run: () => setToldOpen(true) },
                 { label: isRun ? 'Delete this run' : 'Delete this feature', icon: <Trash2 size={14} />, run: remove, danger: true },
               ]}
@@ -251,6 +259,15 @@ export function Feature({ card }: { card: Card }) {
                   Archive
                 </Button>
               )}
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={copyLink}
+                aria-label="Copy a link to this"
+                title={linked ? 'Copied' : 'Copy a link to this, to paste into what you say to another session'}
+              >
+                {linked ? <Check size={16} /> : <Link size={16} />}
+              </button>
               {run && (
                 <button
                   type="button"
