@@ -441,12 +441,16 @@ fn login_from(status: &str) -> Option<Login> {
 
 /// The models in the CLI's answer to being initialised: what its own model picker offers the
 /// account that is signed in, each with the effort levels it can be asked for.
-fn models_from(answer: &Value) -> Vec<ModelChoice> {
+///
+/// Its "default" entry names the model it recommends to the account, which is not the one it
+/// runs when the person's own settings name another. `applied` is the one it says it would
+/// run with none asked for, and is what that entry is taken to stand for.
+fn models_from(answer: &Value, applied: Option<&str>) -> Vec<ModelChoice> {
     let listed = answer["models"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    listed
+    let mut models: Vec<ModelChoice> = listed
         .iter()
         .filter_map(|model| {
             let id = model["value"].as_str().filter(|id| !id.is_empty())?;
@@ -466,12 +470,26 @@ fn models_from(answer: &Value) -> Vec<ModelChoice> {
                 note: model["description"].as_str().map(str::to_owned),
                 default: id == "default",
                 delegates: true,
-                resolved: model["resolvedModel"].as_str().map(str::to_owned),
+                resolved: applied
+                    .filter(|_| id == "default")
+                    .or(model["resolvedModel"].as_str())
+                    // "claude-fable-5-2[1m]" is the same model with more room.
+                    .map(|version| version.split('[').next().unwrap_or(version).to_owned()),
                 efforts,
                 default_effort: None,
             })
         })
-        .collect()
+        .collect();
+    // And it takes the effort levels of that model, not of the one recommended.
+    if let Some(at) = models.iter().position(|model| model.default) {
+        let same = (models.iter())
+            .find(|model| !model.default && model.resolved == models[at].resolved)
+            .map(|model| model.efforts.clone());
+        if let Some(efforts) = same {
+            models[at].efforts = efforts;
+        }
+    }
+    models
 }
 
 /// The models offered when the CLI will not say which it has: the names it resolves to its
@@ -502,9 +520,37 @@ fn usual_models() -> Vec<ModelChoice> {
 
 /// Start the CLI as an agent would be, ask it to describe itself, and let it go without
 /// sending it anything to do. `None` if it stopped talking before answering.
-async fn ask_about(child: Child) -> Option<Value> {
-    ask_once(child, "initialize").await
+async fn ask_about(mut child: Child) -> Option<(Value, Option<String>)> {
+    let mut stdin = child.stdin.take()?;
+    let mut lines = BufReader::new(child.stdout.take()?).lines();
+    let start = serde_json::json!({ "subtype": "initialize" });
+    let answer = ask(&mut stdin, &mut lines, "arbor-describe", start)
+        .await
+        // An older CLI answers a question it does not know with an error.
+        .filter(|answer| answer["subtype"] == "success")
+        .map(|answer| answer["response"].clone());
+    // The model it would run with none asked for, which its settings decide. A CLI that does
+    // not say is not waited on for long: its list is worth having without it.
+    let mut applied = None;
+    if answer.is_some() {
+        let look = serde_json::json!({ "subtype": "get_settings" });
+        let settings = timeout(
+            APPLIED_PATIENCE,
+            ask(&mut stdin, &mut lines, "arbor-applied", look),
+        );
+        applied = settings.await.ok().flatten().and_then(|settings| {
+            settings["response"]["applied"]["model"]
+                .as_str()
+                .map(str::to_owned)
+        });
+    }
+    drop(stdin);
+    terminate(&mut child).await;
+    Some((answer?, applied))
 }
+
+/// How long the CLI gets to say which model its settings have it run.
+const APPLIED_PATIENCE: Duration = Duration::from_secs(5);
 
 /// Put one question to a freshly started CLI, by the name the CLI knows it under, and let it
 /// go. `None` if it stopped before answering, or did not know the question.
@@ -754,7 +800,10 @@ impl Provider for ClaudeCode {
                 }
             };
             let (status, described) = tokio::join!(output_of(status), described);
-            info.models = described.as_ref().map(models_from).unwrap_or_default();
+            info.models = described
+                .as_ref()
+                .map(|(answer, applied)| models_from(answer, applied.as_deref()))
+                .unwrap_or_default();
             if info.models.is_empty() {
                 info.models = usual_models();
             }
@@ -1282,7 +1331,7 @@ mod tests {
               "description": "Fastest", "supportsEffort": false, "supportedEffortLevels": ["low"] },
             { "displayName": "Nameless" },
         ] });
-        let models = models_from(&answer);
+        let models = models_from(&answer, None);
         assert_eq!(
             models.len(),
             2,
@@ -1298,7 +1347,14 @@ mod tests {
             models[1].efforts.is_empty(),
             "it says it takes no effort level"
         );
-        assert!(models_from(&serde_json::json!({})).is_empty());
+        assert!(models_from(&serde_json::json!({}), None).is_empty());
+        // The person's settings have it run another model than the one it recommends, so
+        // "default" stands for that one.
+        let models = models_from(&answer, Some("claude-fable-5-2[1m]"));
+        assert_eq!(models[0].resolved.as_deref(), Some("claude-fable-5-2"));
+        assert_eq!(models[1].resolved.as_deref(), Some("claude-haiku-5-5"));
+        let models = models_from(&answer, Some("claude-haiku-5-5"));
+        assert!(models[0].efforts.is_empty(), "the model it runs takes none");
     }
 
     #[test]
