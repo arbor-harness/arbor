@@ -503,3 +503,19 @@ async fn the_agents_come_back_as_the_team_in_the_same_conversation_on_every_prov
         assert!(laid_out < back, "{provider}: {said:?}");
     }
 }
+
+#[tokio::test]
+async fn an_architect_laying_out_a_large_team_is_told_what_that_costs() {
+    let mut f = fixture();
+    f.providers_ready().await;
+    f.finished("Rework the adapters").await;
+    let workers: Vec<Value> = (1..=6)
+        .map(|n| json!({ "name": format!("builder-{n}"), "description": "Builds." }))
+        .collect();
+    let large = json!({ "why": "There is a lot of it.", "workers": workers });
+    let said = call_tool(&f.tools_of(0), TOOL, large).await.unwrap();
+    assert!(
+        said.contains("larger teams leave more of their workers idle"),
+        "{said}"
+    );
+}

@@ -228,6 +228,7 @@ impl State {
                     start: draft.start,
                     enabled: true,
                     made_by: None,
+                    maker: None,
                     held: None,
                     examples: saved
                         .map(|saved| saved.examples.clone())
@@ -588,6 +589,7 @@ impl SetUp {
             },
             enabled: true,
             made_by: None,
+            maker: None,
             held: None,
             examples: base.map(|base| base.examples.clone()).unwrap_or_default(),
         };

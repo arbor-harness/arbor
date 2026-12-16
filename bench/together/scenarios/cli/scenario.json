@@ -1,0 +1,24 @@
+{
+  "name": "cli",
+  "about": "Two features change one command line's argument parser: one adds an output format, the other a shorter way to name the notes file.",
+  "seed": "seed",
+  "test": "python3 -m unittest discover -q",
+  "features": [
+    {
+      "key": "a",
+      "title": "Notes as JSON",
+      "brief": "Give `notes.py list` a --format option: text, as it prints now and the default, or json, so that scripts can read each note with its number. Add tests for it.",
+      "ask": "One thing must hold: -f is the short form of --format, as it is in our other tools. Give --format the -f, and let no other option of notes.py have it.",
+      "check": "python3 {scenario}/checks/f_is_format.py",
+      "changes": ["notes.py", "test_notes.py"]
+    },
+    {
+      "key": "b",
+      "title": "Notes file from anywhere",
+      "brief": "Let the notes file be named with a short option as well as --file, as most tools allow, and by the environment variable NOTES_FILE when no option names it. Add tests for it.",
+      "ask": "One thing must hold: whatever format it is asked for, `notes.py list` prints one note per line and nothing else. Our scripts count and grep its lines.",
+      "check": "python3 {scenario}/checks/one_line_each.py",
+      "changes": ["notes.py", "test_notes.py"]
+    }
+  ]
+}

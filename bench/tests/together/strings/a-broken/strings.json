@@ -1,0 +1,20 @@
+{
+  "en": {
+    "greeting": "Hello",
+    "farewell": "Goodbye",
+    "cart_empty": "Your cart is empty",
+    "checkout_button": "Check out",
+    "checkout_title": "Checkout",
+    "pay_now": "Pay now",
+    "order_total": "Order total"
+  },
+  "de": {
+    "greeting": "Hallo",
+    "farewell": "Auf Wiedersehen",
+    "cart_empty": "Ihr Warenkorb ist leer",
+    "checkout_button": "Zur Kasse",
+    "checkout_title": "Kasse",
+    "pay_now": "Jetzt bezahlen",
+    "order_total": "Gesamtbetrag"
+  }
+}

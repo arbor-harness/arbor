@@ -249,6 +249,12 @@ impl State {
         for note in notes {
             said.push_str(&format!("\n\nNote: {note}"));
         }
+        if staffed.workers.len() > 5 {
+            said.push_str(
+                "\n\nNote: larger teams leave more of their workers idle and lose more between \
+                 handoffs. Give every worker a named piece of the work, or lay out fewer.",
+            );
+        }
         Ok(said)
     }
 }

@@ -10,7 +10,10 @@ there. The project's own folder is not touched.
 
 - **Changes** shows the copy's work, and has **Merge into project**: what is committed on the
   feature's branch is merged into whatever branch the project has checked out. A merge that does
-  not go through cleanly is undone and the project left as it was.
+  not go through cleanly is undone and the project left as it was. It waits while the
+  architect has yet to read a message sent to it in the middle of its work, and once merged
+  Arbor names any other feature at work that changes some of the same files. Each feature's
+  agents can see that too: `get_feature` lists the files another feature's copy changes.
 - When the feature is marked done or deleted, Arbor removes the copy and its branch, build
   output and all, but only if nothing would be lost: no changes left uncommitted, and nothing
   on the branch that the project is without. Otherwise the copy is kept and Arbor says where it

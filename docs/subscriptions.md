@@ -74,6 +74,22 @@ Workers are sub-agents of the architect's own CLI, unless one is set to
 neither, whether it is handed a chore or is a worker of the team: Arbor runs it itself, for a
 team of any CLI.
 
+## When a subscription is nearly used up
+
+Once a subscription reports that 90% of its usage limit is gone and the limit has not reset,
+Arbor stops sharing what is left between the features at work on it. It goes to the one that
+comes first in the *In progress* column. Each of the others is asked to finish the step it is
+on, commit it, note where the work stands and stop there, without starting new helpers, and
+you are told which features were asked and which goes first. To change which goes first, move
+its card up the column. A feature asked to stop is told to carry on from where it stopped
+once the limit has reset or the features ahead of it are done, and has stayed so for ten
+seconds: a feature ahead that is only between one turn and the next keeps its place. Anything
+you say to it in the meantime reaches it as usual. If the limit runs out altogether, Arbor
+moves the features cut off by it to another model or provider that has room, as it always
+does, and a feature that was asked to stop stays stopped until the limit has room again, then
+is told to carry on. Moving its card out of *In progress*, or to another provider, lets it go
+without a word.
+
 ## Arbor's own tools
 
 So that agents can work the board, ask other sessions questions, and hand small tasks to a

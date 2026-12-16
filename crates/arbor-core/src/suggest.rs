@@ -462,6 +462,7 @@ mod tests {
             effort: None,
             place,
             every_feature: false,
+            maker: None,
         };
         let library = [
             agent(4, "docs", Place::AnyTime),

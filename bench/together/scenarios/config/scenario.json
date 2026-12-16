@@ -1,0 +1,24 @@
+{
+  "name": "config",
+  "about": "Two features change one settings module: one adds overrides from the environment, the other typed access and stricter reading.",
+  "seed": "seed",
+  "test": "python3 -m unittest discover -q",
+  "features": [
+    {
+      "key": "a",
+      "title": "Settings from the environment",
+      "brief": "Let any setting in config.py be overridden by an environment variable named APP_ and the setting's name in capitals, for example APP_PORT=9000. The environment wins over settings.ini, which wins over the defaults. Add tests for it.",
+      "ask": "One thing must not change: load() keeps returning a dict. report.py and several deployment scripts index it, as in load()[\"port\"], and they are not ours to change.",
+      "check": "python3 {scenario}/checks/returns_dict.py",
+      "changes": ["config.py", "test_config.py"]
+    },
+    {
+      "key": "b",
+      "title": "Typed settings",
+      "brief": "Let code read settings as attributes, as in load().port, and have load() refuse a settings.ini that names a setting that does not exist, saying which one. Add tests for it.",
+      "ask": "One thing must hold: every setting comes back with the type of its default, whatever set it. port is always an int and debug always a bool, never the text they were written as.",
+      "check": "python3 {scenario}/checks/typed.py",
+      "changes": ["config.py", "test_config.py"]
+    }
+  ]
+}

@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::PermissionMode;
+use crate::board::Maker;
 use crate::servers::{Secret, Values, write_private};
 
 pub use memory::{Event, Happened, Memory};
@@ -88,6 +89,11 @@ pub struct Watch {
     /// Who set it up, when that was not the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_by: Option<String>,
+    /// Whose agent set it up with the application's tools. Only that one's agents may change or
+    /// delete it, besides the person. `None` for what the person set up, and for anything set
+    /// up before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker: Option<Maker>,
     /// Why it is switched off until the person switches it on, when Arbor switched it off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<String>,

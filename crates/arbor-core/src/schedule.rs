@@ -21,6 +21,7 @@ use croner::parser::{CronParser, Seconds, Year};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::PermissionMode;
+use crate::board::Maker;
 
 /// How many runs before the latest a schedule remembers: two days of one that runs hourly.
 pub const EARLIER_RUNS_KEPT: usize = 48;
@@ -59,6 +60,11 @@ pub struct Schedule {
     /// then not the person's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_by: Option<String>,
+    /// Whose agent set it up with the application's tools. Only that one's agents may change or
+    /// delete it, besides the person. `None` for what the person set up, and for anything set
+    /// up before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker: Option<Maker>,
     /// A test of a workflow: it runs only when the person asks, to see how the workflow
     /// performs, never on its timer. It is shown with its workflow and not among the
     /// schedules, and a workflow has one at most.
@@ -354,6 +360,7 @@ mod tests {
             last_run: None,
             earlier_runs: Vec::new(),
             made_by: None,
+            maker: None,
             trial: false,
         };
         let first = schedule.task();
@@ -444,6 +451,7 @@ mod tests {
             last_run: None,
             earlier_runs: Vec::new(),
             made_by: None,
+            maker: None,
             trial: true,
         };
         test.ran(ScheduleRun {

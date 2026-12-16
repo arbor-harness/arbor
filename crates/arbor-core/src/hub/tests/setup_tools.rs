@@ -148,8 +148,16 @@ async fn an_agent_designs_an_agent_keeps_it_in_the_library_and_uses_it() {
     assert!(why.contains("no agent called \"nobody\""), "{why}");
     assert_eq!(f.hub.snapshot().await.unwrap().cards.len(), 2);
 
+    // The feature's team is not the agent's to change: taking the agent out is the person's.
+    let refused = call_tool(&agent, "remove_agent", json!({ "agent": "pr-merger" })).await;
+    assert!(
+        refused
+            .unwrap_err()
+            .contains("is used by the feature \"Payments API\"")
+    );
     // Taken out, it is gone from the library and from the team that used it.
-    let removed = call_tool(&agent, "remove_agent", json!({ "agent": "pr-merger" })).await;
+    let outside = outside_of(&mut f, true).await;
+    let removed = call_tool(&outside, "remove_agent", json!({ "agent": "pr-merger" })).await;
     assert!(removed.unwrap().contains("Removed \"pr-merger\""));
     let snapshot = f.hub.snapshot().await.unwrap();
     assert!(snapshot.agents.is_empty());
@@ -289,7 +297,14 @@ async fn an_agent_lays_a_workflow_out_and_a_feature_follows_it() {
         gone.unwrap_err()
             .contains("There are: \"Build and review\"")
     );
-    call_tool(&agent, "remove_workflow", json!({ "workflow": id }))
+    let refused = call_tool(&agent, "remove_workflow", json!({ "workflow": id })).await;
+    assert!(
+        refused
+            .unwrap_err()
+            .contains("is used by the feature \"Payments API\"")
+    );
+    let outside = outside_of(&mut f, true).await;
+    call_tool(&outside, "remove_workflow", json!({ "workflow": id }))
         .await
         .unwrap();
     let snapshot = f.hub.snapshot().await.unwrap();
@@ -769,8 +784,16 @@ async fn a_workflow_a_schedule_runs_has_that_schedules_leave() {
     assert!(views[0].schedule.enabled);
     assert!(!views[1].schedule.enabled);
 
-    // Removing the workflow takes both schedules with it.
-    let gone = call_tool(&agent, "remove_workflow", json!({ "workflow": "Sweep" }))
+    // The person's schedule keeps the agent from removing the workflow. Removed for the person,
+    // it takes both schedules with it.
+    let refused = call_tool(&agent, "remove_workflow", json!({ "workflow": "Sweep" })).await;
+    assert!(
+        refused
+            .unwrap_err()
+            .contains(&format!("is used by schedule {wide}"))
+    );
+    let outside = outside_of(&mut f, true).await;
+    let gone = call_tool(&outside, "remove_workflow", json!({ "workflow": "Sweep" }))
         .await
         .unwrap();
     assert!(

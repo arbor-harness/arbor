@@ -5,6 +5,7 @@
 //! native window, a browser tab and a test all drive exactly the same thing. Agents reach it
 //! too, through a small set of tools for finding out what other sessions know.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -65,6 +66,7 @@ mod jobs;
 mod layout;
 mod local;
 mod setup_tools;
+mod sharing;
 mod watch_setup;
 mod watch_tools;
 mod watches;
@@ -1642,6 +1644,27 @@ fn random_token() -> Option<String> {
     Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+/// How long the person leaves a feature's description as it is before its architect is told
+/// of their change: what they type is saved at every pause.
+const TYPED: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(20)
+};
+
+/// `files` as a sentence names them: the first ten, and how many more there are.
+fn some_files(files: &[String]) -> String {
+    let named = files
+        .iter()
+        .take(10)
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    match files.len() {
+        all if all > 10 => format!("{} and {} more", named.join(", "), all - 10),
+        _ => named.join(", "),
+    }
+}
+
 /// The card of a caller that is no card's agent: a program outside the application, using
 /// the key the person gave it. No card has this id: they are numbered from 1.
 const OUTSIDE: u64 = 0;
@@ -1662,6 +1685,15 @@ struct Caller {
     /// For a worker the application runs itself: its number among its run's. Such a caller is
     /// given the tool that hands work on and no other.
     under: Option<u64>,
+}
+
+impl Caller {
+    /// Whether it acts for the person directly: a chat they are having, or a program they
+    /// connected. Any other caller is an agent at work on something of its own, and does not
+    /// stop or rewrite what is another's.
+    fn for_the_person(&self) -> bool {
+        self.chat || self.card == OUTSIDE
+    }
 }
 
 /// A question from one session to another that is still being answered.
@@ -1888,6 +1920,19 @@ struct Tracked {
     /// Its architect laid the work out itself, and has yet to be told that the team is there:
     /// that is said once its agents have been started again as that team.
     laid_out: bool,
+    /// What was said to the architect while it was in the middle of a turn, each with who said
+    /// it: its CLI hands such messages on only once that turn is over.
+    unread: Vec<(String, String)>,
+    /// The description its architect was last told of, and since when the person has left a
+    /// newer one as it is: see [`TYPED`].
+    rebrief: Option<(String, Instant)>,
+    /// The provider whose nearly spent subscription this feature was asked to leave to one
+    /// ahead of it on the board, until it is told to carry on: see [`sharing`]. Not kept
+    /// across a restart of the application.
+    held_back: Option<String>,
+    /// Since when such a feature has not had to wait, for as far as has been seen: it is told
+    /// to carry on once that has lasted. See [`sharing::SETTLED`].
+    free_since: Option<Instant>,
 }
 
 impl Tracked {
@@ -1911,6 +1956,10 @@ impl Tracked {
             handed_on: Vec::new(),
             goal_wait: goals::GoalWait::No,
             laid_out: false,
+            unread: Vec::new(),
+            rebrief: None,
+            held_back: None,
+            free_since: None,
         }
     }
 
@@ -2220,6 +2269,8 @@ impl State {
                 Some(call) = tool_calls.recv() => self.tool_call(call),
                 _ = ticks.tick() => {
                     self.switch_settled();
+                    self.share_limits();
+                    self.rebrief_typed();
                     self.flush();
                 }
                 _ = schedule_checks.tick() => {
@@ -2272,9 +2323,20 @@ impl State {
                     return self.notify(NoticeLevel::Error, "A feature needs a title.");
                 }
                 let was = self.board.card(id).map(|card| card.permission_mode);
+                let described = self.board.card(id).map(|card| card.description.clone());
                 self.board_dirty |= self.board.edit(id, draft);
                 if let Some(was) = was {
                     self.permissions_changed(id, was);
+                }
+                // Saved at every pause in their typing: the architect is told once they stop.
+                let changed = self.board.card(id).is_some_and(|card| {
+                    Some(card.description.trim()) != described.as_deref().map(str::trim)
+                });
+                if let (true, Some(told), Some(tracked)) =
+                    (changed, described, self.runs.get_mut(&id))
+                {
+                    let told = tracked.rebrief.take().map_or(told, |(told, _)| told);
+                    tracked.rebrief = Some((told, Instant::now()));
                 }
             }
             Command::SetPermissions { id, mode } => {
@@ -2396,6 +2458,11 @@ impl State {
                              sent as soon as they are back.",
                         );
                         return true;
+                    }
+                    if tracked.run.status == RunStatus::Working {
+                        tracked
+                            .unread
+                            .push(("the person".to_owned(), text.to_owned()));
                     }
                     tracked.run.send_shown(text, &images, &folder)
                 });
@@ -3767,12 +3834,35 @@ impl State {
             return self.notify(NoticeLevel::Error, "That feature has no copy of its own.");
         };
         let (title, done) = (card.title.clone(), card.column == Column::Done);
+        if let Some(tracked) = self.runs.get(&id).filter(|t| !t.unread.is_empty()) {
+            let mut from: Vec<&str> = Vec::new();
+            for (who, _) in &tracked.unread {
+                if !from.contains(&who.as_str()) {
+                    from.push(who);
+                }
+            }
+            return self.notify(
+                NoticeLevel::Error,
+                &format!(
+                    "The architect of \"{title}\" has not yet read a message {} sent it. Merge \
+                     once it has taken it in.",
+                    from.join(" and ")
+                ),
+            );
+        }
+        // Once merged, the copy changes nothing the project does not have.
+        let overlapping = self.overlapping(id);
         match own_copy::merge(&copy) {
             Ok(into) => {
-                self.notify(
-                    NoticeLevel::Info,
-                    &format!("The work of \"{title}\" was merged into {into}."),
-                );
+                let mut said = format!("The work of \"{title}\" was merged into {into}.");
+                for (_, other, files) in overlapping {
+                    said.push_str(&format!(
+                        " \"{other}\" changes some of the same files ({}), which will need \
+                         reconciling when it is merged.",
+                        some_files(&files)
+                    ));
+                }
+                self.notify(NoticeLevel::Info, &said);
                 // A finished feature was only keeping its copy for this.
                 if done {
                     self.tidy_copy(id);
@@ -4072,6 +4162,7 @@ impl State {
             }
             AgentEvent::TurnFinished(turn) => {
                 tracked.working_since_ms = None;
+                tracked.unread.clear();
                 signed_out =
                     matches!(&turn.outcome, TurnOutcome::Failed(why) if is_about_signing_in(why));
                 let rejected = tracked
@@ -4086,6 +4177,7 @@ impl State {
             }
             AgentEvent::Exited { .. } => {
                 tracked.working_since_ms = None;
+                tracked.unread.clear();
             }
             AgentEvent::RateLimit(limit) => {
                 let provider = tracked.provider.clone();
@@ -4135,7 +4227,9 @@ impl State {
         }
         // An architect that laid the work out ended its turn to be given its team, not to hand
         // anything over.
-        let mut handed_over = handed_over(&tracked.run) && !tracked.laid_out;
+        // Nor did one that stopped because it was held back from a nearly spent subscription.
+        let mut handed_over =
+            handed_over(&tracked.run) && !tracked.laid_out && tracked.held_back.is_none();
         if handed_over {
             handed_over = match tracked.run.plan.handed_over() {
                 Gate::Open => true,
@@ -5568,8 +5662,8 @@ impl State {
             }
             name if setup_tools::is_one(name) => self.setup_tool(caller, name, arguments),
             "add_feature" => self.add_feature(caller.card, arguments),
-            "update_feature" => self.update_feature(arguments),
-            "move_feature" => self.move_feature(caller.card, arguments),
+            "update_feature" => self.update_feature(caller, arguments),
+            "move_feature" => self.move_feature(caller, arguments),
             "message_feature" => self.message_feature(caller.card, arguments),
             other => ToolReply::error(format!("There is no tool named {other}.")),
         };
@@ -5579,11 +5673,12 @@ impl State {
     // ---------------------------------------------------------------- the board, as tools
 
     /// What a card's agents are doing, in a few words, and what they say they are on.
-    fn standing(&self, card: &Card) -> (&'static str, Option<String>) {
-        match self.runs.get(&card.id).map(|tracked| &tracked.run) {
+    fn standing(&self, card: &Card) -> (Cow<'static, str>, Option<String>) {
+        let tracked = self.runs.get(&card.id);
+        match tracked.map(|tracked| &tracked.run) {
             Some(run) if run.is_live() => {
                 let status = if !run.approvals.is_empty() {
-                    "waiting for the person to approve something"
+                    "waiting for the person to approve something".into()
                 } else if run.status == RunStatus::Working
                     || run
                         .tree
@@ -5592,15 +5687,21 @@ impl State {
                         .any(|node| node.state == NodeState::Working)
                 {
                     // A worker left running outlasts the architect's turn.
-                    "working"
+                    "working".into()
+                } else if let Some(provider) = tracked.and_then(|t| t.held_back.as_deref()) {
+                    format!(
+                        "held back while {} is nearly spent",
+                        self.label_of(provider)
+                    )
+                    .into()
                 } else {
-                    "waiting for the person"
+                    "waiting for the person".into()
                 };
                 let doing = run.tree.root().activity.clone().or(run.headline.clone());
                 (status, doing)
             }
-            _ if card.session.is_some() => ("stopped", None),
-            _ => ("not started", None),
+            _ if card.session.is_some() => ("stopped".into(), None),
+            _ => ("not started".into(), None),
         }
     }
 
@@ -5683,7 +5784,7 @@ impl State {
             .into_iter()
             .map(|shipped| json!({ "url": shipped.url, "what": shipped.label }))
             .collect();
-        let feature = json!({
+        let mut feature = json!({
             "feature": card.id.to_string(),
             "yours": card.id == caller,
             "title": card.title,
@@ -5698,6 +5799,14 @@ impl State {
             "goal": card.goal.as_ref().map(goals::listed),
             "shipped": shipped,
         });
+        if let Some(copy) = &card.copy {
+            let changing = own_copy::changed(copy);
+            feature["branch"] = json!(copy.branch);
+            feature["changing"] = json!(changing.iter().take(200).collect::<Vec<_>>());
+            if changing.len() > 200 {
+                feature["more"] = json!(changing.len() - 200);
+            }
+        }
         ToolReply::ok(serde_json::to_string_pretty(&feature).unwrap_or_default())
     }
 
@@ -5844,7 +5953,7 @@ impl State {
         }
     }
 
-    fn update_feature(&mut self, arguments: &Value) -> ToolReply {
+    fn update_feature(&mut self, caller: Caller, arguments: &Value) -> ToolReply {
         let card = match self.feature_named(arguments) {
             Ok(card) => card.clone(),
             Err(reply) => return reply,
@@ -5861,6 +5970,18 @@ impl State {
             return taken;
         }
         let rebriefed = description.is_some_and(|new| new != card.description.trim());
+        if rebriefed
+            && card.id != caller.card
+            && card.has_conversation()
+            && !caller.for_the_person()
+        {
+            return ToolReply::error(format!(
+                "\"{}\" has been started, and the person's brief of a started feature is theirs \
+                 to change. Nothing was changed. To tell its architect something, use \
+                 message_feature.",
+                card.title
+            ));
+        }
         let draft = CardDraft {
             // Only the person puts images in, so the ones there stay.
             images: card.images,
@@ -5874,7 +5995,10 @@ impl State {
         };
         self.board.edit(card.id, draft);
         self.board_dirty = true;
-        ToolReply::ok(if rebriefed && card.session.is_some() {
+        let who = self.who_is(caller);
+        ToolReply::ok(if rebriefed && self.rebriefed(card.id, &who) {
+            "Changed. Its agents at work were told the new description in full."
+        } else if rebriefed && card.session.is_some() {
             "Changed. Its agents were briefed with the description as it was and have not been \
              told of the change: tell them with message_feature if it matters to their work."
         } else {
@@ -5882,7 +6006,60 @@ impl State {
         })
     }
 
-    fn move_feature(&mut self, caller: u64, arguments: &Value) -> ToolReply {
+    /// Tell the architects of features whose description the person has stopped changing what
+    /// it says now, unless it is back to what they were last told.
+    fn rebrief_typed(&mut self) {
+        let typed: Vec<(u64, String)> = self
+            .runs
+            .iter()
+            .filter_map(|(id, tracked)| {
+                let (told, since) = tracked.rebrief.as_ref()?;
+                (since.elapsed() >= TYPED).then(|| (*id, told.clone()))
+            })
+            .collect();
+        for (id, told) in typed {
+            let same = self
+                .board
+                .card(id)
+                .is_some_and(|card| card.description.trim() == told.trim());
+            if let Some(tracked) = self.runs.get_mut(&id) {
+                tracked.rebrief = None;
+            }
+            if !same {
+                self.rebriefed(id, "the person");
+            }
+        }
+    }
+
+    /// Tell the agents at work on feature `id` that `who` changed its description, and what
+    /// it says now. Returns whether there were agents to tell.
+    fn rebriefed(&mut self, id: u64, who: &str) -> bool {
+        let Some(description) = self
+            .board
+            .card(id)
+            .map(|card| card.description.trim().to_owned())
+        else {
+            return false;
+        };
+        let Some(tracked) = self.runs.get_mut(&id) else {
+            return false;
+        };
+        let now = match description.is_empty() {
+            true => "It now has none.".to_owned(),
+            false => format!("It now reads, in full:\n\n{description}\n\n"),
+        };
+        tracked.dirty = true;
+        tracked.rebrief = None;
+        tracked.run.remind(
+            &format!(
+                "[Sent automatically by Arbor.] This feature's description was changed by {who}. \
+                 {now}The work is judged against it from here on: carry on with it in mind."
+            ),
+            &format!("Arbor told the architect that {who} changed the description."),
+        )
+    }
+
+    fn move_feature(&mut self, caller: Caller, arguments: &Value) -> ToolReply {
         let (id, title, from) = match self.feature_named(arguments) {
             Ok(card) => (card.id, card.title.clone(), card.column),
             Err(reply) => return reply,
@@ -5890,7 +6067,7 @@ impl State {
         let Ok(column) = serde_json::from_value::<Column>(arguments["column"].clone()) else {
             return ToolReply::error("The column is one of: backlog, in_progress, review, done.");
         };
-        if id == caller {
+        if id == caller.card {
             return ToolReply::error(
                 "That is your own feature. Arbor moves it as you work, and the person moves it \
                  when they have looked at what you did.",
@@ -5910,6 +6087,12 @@ impl State {
             return ToolReply::ok(format!("\"{title}\" is already there."));
         }
         let live = self.runs.get(&id).is_some_and(|t| t.run.is_live());
+        if live && matches!(column, Column::Done | Column::Backlog) && !caller.for_the_person() {
+            return ToolReply::error(format!(
+                "The agents of \"{title}\" are at work, and stopping them is for the person. \
+                 Nothing was moved. To reach its architect, use message_feature."
+            ));
+        }
         self.board.move_card(id, column, None);
         self.board_dirty = true;
         match column {
@@ -5982,6 +6165,9 @@ impl State {
         let sent = self.runs.get_mut(&id).is_some_and(|tracked| {
             tracked.dirty = true;
             tracked.quiet_since = None;
+            if tracked.run.status == RunStatus::Working {
+                tracked.unread.push((who.clone(), text.to_owned()));
+            }
             tracked.run.send_from_tools(&who, text)
         });
         if !sent {
@@ -6009,6 +6195,9 @@ impl State {
         let refuse = |reply: oneshot::Sender<ToolReply>, why: String| {
             let _ = reply.send(ToolReply::error(why));
         };
+        if let Some(why) = self.held_back(caller.card) {
+            return refuse(reply, why);
+        }
         let text = |name: &str| arguments[name].as_str().map(str::trim).unwrap_or_default();
         let (name, task) = (text("worker"), text("task"));
         if task.is_empty() {
@@ -6036,6 +6225,8 @@ impl State {
             .find(|worker| !name.is_empty() && worker.name.eq_ignore_ascii_case(name))
             .copied()
             .cloned();
+        // A worker of the team was handed the person's words with its instructions.
+        let of_the_team = named.is_some();
         let asked = text("provider");
         let role = match named {
             Some(role) => role,
@@ -6237,6 +6428,11 @@ impl State {
         // An agent of its own, set up as the worker: its model, its effort, its standing
         // instructions, and what the person lets this feature's agents do unasked.
         let mut standing = crate::raise::standing(&role.instructions);
+        let brief = card.brief();
+        if !of_the_team && card.is_feature() && !brief.is_empty() {
+            standing.push_str("\n\n");
+            standing.push_str(&agents::asked_for(&brief));
+        }
         // One the architect brought in may bring in helpers of its own, and is told so.
         let mut tool_servers = Vec::new();
         if depth < outside::DEEPEST {
@@ -6513,6 +6709,24 @@ impl State {
             ));
             return;
         }
+        // Told them once, it has them in front of it: the next call goes through.
+        let unread = self
+            .runs
+            .get_mut(&card)
+            .map(|tracked| std::mem::take(&mut tracked.unread))
+            .unwrap_or_default();
+        if !unread.is_empty() {
+            let said: Vec<String> = unread
+                .iter()
+                .map(|(who, text)| format!("From {who}:\n{text}"))
+                .collect();
+            let _ = reply.send(ToolReply::error(format!(
+                "Nothing was recorded. Messages arrived while you were working, and you have not \
+                 read them yet:\n\n{}\n\nTake them into account, then call note_shipped again.",
+                said.join("\n\n")
+            )));
+            return;
+        }
         let Some(cwd) = self
             .board
             .card(card)
@@ -6611,11 +6825,48 @@ impl State {
         if !problems.is_empty() {
             told.push_str(&format!("\n\nNot added:\n{}", problems.join("\n")));
         }
-        let _ = reply.send(if kept.is_empty() && !problems.is_empty() {
-            ToolReply::error(told)
-        } else {
-            ToolReply::ok(told)
-        });
+        if kept.is_empty() && !problems.is_empty() {
+            let _ = reply.send(ToolReply::error(told));
+            return;
+        }
+        for (other, title, files) in self.overlapping(card) {
+            told.push_str(&format!(
+                "\n\nFeature {other}, \"{title}\", is changing some of the same files: {}. \
+                 Merging both will need those reconciled; ask_session or message_feature \
+                 reaches its architect.",
+                some_files(&files)
+            ));
+        }
+        let _ = reply.send(ToolReply::ok(told));
+    }
+
+    /// The other features at work in copies of the same project as feature `id`'s that change
+    /// some of the same files: each with its id, its title and those files.
+    fn overlapping(&self, id: u64) -> Vec<(u64, String, Vec<String>)> {
+        let Some(copy) = self.board.card(id).and_then(|card| card.copy.as_ref()) else {
+            return Vec::new();
+        };
+        let mine = own_copy::changed(copy);
+        if mine.is_empty() {
+            return Vec::new();
+        }
+        self.board
+            .cards
+            .iter()
+            .filter(|other| other.id != id && other.archived.is_none())
+            .filter(|other| matches!(other.column, Column::InProgress | Column::Review))
+            .filter_map(|other| {
+                let theirs = other
+                    .copy
+                    .as_ref()
+                    .filter(|theirs| theirs.repo == copy.repo)?;
+                let shared: Vec<String> = own_copy::changed(theirs)
+                    .into_iter()
+                    .filter(|file| mine.contains(file))
+                    .collect();
+                (!shared.is_empty()).then(|| (other.id, other.title.clone(), shared))
+            })
+            .collect()
     }
 
     /// The other sessions an agent could ask, as the JSON it is shown.
@@ -6632,8 +6883,8 @@ impl State {
             })
             .map(|card| {
                 let (status, doing) = match self.standing(card) {
-                    ("stopped", _) => (
-                        "stopped, but it can still answer from its saved conversation",
+                    (status, _) if status == "stopped" => (
+                        "stopped, but it can still answer from its saved conversation".into(),
                         None,
                     ),
                     other => other,
@@ -7000,6 +7251,7 @@ impl State {
         saved.job = draft.job;
         // Whoever set it up, what it says and does now is as the person has it.
         saved.made_by = None;
+        saved.maker = None;
         self.refresh_due(id);
         self.board_dirty = true;
         self.schedules_dirty = true;
@@ -7694,6 +7946,8 @@ mod tests {
     mod moving_providers;
     mod scheduled_agents;
     mod setup_tools;
+    mod sharing;
+    mod together;
     mod watching;
     mod workflows;
 
@@ -9001,16 +9255,17 @@ mod tests {
         let cards = f.hub.snapshot().await.unwrap().cards;
         assert_eq!(cards[1].ticket, None);
 
+        // Its agents are at work, and stopping them is not another feature's to do.
         let done = call_tool(
             &agent,
             "move_feature",
             json!({ "feature": feature, "column": "done" }),
         )
         .await
-        .unwrap();
-        assert!(done.contains("done"), "{done}");
+        .unwrap_err();
+        assert!(done.contains("stopping them is for the person"), "{done}");
         let cards = f.hub.snapshot().await.unwrap().cards;
-        assert_eq!(cards[1].column, Column::Done);
+        assert_ne!(cards[1].column, Column::Done);
     }
 
     /// Switch the tools for programs outside on or off, and say how they are then reached.

@@ -562,6 +562,10 @@ impl State {
         };
         let who = maker.0.clone();
         let id = self.create_watch(draft, Some(maker))?;
+        let by = self.maker_of(caller);
+        if let Some(made) = self.board.watch_mut(id) {
+            made.maker = by;
+        }
         self.said_of_watch(id, &who, "Made as")
     }
 
@@ -602,6 +606,8 @@ impl State {
         arguments: &Value,
     ) -> Result<String, String> {
         let was = self.watch_named(arguments)?.clone();
+        let what = format!("The watch \"{}\"", was.name);
+        self.may_change(caller, &what, was.maker, was.made_by.as_deref())?;
         let maker = self.watch_maker(caller);
         let parts = [
             "name",
@@ -703,8 +709,15 @@ impl State {
         self.said_of_watch(was.id, &maker.0, "Changed")
     }
 
-    pub(super) fn remove_watch(&mut self, arguments: &Value) -> Result<String, String> {
-        let id = self.watch_named(arguments)?.id;
+    pub(super) fn remove_watch(
+        &mut self,
+        caller: Caller,
+        arguments: &Value,
+    ) -> Result<String, String> {
+        let watch = self.watch_named(arguments)?;
+        let id = watch.id;
+        let what = format!("The watch \"{}\"", watch.name);
+        self.may_change(caller, &what, watch.maker, watch.made_by.as_deref())?;
         self.delete_watch(id);
         Ok("Removed, with its log and what it remembered.".to_owned())
     }

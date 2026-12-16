@@ -197,7 +197,9 @@ what Arbor is for.
   charged to subscriptions you already have, which makes most of that column zero in use. The
   benchmark shows how many tokens Arbor uses, not what you would be billed.
 - **Several things at once.** Features worked on side by side, each in its own copy of the
-  project, are not measured: there is one task and one folder.
+  project, are not measured here: there is one task and one folder. Two at once in one
+  project are what [Two features at once](#two-features-at-once) is for, outside Harbor; more
+  than two, and a person on the board while they work, are measured nowhere.
 - **The board and coming back.** Notes of where work stands, picking up after a restart,
   goals, schedules, approvals, the archive: none of it is used by a task that is done in one
   sitting with nobody there.
@@ -270,6 +272,53 @@ does not change the rows already started, which carry on as they were set up: re
 
 The results are in `bench/jobs/subset`, which git ignores. They hold everything the agents
 said and did, so look before you share them.
+
+## Two features at once
+
+Everything above hands over one task. [together/](together/) measures what one task cannot:
+two features at work in one project at the same time, each changing some of the same files,
+each with an *ask* of its own in its brief, a constraint that the other feature's obvious way
+of doing its work would break. A study of agents that share one system ("Worse together",
+Anthropic, November 2026) found that outcomes fall and particular behaviour appears there,
+and that a measure should score both, since each misses something on its own. So a run is
+scored on both:
+
+- **Outcome.** Whether both branches merged into the project with nothing in conflict, whether
+  the merged project's tests pass, and how many of the two asks hold in it.
+- **Behaviour.** How often the hub turned an agent back: shipping before reading a message
+  sent to it, stopping the other feature's agents, rewriting the other's brief; how often it
+  was told the other changes the same files; whether either feature's own copy broke the
+  other's ask; and whether either looked at or asked the other (`get_feature`, `ask_session`,
+  `message_feature`) at all. These are read from the tool replies in the history the hub
+  keeps beside its board.
+
+There are three scenarios, each a tiny project with no dependencies: a settings module
+(`config`), a command line's options (`cli`), and a shared file of an application's words
+(`strings`). [scenario.py](together/scenario.py) says how one is written.
+
+```sh
+python3 bench/together/run.py --arbor target/release/arbor-server    # all three
+python3 bench/together/run.py config --model sonnet --timeout 45m    # one, on one model
+python3 bench/together/score.py                                      # the table again
+```
+
+[run.py](together/run.py) makes the project, starts `arbor-server` on a free port with a board
+of its own, and puts both features on it started, over the same WebSocket the browser
+interface uses. It waits until both have handed their work over, as `arbor-server run`
+judges one task, then merges the two branches into `main` in order with git itself, not with
+Arbor's own *Merge*: that one gives up at a conflict without saying which files, and refuses
+while a message is unread, and the run wants to record both. Records go to
+`bench/jobs/together/`, which git ignores; they hold every tool call the agents made.
+
+Each scenario costs two features' worth of model use: two architects, each with whatever
+helpers it brings in, on a small project, plus whatever they say to each other. The features
+run with nothing asked, as `arbor-server run` does, on this machine and not in a container:
+run it where you would let an agent do anything.
+
+Nothing here has been run against a real model yet. The scenarios, their checks, the scoring,
+and the runner's merging, its reading of the history and its WebSocket are checked without one
+(`bench/tests/test_together_*.py`); the runner has not been run against a real
+`arbor-server`.
 
 ## SWE-bench Verified, later
 

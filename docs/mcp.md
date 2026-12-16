@@ -90,14 +90,14 @@ these tools, with nothing to set up, and uses them without asking:
 
 | Tool | What it does |
 | --- | --- |
-| `list_features`, `get_feature` | Read the board: each feature's column, what its agents are doing, its folder, its ticket, where its work stands, what it shipped. |
+| `list_features`, `get_feature` | Read the board: each feature's column, what its agents are doing, its folder, its ticket, where its work stands, what it shipped. For a feature in its own copy of the project, `get_feature` also gives its branch and, under `changing`, the files its work changes so far. |
 | `add_feature` | Put a feature on the board, in the backlog, or started straight away when asked to. It can name the [workflow](workflows.md) the feature follows, and agents from the library for its team. |
-| `update_feature` | Change a feature's title, description or ticket. |
+| `update_feature` | Change a feature's title, description or ticket. A feature's agents at work are told a new description in full: at once when an agent changes it, and once you have stopped typing when you do. |
 | `move_feature` | Move a feature between columns, as dragging does: out of the backlog starts its agents, to done or back to the backlog stops them. |
 | `message_feature` | Say something to another feature's architect, in its own conversation. |
 | `list_sessions`, `ask_session` | Ask another session a question: see above. |
 | `lay_out_work` | For an architect that was given no team only: set its own feature a team with stages, by one of your workflows or of its own design, and go on as that team in the same conversation. |
-| `note_progress`, `note_shipped` | Keep the feature's own note of where its work stands, and links to what it shipped. |
+| `note_progress`, `note_shipped` | Keep the feature's own note of where its work stands, and links to what it shipped. `note_shipped` is refused once if messages reached the architect while it was working that it has not read yet: the refusal gives them in full, and the next call goes through. Its answer names any other feature at work that changes some of the same files. |
 | `goal_status` | Say that the feature's [goal](goals.md) is met, with what shows it, or that it cannot be gone on with without you. |
 | `list_models` | What agents can run on here: each provider, whether it is ready, its models and the effort levels each takes. And the [local models](local-models.md) you set up: what each is called, how much it can be trusted with, what you said it is for, and whether it is ready. |
 | `list_agents`, `add_agent`, `update_agent`, `remove_agent` | The library of agents: design one (what it is for, its instructions, the provider, model and effort it runs on, or the local model, whether it wraps the work up or joins every feature), change it, or take it out. |
@@ -131,13 +131,25 @@ worker, `"runs_on"`) with the local model's name as `"model"`. See
   provider with the same permissions as the one that added it. A copy made to answer a
   question can read the board, the library, the workflows and the schedules, and change
   nothing.
+- **What an agent may not do to another's work.** A feature's agents, and the agents a
+  schedule or a watch runs, may not stop another feature's agents at work (by moving it to
+  done or back to the backlog), nor change the description of another feature that has been
+  started: that brief is yours. They may still retitle it, move one that is not running, and
+  shape a feature nobody has started; `message_feature` reaches the architect of one that is.
+  Nor may they change or delete an agent, workflow, schedule or watch they did not set up
+  themselves: one you made, or another feature's. What a schedule's or a watch's agent sets up
+  stays that schedule's or watch's own from one run to the next. Anything set up before Arbor
+  kept who set it up counts as yours. Nor may they remove an agent or a workflow that something
+  not their own relies on: a schedule or a watch that runs it, another feature's team, or a
+  workflow that uses it, since removing it would delete or change those. A chat and a program
+  outside Arbor act for you, and are not held to this.
 - **Schedules an agent makes.** A scheduled agent works with nobody there to ask, so what it
   may do without asking is part of the schedule. Left unsaid, that is what its maker may do
   itself. A schedule that asks for more is still made, but switched off: you are told, it
   shows under *Schedules* with what it would be allowed, and it runs only once you switch it
   on. Its maker cannot switch it on, run it, or change its task. The same holds for any
-  schedule that may do more than the agent calling: it can still change the agent or the
-  workflow such a schedule runs, but when it changes what that agent is told or runs on, or
+  schedule that may do more than the agent calling: it can still change an agent or a
+  workflow it set up itself that such a schedule runs, but when it changes what that agent is told or runs on, or
   the team the workflow lays out, the schedule is switched off and you are told, and it runs
   again only once you switch it on. A program
   outside Arbor counts as *Ask first*, the least an agent is
