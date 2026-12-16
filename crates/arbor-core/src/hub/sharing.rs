@@ -6,13 +6,25 @@
 //! Who goes first is worked out again every time the application sends out what changed, so
 //! that limits read, a turn over, a run ended and a card moved to another column or provider
 //! are all acted on. Once the subscription is out altogether, what a usage limit always
-//! brings takes over, and a feature held back from it is not told to carry on into it.
+//! brings takes over for the features cut off by it, and one held back from it stays held
+//! until the subscription has room again.
 
 use super::setup_tools::at;
 use super::{Column, NoticeLevel, RunStatus, State, Switch, now_ms};
+use std::time::Duration;
+use tokio::time::Instant;
 
 /// How much of a subscription's general limit is used before it counts as nearly spent.
 pub(super) const NEARLY_SPENT: f64 = 0.9;
+
+/// How long a feature held back has not had to wait before it is told to carry on. The one
+/// ahead of it is idle for a moment whenever it is between turns, or has just been told
+/// something and not yet started on it, and keeps its place through that.
+pub(super) const SETTLED: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(10)
+};
 
 impl State {
     /// How much of `provider`'s general limit is used, and until when in milliseconds if it
@@ -78,33 +90,46 @@ impl State {
             .filter_map(|(id, tracked)| tracked.held_back.clone().map(|from| (*id, from)))
             .collect();
         for (id, provider) in held {
-            let full = self.full_until(&provider, now).is_some();
-            let waits = !full && self.nearly_spent(&provider, now).is_some() && {
-                let sharing = self.sharing(&provider);
-                sharing.contains(&id) && sharing[0] != id
-            };
-            if waits {
-                continue;
-            }
-            let in_progress = self
-                .board
-                .card(id)
-                .is_some_and(|card| card.column == Column::InProgress);
+            // Still out altogether, it is held until the limit has reset.
+            let waits = self.full_until(&provider, now).is_some()
+                || (self.nearly_spent(&provider, now).is_some() && {
+                    let sharing = self.sharing(&provider);
+                    sharing.contains(&id) && sharing[0] != id
+                });
+            let stays = self.board.card(id).is_some_and(|card| {
+                card.column == Column::InProgress && card.team.provider == provider
+            });
             let label = self.label_of(&provider);
             let Some(tracked) = self.runs.get_mut(&id) else {
                 continue;
             };
-            tracked.held_back = None;
-            tracked.dirty = true;
-            // Not into a limit that is out, nor for a feature the person has moved elsewhere.
-            if !full && in_progress && tracked.switch == Switch::No {
-                tracked.run.remind(
-                    &carry_on(&label),
-                    &format!(
-                        "Arbor told the architect to carry on, now that {label} has room for it."
-                    ),
-                );
+            // Moved elsewhere by the person, or to another provider: it is no longer waiting
+            // on this one, and is not told anything of it.
+            if !stays || tracked.switch != Switch::No || !tracked.run.is_live() {
+                tracked.held_back = None;
+                tracked.free_since = None;
+                tracked.dirty = true;
+                continue;
             }
+            if waits {
+                tracked.free_since = None;
+                continue;
+            }
+            if tracked
+                .free_since
+                .get_or_insert_with(Instant::now)
+                .elapsed()
+                < SETTLED
+            {
+                continue;
+            }
+            tracked.held_back = None;
+            tracked.free_since = None;
+            tracked.dirty = true;
+            tracked.run.remind(
+                &carry_on(&label),
+                &format!("Arbor told the architect to carry on, now that {label} has room for it."),
+            );
         }
 
         let providers: Vec<String> = self.usage.iter().map(|u| u.provider.clone()).collect();

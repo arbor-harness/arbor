@@ -1930,6 +1930,9 @@ struct Tracked {
     /// ahead of it on the board, until it is told to carry on: see [`sharing`]. Not kept
     /// across a restart of the application.
     held_back: Option<String>,
+    /// Since when such a feature has not had to wait, for as far as has been seen: it is told
+    /// to carry on once that has lasted. See [`sharing::SETTLED`].
+    free_since: Option<Instant>,
 }
 
 impl Tracked {
@@ -1956,6 +1959,7 @@ impl Tracked {
             unread: Vec::new(),
             rebrief: None,
             held_back: None,
+            free_since: None,
         }
     }
 

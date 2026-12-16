@@ -2,6 +2,7 @@
 //! on the board, and the others wait until they are told to carry on.
 
 use super::*;
+use crate::hub::sharing::SETTLED;
 
 impl Fixture {
     /// Create a feature described as `description`, and return it once its architect is at
@@ -207,4 +208,111 @@ async fn a_chat_is_never_held_back() {
     for card in [chat, search] {
         assert!(!noticed(&f.root_entries(card).await, PAUSED));
     }
+}
+
+impl Fixture {
+    /// Create a feature whose architect never finishes anything it is told, and wait until it
+    /// is at work.
+    async fn stuck(&mut self, title: &str) -> u64 {
+        self.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                team: TeamDesign {
+                    architect_instructions: Some("This never finishes.".into()),
+                    ..TeamDesign::default()
+                },
+                ..draft(title)
+            },
+            start: true,
+        });
+        let id = self
+            .next(|change| match change {
+                Change::Board { cards } => cards.iter().find(|c| c.title == title).map(|c| c.id),
+                _ => None,
+            })
+            .await;
+        self.next(|change| match change {
+            Change::Run { card, run } if *card == id && run.status == RunStatus::Working => {
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+        id
+    }
+}
+
+#[tokio::test]
+async fn a_feature_ahead_keeps_its_place_between_one_turn_and_the_next() {
+    let mut f = fixture();
+    let checkout = f.finished("Checkout").await.id;
+    f.hub.command(Command::MoveCard {
+        id: checkout,
+        column: Column::InProgress,
+        position: Some(0),
+    });
+    // Its agent at work again, as when Arbor tells it something at the end of a turn.
+    let say = |event: AgentEvent| {
+        let _ = f.hub.messages.send(Message::Agent {
+            card: checkout,
+            generation: 1,
+            event,
+        });
+    };
+    say(AgentEvent::TurnStarted);
+    let (search, _) = f.working("Search", "This never finishes.").await;
+    f.used(0.92).await;
+    f.told_soon(search, PAUSED).await;
+
+    // Between that turn and the next it is idle for a moment, and keeps its place.
+    let say = |event: AgentEvent| {
+        let _ = f.hub.messages.send(Message::Agent {
+            card: checkout,
+            generation: 1,
+            event,
+        });
+    };
+    say(AgentEvent::TurnFinished(TurnSummary {
+        outcome: TurnOutcome::Failed("Stopped to be told something.".into()),
+        duration_ms: Some(1),
+        session_cost_usd: None,
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_read_tokens: 0,
+    }));
+    tokio::time::sleep(SETTLED / 3).await;
+    say(AgentEvent::TurnStarted);
+    tokio::time::sleep(SETTLED * 3).await;
+    assert!(!noticed(&f.root_entries(search).await, CARRIED_ON));
+}
+
+#[tokio::test]
+async fn of_two_held_back_only_the_next_on_the_board_carries_on_when_the_first_stops() {
+    let mut f = fixture();
+    let checkout = f.stuck("Checkout").await;
+    let search = f.stuck("Search").await;
+    let filters = f.stuck("Filters").await;
+    f.used(0.92).await;
+    f.told_soon(search, PAUSED).await;
+    f.told_soon(filters, PAUSED).await;
+
+    f.hub.command(Command::StopCard { id: checkout });
+    f.told_soon(search, CARRIED_ON).await;
+    tokio::time::sleep(SETTLED * 3).await;
+    assert!(!noticed(&f.root_entries(filters).await, CARRIED_ON));
+}
+
+#[tokio::test]
+async fn a_feature_held_back_waits_out_a_spent_subscription_and_carries_on_after_it() {
+    let mut f = fixture();
+    f.working("Checkout", "This never finishes.").await;
+    let (search, _) = f.working("Search", "This never finishes.").await;
+    f.used(0.92).await;
+    f.told_soon(search, PAUSED).await;
+
+    f.used(1.0).await;
+    tokio::time::sleep(SETTLED * 3).await;
+    assert!(!noticed(&f.root_entries(search).await, CARRIED_ON));
+
+    f.used(0.2).await;
+    f.told_soon(search, CARRIED_ON).await;
 }
