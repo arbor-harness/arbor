@@ -82,9 +82,13 @@ comes first in the *In progress* column. Each of the others is asked to finish t
 on, commit it, note where the work stands and stop there, without starting new helpers, and
 you are told which features were asked and which goes first. To change which goes first, move
 its card up the column. A feature asked to stop is told to carry on from where it stopped
-once the limit has reset or the features ahead of it are done. Anything you say to it in the
-meantime reaches it as usual. If the limit runs out altogether, Arbor moves the features cut
-off by it to another model or provider that has room, as it always does.
+once the limit has reset or the features ahead of it are done, and has stayed so for ten
+seconds: a feature ahead that is only between one turn and the next keeps its place. Anything
+you say to it in the meantime reaches it as usual. If the limit runs out altogether, Arbor
+moves the features cut off by it to another model or provider that has room, as it always
+does, and a feature that was asked to stop stays stopped until the limit has room again, then
+is told to carry on. Moving its card out of *In progress*, or to another provider, lets it go
+without a word.
 
 ## Arbor's own tools
 

@@ -92,7 +92,7 @@ these tools, with nothing to set up, and uses them without asking:
 | --- | --- |
 | `list_features`, `get_feature` | Read the board: each feature's column, what its agents are doing, its folder, its ticket, where its work stands, what it shipped. For a feature in its own copy of the project, `get_feature` also gives its branch and, under `changing`, the files its work changes so far. |
 | `add_feature` | Put a feature on the board, in the backlog, or started straight away when asked to. It can name the [workflow](workflows.md) the feature follows, and agents from the library for its team. |
-| `update_feature` | Change a feature's title, description or ticket. A feature's agents at work are told a new description in full. |
+| `update_feature` | Change a feature's title, description or ticket. A feature's agents at work are told a new description in full: at once when an agent changes it, and once you have stopped typing when you do. |
 | `move_feature` | Move a feature between columns, as dragging does: out of the backlog starts its agents, to done or back to the backlog stops them. |
 | `message_feature` | Say something to another feature's architect, in its own conversation. |
 | `list_sessions`, `ask_session` | Ask another session a question: see above. |
@@ -137,8 +137,12 @@ worker, `"runs_on"`) with the local model's name as `"model"`. See
   started: that brief is yours. They may still retitle it, move one that is not running, and
   shape a feature nobody has started; `message_feature` reaches the architect of one that is.
   Nor may they change or delete an agent, workflow, schedule or watch they did not set up
-  themselves: one you made, or another feature's. A chat and a program outside Arbor act for
-  you, and are not held to this.
+  themselves: one you made, or another feature's. What a schedule's or a watch's agent sets up
+  stays that schedule's or watch's own from one run to the next. Anything set up before Arbor
+  kept who set it up counts as yours. Nor may they remove an agent or a workflow that something
+  not their own relies on: a schedule or a watch that runs it, another feature's team, or a
+  workflow that uses it, since removing it would delete or change those. A chat and a program
+  outside Arbor act for you, and are not held to this.
 - **Schedules an agent makes.** A scheduled agent works with nobody there to ask, so what it
   may do without asking is part of the schedule. Left unsaid, that is what its maker may do
   itself. A schedule that asks for more is still made, but switched off: you are told, it
