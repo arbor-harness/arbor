@@ -19,7 +19,7 @@ import { projectOf, projectsOf } from '../projects';
 import { LOCAL, planLine, shortLead } from '../team';
 import { useStore } from '../store';
 import { COLUMNS, type Card, type Column, type RunView } from '../types';
-import { Button, ToneDot, runTone, toneLabel, workingLine } from './ui';
+import { Button, ToneDot, backgroundLine, runTone, toneLabel, workingLine } from './ui';
 
 export function Board() {
   const cards = useStore((s) => s.cards);
@@ -206,9 +206,11 @@ function CardFace({ card, run, now, lifted }: { card: Card; run: RunView | undef
               ? `Approve ${run.approvals[0].tool}?`
               : tone === 'working'
                 ? workingLine(run)
-                : tone === 'interrupted'
-                  ? 'Cut off when Arbor closed'
-                  : (run.headline ?? (card.column === 'done' && tone === 'ended' ? 'Done' : toneLabel(tone)))}
+                : tone === 'background'
+                  ? backgroundLine(run)
+                  : tone === 'interrupted'
+                    ? 'Cut off when Arbor closed'
+                    : (run.headline ?? (card.column === 'done' && tone === 'ended' ? 'Done' : toneLabel(tone)))}
           </span>
         </div>
       )}

@@ -7,7 +7,7 @@ import type { Card, Column } from '../types';
 import { inOrder } from '../team';
 import { Computers } from './Phone';
 import { useSettings } from './Settings';
-import { Rename, ToneDot, renameCard, runTone, workingLine } from './ui';
+import { Rename, ToneDot, backgroundLine, renameCard, runTone, workingLine } from './ui';
 
 // Where a session sits in the list, by the column its card is in. A card moves to Review by
 // itself once its agents hand the work back.
@@ -214,9 +214,11 @@ export function Sidebar() {
               ? `Approve ${run.approvals[0].tool}?`
               : tone === 'working'
                 ? workingLine(run)
-                : tone === 'interrupted'
-                  ? 'Cut off when Arbor closed. Continue?'
-                  : (run.headline ?? (tone === 'ended' ? (done ? 'Done' : 'Stopped') : 'Waiting for you'));
+                : tone === 'background'
+                  ? backgroundLine(run)
+                  : tone === 'interrupted'
+                    ? 'Cut off when Arbor closed. Continue?'
+                    : (run.headline ?? (tone === 'ended' ? (done ? 'Done' : 'Stopped') : 'Waiting for you'));
           const active = (view.kind === 'chat' || view.kind === 'feature') && view.kind === (card.chat ? 'chat' : 'feature') && view.card === card.id;
           if (renaming === card.id)
             return (

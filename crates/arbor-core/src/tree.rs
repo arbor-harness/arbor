@@ -287,6 +287,8 @@ impl AgentTree {
             }
             AgentEvent::TurnStarted => self.nodes[ROOT].state = NodeState::Working,
             AgentEvent::Activity(activity) => self.nodes[ROOT].activity = activity.clone(),
+            // Of the session as a whole, which keeps them.
+            AgentEvent::Background(_) | AgentEvent::Wakeup(_) => {}
             AgentEvent::TurnFinished(_) => {
                 let root = &mut self.nodes[ROOT];
                 root.state = NodeState::Idle;

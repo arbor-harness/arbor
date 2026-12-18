@@ -589,6 +589,15 @@ body.is-resizing-rows {
 .dot-waiting {
   background: var(--green);
 }
+.dot-background {
+  background: var(--accent);
+  animation: pulse 1.6s ease-in-out infinite alternate;
+}
+@keyframes pulse {
+  to {
+    opacity: 0.3;
+  }
+}
 .dot-failed {
   background: var(--red);
 }
@@ -700,6 +709,7 @@ body.is-resizing-rows {
   text-overflow: ellipsis;
 }
 .chip-in_progress,
+.chip-background,
 .chip-working {
   color: var(--accent);
   border-color: rgba(124, 156, 255, 0.3);

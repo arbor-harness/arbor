@@ -44,6 +44,9 @@ pub(crate) struct Decoder {
     pending: HashMap<String, Value>,
     /// Sub-agents announced so far, keyed by the tool call that started them.
     subagents: HashMap<String, Subagent>,
+    /// Calls asking to be woken later that have not been answered: the call -> in how many
+    /// seconds, or `None` to call it off.
+    wakeups: HashMap<String, Option<u64>>,
     /// Claude Code's task id for a sub-agent -> the tool call that started it.
     task_owners: HashMap<String, String>,
     /// Changes of model or effort the CLI was asked for and has not answered: request id ->
@@ -338,6 +341,17 @@ impl Decoder {
                     "Waiting for the model to answer{why}{tries}"
                 ))));
             }
+            // Everything left running behind the turns. Sub-agents are shown as agents.
+            "background_tasks_changed" => {
+                let tasks = v["tasks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|task| str_of(&task["task_type"]) != "local_agent")
+                    .map(|task| owned(&task["description"]).unwrap_or_else(|| "a command".into()))
+                    .collect();
+                out.events.push(AgentEvent::Background(tasks));
+            }
             // The lifecycle of a sub-agent, which Claude Code calls a task.
             "task_started" => {
                 if str_of(&v["task_type"]) != "local_agent" {
@@ -542,6 +556,11 @@ impl Decoder {
                         }
                     });
                     let background = input["run_in_background"].as_bool().unwrap_or(false);
+                    if name == "ScheduleWakeup" && parent.is_none() {
+                        let stop = input["stop"].as_bool().unwrap_or(false);
+                        let secs = input["delaySeconds"].as_u64().filter(|_| !stop);
+                        self.wakeups.insert(id.to_owned(), secs);
+                    }
                     out.events.push(AgentEvent::ToolCall {
                         id: id.to_owned(),
                         name: shown,
@@ -598,6 +617,18 @@ impl Decoder {
                 continue;
             };
             let is_error = block["is_error"].as_bool().unwrap_or(false);
+            if let Some(asked) = self.wakeups.remove(id)
+                && !is_error
+            {
+                // The CLI says when it will really be, which is not always what was asked.
+                let said = flatten_content(&block["content"]);
+                let told = said
+                    .split_once("(in ")
+                    .and_then(|(_, rest)| rest.split_once("s)"))
+                    .and_then(|(secs, _)| secs.parse().ok());
+                out.events
+                    .push(AgentEvent::Wakeup(asked.map(|secs| told.unwrap_or(secs))));
+            }
             out.events.push(AgentEvent::ToolResult {
                 id: id.to_owned(),
                 output: clip(flatten_content(&block["content"])),
@@ -1504,6 +1535,62 @@ mod tests {
             json!({ "type": "result", "subtype": "success", "is_error": false }),
         ]);
         assert_eq!(outcomes(&out), [("a1", SubagentOutcome::Completed)]);
+    }
+
+    #[test]
+    fn what_is_left_running_behind_a_turn_is_said() {
+        let (_, out) = decode(&[
+            json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": [
+                { "task_id": "t1", "task_type": "local_bash", "description": "Watch the build" },
+                { "task_id": "t2", "task_type": "local_agent", "description": "Review" },
+            ] }),
+            json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": [] }),
+        ]);
+        assert_eq!(
+            out.events,
+            [
+                AgentEvent::Background(vec!["Watch the build".into()]),
+                AgentEvent::Background(vec![]),
+            ]
+        );
+    }
+
+    #[test]
+    fn asking_to_be_woken_later_is_said_once_the_cli_agrees() {
+        let wake = |id: &str, input: Value| {
+            json!({ "type": "assistant", "message": { "id": id, "content": [
+                { "type": "tool_use", "id": id, "name": "ScheduleWakeup", "input": input },
+            ] } })
+        };
+        let answer = |id: &str, text: &str| {
+            json!({ "type": "user", "message": { "content": [
+                { "type": "tool_result", "tool_use_id": id, "content": text },
+            ] } })
+        };
+        let (_, out) = decode(&[
+            wake("w1", json!({ "delaySeconds": 60 })),
+            answer(
+                "w1",
+                "Next wakeup scheduled for 09:35:00 (in 75s). Then end the turn.",
+            ),
+            wake("w2", json!({ "delaySeconds": 600 })),
+            answer("w2", "Scheduled."),
+            wake("w3", json!({ "stop": true })),
+            answer("w3", "Loop ended."),
+        ]);
+        let woken: Vec<_> = out
+            .events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::Wakeup(_)))
+            .collect();
+        assert_eq!(
+            woken,
+            [
+                &AgentEvent::Wakeup(Some(75)),
+                &AgentEvent::Wakeup(Some(600)),
+                &AgentEvent::Wakeup(None),
+            ]
+        );
     }
 
     #[test]

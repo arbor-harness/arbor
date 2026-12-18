@@ -36,6 +36,8 @@ pub struct Run {
     pub info: Option<SessionInfo>,
     /// The agent's own summary of where its last turn ended up.
     pub headline: Option<String>,
+    /// What the agent has left running behind its turns, each by its description.
+    pub background: Vec<String>,
     /// Permission requests the session is blocked on, oldest first.
     pub approvals: VecDeque<PermissionRequest>,
     pub rate_limit: Option<RateLimit>,
@@ -124,6 +126,7 @@ impl Run {
             status: RunStatus::Idle,
             info: None,
             headline: None,
+            background: Vec::new(),
             approvals: VecDeque::new(),
             rate_limit: None,
             last_turn: None,
@@ -611,6 +614,7 @@ impl Run {
                 self.headline = None;
             }
             AgentEvent::Headline { text, .. } => self.headline = Some(text),
+            AgentEvent::Background(tasks) => self.background = tasks,
             AgentEvent::PermissionRequest(request) => self.approvals.push_back(request),
             AgentEvent::PermissionCancelled { id } => self.approvals.retain(|r| r.id != id),
             AgentEvent::RateLimit(limit) => self.rate_limit = Some(limit),
@@ -622,6 +626,7 @@ impl Run {
             AgentEvent::Exited { .. } => {
                 self.status = RunStatus::Ended;
                 self.working_since = None;
+                self.background.clear();
                 self.approvals.clear();
                 self.control = None;
             }
