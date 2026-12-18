@@ -50,6 +50,12 @@ pub enum AgentEvent {
     PermissionCancelled { id: String },
     /// Short description of what the agent is doing right now; `None` clears it.
     Activity(Option<String>),
+    /// What the agent has left running behind its turns, such as a command or a watch on
+    /// one, each by its description. All of it, every time it changes.
+    Background(Vec<String>),
+    /// The agent asked to be woken in this many seconds to look at something again. `None`
+    /// when it called that off.
+    Wakeup(Option<u64>),
     /// The agent's own one-line summary of where a turn ended up.
     Headline {
         text: String,

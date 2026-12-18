@@ -599,6 +599,10 @@ export interface RunView {
   /** Whether there is an agent process to talk to. */
   live: boolean;
   working_since_ms: number | null;
+  /** What the agents left running behind their turns, such as a watch, each by its description. */
+  background: string[];
+  /** When the architect asked to be woken to look at something again. */
+  wakes_ms: number | null;
   info: SessionInfo | null;
   headline: string | null;
   last_turn: TurnSummary | null;

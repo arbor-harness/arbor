@@ -386,6 +386,8 @@ pub fn seen_as(worker: &str, event: AgentEvent) -> Option<AgentEvent> {
         // Its turns, its process, its provider's limits and its headline are not the
         // session's: the session has one architect, and it is not this agent.
         AgentEvent::Activity(None)
+        | AgentEvent::Background(_)
+        | AgentEvent::Wakeup(_)
         | AgentEvent::TurnStarted
         | AgentEvent::Exited { .. }
         | AgentEvent::RateLimit(_)

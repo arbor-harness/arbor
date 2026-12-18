@@ -69,9 +69,11 @@ impl Record {
     /// what an agent is doing this second, how much of a subscription is used.
     pub fn of(event: &AgentEvent) -> Option<Self> {
         match event {
-            AgentEvent::TextDelta { .. } | AgentEvent::Activity(_) | AgentEvent::RateLimit(_) => {
-                None
-            }
+            AgentEvent::TextDelta { .. }
+            | AgentEvent::Activity(_)
+            | AgentEvent::Background(_)
+            | AgentEvent::Wakeup(_)
+            | AgentEvent::RateLimit(_) => None,
             // A sub-agent's passing activity is of the moment; what it has used so far is not.
             AgentEvent::SubagentProgress {
                 tokens: None,

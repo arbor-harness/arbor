@@ -91,7 +91,7 @@ function History({ chats, current }: { chats: Card[]; current: number | undefine
             <h2>{name}</h2>
             {among.map((c) => {
               const run = runs[c.id];
-              const busy = run?.live && (run.status === 'working' || run.approvals.length > 0);
+              const busy = run?.live && (run.status === 'working' || run.approvals.length > 0 || run.background.length > 0 || run.wakes_ms !== null);
               return (
                 <button type="button" key={c.id} className={`chat-row ${c.id === current ? 'is-active' : ''}`} title={`${c.title}\n${new Date(lastSaid(c)).toLocaleString()}`} onClick={() => open({ kind: 'chat', card: c.id })}>
                   {busy ? <ToneDot tone={runTone(run)} /> : unread.includes(c.id) ? <span className="nav-unread" title="Answered since you last looked" /> : null}

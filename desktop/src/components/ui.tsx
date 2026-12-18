@@ -44,7 +44,7 @@ export function Chip({ children, tone, title }: { children: ReactNode; tone?: st
 }
 
 /** What a session as a whole is doing, as one of a few states worth telling apart at a glance. */
-export type Tone = 'approval' | 'working' | 'waiting' | 'failed' | 'interrupted' | 'ended' | 'none';
+export type Tone = 'approval' | 'working' | 'background' | 'waiting' | 'failed' | 'interrupted' | 'ended' | 'none';
 
 /**
  * How many of a session's agents are at work. A worker started in the background outlasts the
@@ -68,6 +68,9 @@ export function runTone(run: RunView | undefined, done = false): Tone {
   // closed after they finished, left what they handed over waiting just the same.
   if (run.status === 'ended' && run.stopped) return 'ended';
   if (run.last_turn?.outcome.status === 'failed') return 'failed';
+  // Its turn is over, but it left something running or will look again by itself: the next
+  // move is not the person's.
+  if (run.live && (run.background.length > 0 || run.wakes_ms !== null)) return 'background';
   // Agents that are there and have yet to take a turn are waiting to be told something.
   if (run.last_turn || run.live) return 'waiting';
   return run.status === 'ended' ? 'ended' : 'none';
@@ -79,6 +82,8 @@ export function toneLabel(tone: Tone): string {
       return 'Needs your approval';
     case 'working':
       return 'Working';
+    case 'background':
+      return 'Running in the background';
     case 'waiting':
       return 'Waiting for you';
     case 'failed':
@@ -98,6 +103,14 @@ export function workingLine(run: RunView): string {
   // The architect has ended its turn and is waiting for workers it left running.
   if (run.status !== 'working') return busy.length === 1 ? `${busy[0].title} still working` : `${busy.length} agents still working`;
   return run.nodes[0]?.activity ?? (busy.length > 1 ? `${busy.length} agents working` : 'Working');
+}
+
+/** What a session whose turn is over is still waiting on by itself, in a line. */
+export function backgroundLine(run: RunView): string {
+  if (run.background.length === 1) return `Watching: ${run.background[0]}`;
+  if (run.background.length > 1) return `${run.background.length} things running in the background`;
+  if (run.wakes_ms === null) return toneLabel('background');
+  return `Checks again at ${new Date(run.wakes_ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
 }
 
 export function ToneDot({ tone }: { tone: Tone }) {

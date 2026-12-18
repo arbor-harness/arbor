@@ -24,7 +24,7 @@ import { SpendTab } from './Spend';
 import { SessionToldDialog } from './SystemPrompt';
 import { Terminal } from './Terminal';
 import { TreeSplitter, useTreeSplit } from './TreeSplit';
-import { Button, Chip, Field, NodeMark, Rename, Spinner, ToneDot, busyAgents, copyText, runTone, toneLabel, useNarrow } from './ui';
+import { Button, Chip, Field, NodeMark, Rename, Spinner, ToneDot, backgroundLine, busyAgents, copyText, runTone, toneLabel, useNarrow } from './ui';
 
 type Tab = 'activity' | 'changes' | 'notes' | 'spend' | 'goal' | 'design';
 
@@ -163,9 +163,9 @@ export function Feature({ card }: { card: Card }) {
               </Chip>
             )}
             {run && (
-              <Chip tone={tone}>
+              <Chip tone={tone} title={tone === 'background' ? run.background.join('\n') || undefined : undefined}>
                 <ToneDot tone={tone} />
-                {toneLabel(tone)}
+                {tone === 'background' ? backgroundLine(run) : toneLabel(tone)}
               </Chip>
             )}
             <Chip title={card.cwd}>

@@ -246,6 +246,8 @@ impl Transcript {
             AgentEvent::SessionStarted(_)
             | AgentEvent::TurnStarted
             | AgentEvent::Activity(_)
+            | AgentEvent::Background(_)
+            | AgentEvent::Wakeup(_)
             | AgentEvent::Headline { .. }
             | AgentEvent::SubagentStarted { .. }
             | AgentEvent::SubagentProgress { .. }

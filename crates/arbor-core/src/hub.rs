@@ -807,6 +807,12 @@ pub struct RunView {
     pub live: bool,
     /// When the current turn began, in milliseconds since the Unix epoch.
     pub working_since_ms: Option<u64>,
+    /// What the agents have left running behind their turns, such as a command or a watch on
+    /// one, each by its description.
+    pub background: Vec<String>,
+    /// When the architect has asked to be woken to look at something again, in milliseconds
+    /// since the Unix epoch.
+    pub wakes_ms: Option<u64>,
     pub info: Option<SessionInfo>,
     pub headline: Option<String>,
     pub last_turn: Option<TurnSummary>,
@@ -1889,6 +1895,8 @@ struct Tracked {
     /// Tells this run's events apart from those of an earlier run of the same card.
     generation: u64,
     working_since_ms: Option<u64>,
+    /// When the agent asked to be woken to look at something again.
+    wakes_ms: Option<u64>,
     /// Something changed since the last flush.
     dirty: bool,
     sent: Option<RunView>,
@@ -1942,6 +1950,7 @@ impl Tracked {
             provider,
             generation,
             working_since_ms: None,
+            wakes_ms: None,
             dirty: true,
             sent: None,
             sent_revisions: Vec::new(),
@@ -4148,6 +4157,9 @@ impl State {
         let mut limited = false;
         match &event {
             AgentEvent::TurnStarted => tracked.working_since_ms = Some(now_ms()),
+            AgentEvent::Wakeup(secs) => {
+                tracked.wakes_ms = secs.map(|secs| now_ms() + secs * 1000);
+            }
             AgentEvent::ToolCall {
                 name,
                 input,
@@ -4177,6 +4189,7 @@ impl State {
             }
             AgentEvent::Exited { .. } => {
                 tracked.working_since_ms = None;
+                tracked.wakes_ms = None;
                 tracked.unread.clear();
             }
             AgentEvent::RateLimit(limit) => {
@@ -7872,6 +7885,8 @@ fn run_view(tracked: &Tracked) -> RunView {
         working_since_ms: tracked
             .working_since_ms
             .filter(|_| run.status == RunStatus::Working),
+        background: run.background.clone(),
+        wakes_ms: tracked.wakes_ms.filter(|at| *at > now_ms()),
         info: run.info.clone(),
         headline: run.headline.clone(),
         last_turn: run.last_turn.clone(),
