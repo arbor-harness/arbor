@@ -180,7 +180,7 @@ function CardFace({ card, run, now, lifted }: { card: Card; run: RunView | undef
   const choosing = useStore((s) => s.choosing.includes(card.id));
   // The workflow its team was laid out by, if it was and that one is still kept.
   const workflow = useStore((s) => s.workflows.find((w) => w.id === card.team.workflow));
-  const tone = runTone(run);
+  const tone = runTone(run, card.column === 'done');
   const workers = card.team.workers;
   const tokens = run?.nodes.reduce((sum, node) => sum + (node.tokens ?? 0), 0) ?? 0;
   const agents = run ? run.nodes.filter((n) => n.state !== 'planned').length : 0;
@@ -208,7 +208,7 @@ function CardFace({ card, run, now, lifted }: { card: Card; run: RunView | undef
                 ? workingLine(run)
                 : tone === 'interrupted'
                   ? 'Cut off when Arbor closed'
-                  : (run.headline ?? toneLabel(tone))}
+                  : (run.headline ?? (card.column === 'done' && tone === 'ended' ? 'Done' : toneLabel(tone)))}
           </span>
         </div>
       )}

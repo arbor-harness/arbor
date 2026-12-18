@@ -54,8 +54,11 @@ export function busyAgents(run: RunView): number {
   return run.live ? run.nodes.filter((node) => node.state === 'working').length : 0;
 }
 
-export function runTone(run: RunView | undefined): Tone {
+export function runTone(run: RunView | undefined, done = false): Tone {
   if (!run) return 'none';
+  // Marked done, and its agents gone with that: nothing there is waiting for the person, however
+  // the agents came to stop. Continued since, it is told apart like any other.
+  if (done && !run.live) return 'ended';
   if (run.approvals.length > 0) return 'approval';
   // Nothing is waiting for the person while any agent is still going.
   if (run.status === 'working' || busyAgents(run) > 0) return 'working';
