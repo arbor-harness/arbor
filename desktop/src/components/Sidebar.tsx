@@ -207,7 +207,8 @@ export function Sidebar() {
         ))}
         {sessions.map((card) => {
           const run = runs[card.id];
-          const tone = runTone(run);
+          const done = card.column === 'done';
+          const tone = runTone(run, done);
           const detail =
             tone === 'approval'
               ? `Approve ${run.approvals[0].tool}?`
@@ -215,7 +216,7 @@ export function Sidebar() {
                 ? workingLine(run)
                 : tone === 'interrupted'
                   ? 'Cut off when Arbor closed. Continue?'
-                  : (run.headline ?? (tone === 'ended' ? 'Stopped' : 'Waiting for you'));
+                  : (run.headline ?? (tone === 'ended' ? (done ? 'Done' : 'Stopped') : 'Waiting for you'));
           const active = (view.kind === 'chat' || view.kind === 'feature') && view.kind === (card.chat ? 'chat' : 'feature') && view.card === card.id;
           if (renaming === card.id)
             return (

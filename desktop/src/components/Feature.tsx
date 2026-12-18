@@ -127,7 +127,7 @@ export function Feature({ card }: { card: Card }) {
   const canMarkDone = !isRun && card.column !== 'done';
   const canArchive = !isRun && card.column === 'done' && !run?.live;
 
-  const tone = runTone(run);
+  const tone = runTone(run, card.column === 'done');
   const column = COLUMNS.find((c) => c.id === card.column)!;
 
   return (
