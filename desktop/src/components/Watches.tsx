@@ -523,8 +523,14 @@ function WatchSetUpForm({ changing, onClose, onSaved, onDetails }: { changing?: 
 
   // Where its work is done is the person's to say: what is set up from words knows no folder.
   const [cwd, setCwd] = useState(() => changing?.start.cwd ?? rememberedFolder());
-  const inFolder = (draft: WatchDraft): WatchDraft => ({ ...draft, start: { ...draft.start, cwd: cwd.trim() } });
+  // And so is what its runs may do without asking: as the person last chose for a feature,
+  // until they say otherwise here. What the model wrote of it is never taken.
+  const mode = words.mode ?? changing?.start.permission_mode ?? rememberedMode();
+  const inFolder = (draft: WatchDraft): WatchDraft => ({ ...draft, start: { ...draft.start, cwd: cwd.trim(), permission_mode: mode } });
   const draft = shown?.watch ?? changing;
+  // The CLI its permissions are those of: the workflow's, the agent's, or the architect's.
+  const starts = draft?.start;
+  const runsOn = useStore((s) => (starts?.runs === 'workflow' ? s.workflows.find((w) => w.id === starts.workflow)?.team.provider : starts?.runs === 'agent' ? s.agents.find((a) => a.id === starts.agent)?.provider : starts?.provider === SOONEST ? null : starts?.provider)) || firstProvider(providers);
   const ask = (said: string[], typed: boolean, confirmed?: true) => {
     const request = newRequest();
     keep({ asked: { request, said, typed } });
@@ -579,6 +585,7 @@ function WatchSetUpForm({ changing, onClose, onSaved, onDetails }: { changing?: 
     >
       {shown && <SetUp set_up={shown} />}
       {shown && <FolderField cwd={cwd} setCwd={setCwd} hint="The work it starts is done inside this folder, as it is: not in a copy. Choose the project the work belongs to." />}
+      {shown && <PermissionField mode={mode} setMode={(mode) => keep({ mode })} runsOn={runsOn} hint="Nobody is there to ask when it runs. Whatever it would have asked about is refused, and the run’s steps say so." />}
       {shown?.confirm && (
         <div className="field">
           <pre className="prompt-told watch-confirm">{shown.confirm}</pre>
@@ -613,7 +620,7 @@ function WatchSetUpForm({ changing, onClose, onSaved, onDetails }: { changing?: 
             </Button>
           </span>
           <p className="field-hint">
-            Write “@arbor can you do this thread?” in Slack and Arbor starts on it, reading {slack.name} as you, and reacts to your message with a thumbs up when it does. A new watch asks first, and nobody is there to ask: under <em>Show details</em>, say what its runs may do without asking.
+            Write “@arbor can you do this thread?” in Slack and Arbor starts on it, reading {slack.name} as you, and reacts to your message with a thumbs up when it does. Nobody is there to ask when it runs: once it is drafted, say under <em>Permissions</em> what its runs may do without asking.
             {slack.trusted ? '' : ` To react and reply in Slack they also need ${slack.name} set to need no asking, under MCP servers.`}
           </p>
         </div>
@@ -751,7 +758,8 @@ function WatchForm({ changing, filled, onClose, onSaved, onBack }: { changing?: 
   const [others, setOthers] = useState<WatchFolder[]>(() => was?.other_folders ?? []);
   const setOther = (at: number, change: Partial<WatchFolder>) => setOthers(others.map((other, n) => (n === at ? { ...other, ...change } : other)));
   const pickFolder = useStore((s) => s.backend?.pickFolder);
-  const [mode, setMode] = useState<PermissionMode>(() => was?.permission_mode ?? rememberedMode());
+  // A draft made from words says nothing of it: what the person chose there, or last chose for a feature.
+  const [mode, setMode] = useState<PermissionMode>(() => settingUp.words.mode ?? (changing ? was?.permission_mode : undefined) ?? rememberedMode());
 
   // The read-only tools of the server chosen, asked for each time another is chosen.
   const [toolsAsked, setToolsAsked] = useState<number | null>(null);

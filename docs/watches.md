@@ -41,8 +41,9 @@ still at work shows it at work there, with your words under *What to watch for*,
 form is filled in when it is done; *Back to words* returns to the draft. Closing the dialog
 loses nothing either: it opens again as you left it, and *Start over* clears it.
 
-Some things stay with you. What a run may do without asking is never set by the model: a new
-watch asks first, and a changed one keeps what you gave it. A command or a web address the
+Some things stay with you. What a run may do without asking is never set by the model: you
+choose it under the draft, beside the folder, where a new watch starts with what you last
+chose for a feature and a changed one keeps what you gave it. A command or a web address the
 model proposes is shown in full and is run or read only once you say so. And when it cannot
 find something you named, it says what is missing and offers the nearest things there are.
 
@@ -65,8 +66,9 @@ when it speaks of one, and replies there with what was done.
   only if that is what you want.
 - Everything there when the watch is saved counts as seen. Only what is written afterwards
   starts work.
-- A new watch asks first, and nobody is there to ask, so a run is refused whatever it would
-  have asked about. Under *Show details*, say what its runs may do without asking. Reacting
+- Nobody is there to ask when a run is at work, so it is refused whatever it would have
+  asked about. Under *Permissions*, below the draft, say what its runs may do without
+  asking. Reacting
   and sending a message are not tools that only read, so for either they also need the
   Slack server set to need no asking, under [MCP servers](mcp.md).
 - It starts on [whichever limit resets soonest](#what-a-watch-is-made-of), unless you say
