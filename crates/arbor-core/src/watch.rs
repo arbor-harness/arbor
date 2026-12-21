@@ -322,6 +322,11 @@ impl Start {
     }
 }
 
+/// What an architect is said to run on when that is chosen anew each time a run starts:
+/// whichever subscription's usage limit starts over soonest, so that what is left of it is
+/// used before it is lost. See [`Runs::Architect`].
+pub const SOONEST: &str = "soonest";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "runs", rename_all = "snake_case")]
 pub enum Runs {
@@ -329,7 +334,8 @@ pub enum Runs {
     Agent { agent: u64 },
     /// A workflow: its whole team, in its stages.
     Workflow { workflow: u64 },
-    /// An architect with no team, which may lay out one of its own for the work.
+    /// An architect with no team, which may lay out one of its own for the work. Its
+    /// `provider` is one of the person's, or [`SOONEST`].
     Architect {
         provider: String,
         #[serde(default)]
@@ -337,6 +343,13 @@ pub enum Runs {
         #[serde(default)]
         effort: Option<String>,
     },
+}
+
+impl Runs {
+    /// Whether it is an architect on whatever starts over soonest: see [`SOONEST`].
+    pub fn soonest(&self) -> bool {
+        matches!(self, Self::Architect { provider, .. } if provider == SOONEST)
+    }
 }
 
 /// What triage said of an item, or why it said nothing.

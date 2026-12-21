@@ -25,7 +25,7 @@ use crate::watch::sentence::{
     WrittenStart, named,
 };
 use crate::watch::{
-    Counts, LEAST_EVERY_SECS, MOST_EVERY_SECS, Model, Runs, Source, SourceDraft, Start,
+    Counts, LEAST_EVERY_SECS, MOST_EVERY_SECS, Model, Runs, SOONEST, Source, SourceDraft, Start,
     USUAL_EVERY_SECS, Watch, WatchDraft,
 };
 
@@ -358,6 +358,10 @@ impl SetUp {
                 Some(name) => format!("the workflow {name}"),
                 None => "a workflow".to_owned(),
             },
+            Runs::Architect { .. } if runs.soonest() => {
+                "an architect, on whichever subscription's usage limit starts over soonest,"
+                    .to_owned()
+            }
             Runs::Architect { provider, .. } => {
                 format!("an architect on {}", self.model_in_words(provider, None))
             }
@@ -397,6 +401,9 @@ impl SetUp {
             }
             Runs::Workflow { workflow } => {
                 json!({ "runs": "workflow", "workflow": name_of(&self.workflows, workflow) })
+            }
+            Runs::Architect { .. } if watch.start.runs.soonest() => {
+                json!({ "runs": "architect", "soonest": true })
             }
             Runs::Architect { .. } => json!({ "runs": "architect" }),
         };
@@ -521,8 +528,17 @@ impl SetUp {
             (WrittenStart::Workflow { workflow }, _) => Runs::Workflow {
                 workflow: by_name(&self.workflows, workflow, "workflow")?,
             },
-            (WrittenStart::Architect, Some(kept @ Runs::Architect { .. })) => kept.clone(),
-            (WrittenStart::Architect, _) => {
+            (WrittenStart::Architect { soonest: true }, _) => Runs::Architect {
+                provider: SOONEST.to_owned(),
+                model: None,
+                effort: None,
+            },
+            (WrittenStart::Architect { .. }, Some(kept @ Runs::Architect { .. }))
+                if !kept.soonest() =>
+            {
+                kept.clone()
+            }
+            (WrittenStart::Architect { .. }, _) => {
                 // On what set the watch up, but on its usual model: the one chosen to set
                 // it up was chosen for that alone.
                 let on = self.candidates.first().map(|candidate| &candidate.model);

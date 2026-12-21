@@ -90,6 +90,10 @@ does, and a feature that was asked to stop stays stopped until the limit has roo
 is told to carry on. Moving its card out of *In progress*, or to another provider, lets it go
 without a word.
 
+A [watch](watches.md#what-a-watch-is-made-of) can leave what its architect runs on to
+whichever limit resets soonest, so that what is left of a subscription is used before it
+starts over.
+
 ## Arbor's own tools
 
 So that agents can work the board, ask other sessions questions, and hand small tasks to a
