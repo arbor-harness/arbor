@@ -484,6 +484,8 @@ export interface WatchWords {
   /** The latest answer that brought a draft, and the latest of all. */
   shown: WatchSetUp | null;
   last: WatchSetUp | null;
+  /** What the person said its runs may do without asking, once they have: never the model's to say. */
+  mode?: PermissionMode;
 }
 
 export interface WatchSetUp {
