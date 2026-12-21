@@ -16,8 +16,8 @@ use crate::servers::Secret;
 use crate::tools::ToolSpec;
 use crate::watch::reading::Reading;
 use crate::watch::{
-    Counts, Folder, LEAST_EVERY_SECS, Model, RunState, Runs, Source, SourceDraft, Start, Watch,
-    WatchDraft,
+    Counts, Folder, LEAST_EVERY_SECS, Model, RunState, Runs, SOONEST, Source, SourceDraft, Start,
+    Watch, WatchDraft,
 };
 
 /// How many lines of its log, and how many runs, a watch read in full is shown with.
@@ -67,7 +67,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         "workflow": text("What to start when something needs work: this workflow's whole team, by its name or id from list_workflows. Give one of workflow, agent and architect."),
         "agent": text("Or one agent from the library, alone, by its name or id from list_agents."),
-        "architect": { "type": "object", "description": "Or an architect with no team, which may lay one out for itself: {\"provider\":…,\"model\":…} from list_models." },
+        "architect": { "type": "object", "description": "Or an architect with no team, which may lay one out for itself: {\"provider\":…,\"model\":…} from list_models. {\"provider\":\"soonest\"} leaves it to be chosen each time a run starts: whichever subscription's usage limit starts over soonest, so that what is left of it is used first." },
         "folder": text("The folder what is started works in, as a full path. The project the work belongs to. Left out, your feature's project folder, if that is a git repository."),
         "other_folders": {
             "type": "array",
@@ -414,6 +414,13 @@ impl State {
         if !arguments["agent"].is_null() {
             let agent = self.agent_named(&arguments["agent"])?.id;
             return Ok(Some(Runs::Agent { agent }));
+        }
+        if arguments["architect"]["provider"].as_str().map(str::trim) == Some(SOONEST) {
+            return Ok(Some(Runs::Architect {
+                provider: SOONEST.to_owned(),
+                model: None,
+                effort: None,
+            }));
         }
         if !arguments["architect"].is_null() {
             let (provider, model) = self.model_in(&arguments["architect"], "architect")?;

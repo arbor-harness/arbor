@@ -39,11 +39,7 @@ impl State {
             .windows
             .iter()
             // The windows `full_until` goes by: a limit on one model leaves the rest with room.
-            .filter(|window| {
-                window.group.is_none()
-                    && window.label.is_none()
-                    && window.name != "seven_day_overage_included"
-            })
+            .filter(|window| super::general(window))
             .filter_map(|window| {
                 let used = window
                     .utilization

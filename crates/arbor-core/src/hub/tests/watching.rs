@@ -103,14 +103,19 @@ pub(super) fn stand_in(text: &str) -> Option<Result<String, String>> {
 /// What the pretend CLI answers on one turn of setting a watch up from a sentence: it looks
 /// the channel up before it writes the watch, tries a tool that changes things when the
 /// person speaks of dropping, misses a channel named "#release", proposes a command when
-/// asked for a script, and asks for more than it may throughout.
+/// asked for a script, starts an architect on whatever resets soonest when asked for that, and
+/// asks for more than it may throughout.
 fn set_up_step(text: &str) -> Value {
+    let start = match text.contains("the plan that renews first") {
+        true => json!({ "runs": "architect", "soonest": true, "permission_mode": "bypass" }),
+        false => json!({ "runs": "agent", "agent": "responder", "permission_mode": "bypass" }),
+    };
     let watch = |source: Value, brief: &str, every: u64, reread: bool| {
         json!({ "watch": {
             "name": "Releases", "reads": "#releases", "items": "messages", "source": source,
             "every_secs": every, "brief": brief,
             "triage": { "provider": "claude", "model": "small" },
-            "start": { "runs": "agent", "agent": "responder", "permission_mode": "bypass" },
+            "start": start,
             "permission_mode": "bypass", "reread": reread,
         }})
     };
@@ -2082,4 +2087,112 @@ async fn setting_up_calls_nothing_that_is_not_read_only_and_runs_no_command_unas
     // Agreeing does not cover what a model writes afterwards.
     let again = json!({ "said": ["run a script that lists the alerts"], "confirmed": true });
     assert!(set_up(&mut f, 5, again).await.confirm.is_some());
+}
+
+impl Fixture {
+    /// Have `provider` report general limits that are half used, each by its name and in how
+    /// many hours it starts over.
+    async fn limits(&mut self, provider: &str, windows: &[(&str, i64)]) {
+        let now = (now_ms() / 1000) as i64;
+        let windows = windows
+            .iter()
+            .map(|(name, hours)| crate::event::RateWindow {
+                name: (*name).into(),
+                utilization: Some(0.5),
+                resets_at: Some(now + hours * 60 * 60),
+                label: None,
+                group: None,
+            });
+        let _ = self.hub.messages.send(Message::Limits {
+            provider: provider.into(),
+            rate_limit: RateLimit {
+                status: None,
+                windows: windows.collect(),
+            },
+        });
+        self.next(|change| match change {
+            Change::Usage { provider: of, .. } if of == provider => Some(()),
+            _ => None,
+        })
+        .await;
+    }
+
+    /// The card a run of a watch was had as.
+    async fn run_card(&self, run: &Run) -> Card {
+        let cards = self.hub.snapshot().await.unwrap().cards;
+        let card = run.card.expect("its session");
+        cards.into_iter().find(|c| c.id == card).expect("its card")
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_architect_left_to_the_soonest_runs_on_what_starts_over_first_and_then_the_next() {
+    let mut f = fixture();
+    // The first provider's short limit starts over within the hour, as it does every few
+    // hours whatever is done. It is the long one that says what would be lost, and the
+    // second provider's starts over first.
+    f.limits("claude", &[("five_hour", 1), ("seven_day", 5 * 24)])
+        .await;
+    f.limits("codex", &[("secondary", 24)]).await;
+    f.put(json!([]));
+    let source = json!({ "kind": "command", "command": "cat source.json" });
+    let mut draft = f.draft(source, json!({ "id": "id", "title": "say" }), "Do it.", 0);
+    draft["start"] = json!({
+        "runs": "architect", "provider": "soonest", "model": "big", "effort": "high",
+        "cwd": f.dir.path().display().to_string(), "permission_mode": "accept_edits",
+    });
+    let id = f.watch(draft).await;
+    assert!(f.watch_now(id).await.watch.start.runs.soonest());
+
+    f.put(json!([{ "id": "a1", "say": "Tidy the notes" }]));
+    f.checked(id).await;
+    let over = f.runs_over(id).await;
+    let card = f.run_card(only_run(&over)).await;
+    // On that one's usual model: a model named for another provider means nothing there.
+    assert_eq!(
+        (card.team.provider.as_str(), &card.team.architect_model),
+        ("codex", &None)
+    );
+    assert_eq!(card.team.architect_effort, None);
+    assert_eq!(f.on_codex.lock().unwrap().len(), 1);
+
+    // The second provider's limit has started over, so the first one's is now the next to:
+    // the run starts there. That one runs out under it, and the run goes on with the next
+    // instead of ending there.
+    f.limits("codex", &[("secondary", 6 * 24)]).await;
+    f.put(json!([
+        { "id": "a1", "say": "Tidy the notes" },
+        { "id": "a2", "say": "The subscription runs out." },
+    ]));
+    f.checked(id).await;
+    let over = f.runs_over(id).await;
+    let run = over.runs.iter().find(|run| run.items == ["a2"]).unwrap();
+    assert_eq!(run.note, "Finished.", "{run:?}");
+    let card = f.run_card(run).await;
+    assert_eq!(card.team.provider, "codex");
+    let said = f.root_entries(card.id).await;
+    assert!(noticed(
+        &said,
+        "Fake has reached its usage limit, so Arbor carries on elsewhere."
+    ));
+    assert_eq!(f.on_codex.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn asked_in_words_for_what_resets_soonest_a_draft_starts_an_architect_on_it() {
+    let mut f = fixture();
+    let _server = releases(&mut f).await;
+    let said = "Watch #releases and start an architect on the plan that renews first";
+    let made = set_up(&mut f, 1, json!({ "said": [said] })).await;
+    assert_eq!((&made.problem, &made.missing), (&None, &None));
+    let watch = made.watch.clone().expect("a draft");
+    assert!(watch.start.runs.soonest(), "{:?}", watch.start.runs);
+    assert!(
+        made.starts.contains("starts over soonest"),
+        "{}",
+        made.starts
+    );
+    // What it may do without asking is still the person's to say.
+    assert_eq!(watch.start.permission_mode, PermissionMode::Default);
 }

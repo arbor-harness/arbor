@@ -1344,13 +1344,22 @@ impl State {
                 model,
                 effort,
             } => {
-                if self.provider(provider).is_none() {
+                // Left to whatever starts over soonest, it is chosen now, on that one's usual
+                // model. With nothing known to have room it is tried on what is ready.
+                let soonest = watch.start.runs.soonest();
+                let provider = match soonest {
+                    true => {
+                        (self.by_soonest_reset(now_ms()).into_iter().next()).unwrap_or_else(ready)
+                    }
+                    false => provider.clone(),
+                };
+                if self.provider(&provider).is_none() {
                     return Err(format!("\"{provider}\" is not available."));
                 }
                 let team = TeamDesign {
-                    provider: provider.clone(),
-                    architect_model: chosen(model),
-                    architect_effort: chosen(effort),
+                    provider,
+                    architect_model: chosen(model).filter(|_| !soonest),
+                    architect_effort: chosen(effort).filter(|_| !soonest),
                     ..TeamDesign::default()
                 };
                 Ok((watch.name.clone(), team, TEAM_DEADLINE_SECS))

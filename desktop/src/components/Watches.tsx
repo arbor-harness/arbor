@@ -8,7 +8,7 @@ import { effortOn, usualModel } from '../models';
 import { useDictation } from '../dictation';
 import { useStore } from '../store';
 import { LOCAL, firstProvider, inOrder, providerLabel, rememberedFolder, rememberedMode } from '../team';
-import type { PermissionMode, Watch, WatchCounts, WatchDraft, WatchFolder, WatchHappened, WatchLogged, WatchModel, WatchReading, WatchRun, WatchSetUp, WatchSource, WatchSourceDraft, WatchStart, WatchStored, WatchTry, WatchVerdict, WatchWords } from '../types';
+import type { PermissionMode, Server, Watch, WatchCounts, WatchDraft, WatchFolder, WatchHappened, WatchLogged, WatchModel, WatchReading, WatchRun, WatchSetUp, WatchSource, WatchSourceDraft, WatchStart, WatchStored, WatchTry, WatchVerdict, WatchWords } from '../types';
 import { Modal } from './Dialogs';
 import { SpeechArea, useAfterSpeech } from './Dictation';
 import { EffortPicker, ModelPicker } from './Models';
@@ -111,11 +111,33 @@ export function Watches() {
   );
 }
 
+/**
+ * What an architect is said to run on when that is chosen anew each time a run starts:
+ * whichever subscription's usage limit starts over soonest, so that what is left of it is used
+ * before it is lost.
+ */
+const SOONEST = 'soonest';
+
 /** What a watch starts, in a few words. */
 function startLine(start: WatchStart, names: { agent?: string; workflow?: string; provider: string }): string {
   if (start.runs === 'workflow') return `Starts ${names.workflow ?? 'a workflow that is gone'}`;
   if (start.runs === 'agent') return `Starts ${names.agent ?? 'an agent that is gone'}`;
+  if (start.provider === SOONEST) return 'Starts an architect on whichever subscription resets soonest';
   return `Starts an architect on ${names.provider}`;
+}
+
+/**
+ * What *Answer @arbor in Slack* has set up, in words the person can change before anything is:
+ * `server` is what their Slack tool server is called.
+ */
+function askedInSlack(server: string): string {
+  return `Watch ${server} for messages I write myself that say @arbor, such as "@arbor can you do this thread?". Only the newest results need reading, not further pages. Each such message is me asking Arbor for something: do what it asks, read the thread it is in when it speaks of one, and reply in that thread with what was done. Ignore messages that are not mine. Start an architect on whichever subscription's usage limit resets soonest.`;
+}
+
+/** The person's Slack tool server, if one is set up and switched on. */
+function slackOf(servers: Server[]): Server | undefined {
+  const slack = (server: Server) => /slack/i.test(server.name) || (server.kind === 'url' && /^https:\/\/([^/]+\.)?slack\.com(\/|$)/i.test(server.url));
+  return servers.find((server) => server.enabled && slack(server));
 }
 
 function WatchRow({ watch, now, onChange }: { watch: Watch; now: number; onChange(): void }) {
@@ -484,6 +506,7 @@ function WatchSetUpForm({ changing, onClose, onSaved, onDetails }: { changing?: 
   const { words, keep, forget, pending, doing } = useWatchWords(changing);
   const { text, held, shown, last } = words;
   const setText = (text: string) => keep({ text });
+  const slack = useStore((s) => slackOf(s.servers));
   // The model that sets it up: the person's choice, kept for next time, or Arbor's.
   const [model, setModel] = useState(setUpWith);
   const choose = (chosen: string) => {
@@ -582,6 +605,19 @@ function WatchSetUpForm({ changing, onClose, onSaved, onDetails }: { changing?: 
         </div>
       )}
       {!pending && last?.problem && <p className="field-problem">{last.problem}</p>}
+      {slack && !changing && !shown && !pending && text.trim() === '' && (
+        <div className="field">
+          <span>
+            <Button small title="Writes it out below, for you to change before it is set up" onClick={() => setText(askedInSlack(slack.name))}>
+              Answer @arbor in Slack
+            </Button>
+          </span>
+          <p className="field-hint">
+            Write “@arbor can you do this thread?” in Slack and Arbor starts on it, reading {slack.name} as you. A new watch asks first, and nobody is there to ask: under <em>Show details</em>, say what its runs may do without asking.
+            {slack.trusted ? '' : ` To reply in Slack they also need ${slack.name} set to need no asking, under MCP servers.`}
+          </p>
+        </div>
+      )}
       <div className="field">
         {!shown && <span className="field-label">{changing ? 'What should change?' : 'What should Arbor watch, and what should it do about it?'}</span>}
         <SpeechArea
@@ -781,7 +817,7 @@ function WatchForm({ changing, filled, onClose, onSaved, onBack }: { changing?: 
   const startReady = (runs === 'workflow' ? laidOut !== undefined : runs === 'agent' ? picked !== undefined : lead !== '') && cwd.trim() !== '' && others.every((other) => other.cwd.trim() !== '' && other.about.trim() !== '');
   const ready = name.trim() !== '' && sourceProblem === null && readingValue !== null && everyProblem === null && triageReady && startReady;
   // The CLI its permissions are those of: the workflow's, the agent's, or the architect's.
-  const runsOn = (runs === 'workflow' ? laidOut?.team.provider : runs === 'agent' ? picked?.provider : lead) || firstProvider(providers);
+  const runsOn = (runs === 'workflow' ? laidOut?.team.provider : runs === 'agent' ? picked?.provider : lead === SOONEST ? null : lead) || firstProvider(providers);
   const leadModels = providers.find((p) => p.id === lead)?.models ?? [];
   const triageModels = providers.find((p) => p.id === triage.provider)?.models ?? [];
   const onLocal = triage.provider === LOCAL;
@@ -1076,9 +1112,11 @@ function WatchForm({ changing, filled, onClose, onSaved, onBack }: { changing?: 
                   {p.needs_sign_in ? ' (not signed in)' : p.status === 'unavailable' ? ' (not set up)' : ''}
                 </option>
               ))}
-              {!providers.some((p) => p.id === lead) && <option value={lead}>{lead} (not available)</option>}
+              <option value={SOONEST}>Whichever limit resets soonest</option>
+              {lead !== SOONEST && !providers.some((p) => p.id === lead) && <option value={lead}>{lead} (not available)</option>}
             </select>
           </Field>
+          {lead !== SOONEST && (
           <Field label="Model">
             <ModelPicker
               bare
@@ -1091,10 +1129,16 @@ function WatchForm({ changing, filled, onClose, onSaved, onBack }: { changing?: 
               }}
             />
           </Field>
+          )}
+          {lead !== SOONEST && (
           <Field label="Effort">
             <EffortPicker models={leadModels} model={leadModel} inherited={usualModel(leadModels)} value={leadEffort} onChange={setLeadEffort} />
           </Field>
+          )}
         </div>
+      )}
+      {runs === 'architect' && lead === SOONEST && (
+        <p className="field-hint">Chosen each time a run starts: the subscription you are signed in to whose usage limit starts over soonest and still has room, on its usual model, so that what is left of it is used before it is lost. When that runs out under a run, the run goes on with the next.</p>
       )}
       <FolderField cwd={cwd} setCwd={setCwd} hint="The work it starts is done inside this folder, as it is: not in a copy. A command is run here too." />
       <Field

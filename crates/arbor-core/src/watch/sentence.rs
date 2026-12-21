@@ -144,7 +144,7 @@ impl Default for WrittenSource {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "runs", rename_all = "snake_case")]
 pub enum WrittenStart {
     Agent {
@@ -153,8 +153,17 @@ pub enum WrittenStart {
     Workflow {
         workflow: String,
     },
-    #[default]
-    Architect,
+    Architect {
+        /// On whichever subscription's usage limit starts over soonest when a run starts.
+        #[serde(default)]
+        soonest: bool,
+    },
+}
+
+impl Default for WrittenStart {
+    fn default() -> Self {
+        Self::Architect { soonest: false }
+    }
 }
 
 /// A name or an id, as text.
@@ -291,7 +300,10 @@ pub fn prompt(
          provider that is ready.\n\
          - \"start\" is what does the work: an agent of the library or a workflow whose \
          description fits what the person wants done, {{\"runs\": \"workflow\", \"workflow\": \
-         \"its name\"}}, and otherwise {{\"runs\": \"architect\"}}, an architect alone.\n\
+         \"its name\"}}, and otherwise {{\"runs\": \"architect\"}}, an architect alone. Only \
+         when the person asks that the work be done on whichever subscription's usage limit \
+         resets soonest, or that what is left of a limit be used up before it resets: \
+         {{\"runs\": \"architect\", \"soonest\": true}}.\n\
          - \"reread\" is false only when a watch that stands is changed in a way that touches \
          neither what is read nor which of its items count.\n\
          - What the work may do without asking is the person's to say. Say nothing of it.",
@@ -466,6 +478,17 @@ mod tests {
             WrittenStart::Agent {
                 agent: "Release fixer".into()
             }
+        );
+        // An architect is on what the watch is set up on, unless the person wants what is
+        // left of a limit used before it starts over.
+        let start = |written: &str| serde_json::from_str::<WrittenStart>(written).unwrap();
+        assert_eq!(
+            start(r#"{"runs": "architect"}"#),
+            WrittenStart::Architect { soonest: false }
+        );
+        assert_eq!(
+            start(r#"{"runs": "architect", "soonest": true}"#),
+            WrittenStart::Architect { soonest: true }
         );
         // Anything else is said to be none of them, so that the model can be told.
         assert!(read_step("{\"hello\": 1}").is_err() && read_step("Done.").is_err());

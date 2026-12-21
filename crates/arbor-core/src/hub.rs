@@ -2027,6 +2027,12 @@ struct Spent {
     until_ms: u64,
 }
 
+/// Whether `window` is a limit on everything a subscription runs. One on a single model, or
+/// on one group of them, leaves the rest with room.
+fn general(window: &crate::event::RateWindow) -> bool {
+    window.group.is_none() && window.label.is_none() && window.name != "seven_day_overage_included"
+}
+
 /// What an architect is told once it runs on something else because a usage limit cut it off.
 const CARRY_ON: &str = "[Sent automatically by Arbor, not typed by the person.] Your last turn \
     was cut off because what you ran on had reached its usage limit. Arbor has moved you to \
@@ -4308,9 +4314,9 @@ impl State {
             self.keep_card(card);
             self.notify(NoticeLevel::Error, &why);
         }
-        if limited {
-            self.limit_reached(card);
-        }
+        // A watch's run that was left to whatever starts over soonest goes on with the next
+        // when that one is used up, where any other run of a watch ends there.
+        let moved_on = limited && self.limit_reached(card) && self.left_to_the_soonest(card);
         if signed_out {
             // The CLI's sign-in ran out since it was last asked. Looking again is what turns
             // "ready" into an offer to sign in.
@@ -4325,7 +4331,9 @@ impl State {
             exited,
         );
         // And so is a watch's.
-        self.watch_turn_over(card, turn_over, handed_over && !reminded, exited);
+        if !moved_on {
+            self.watch_turn_over(card, turn_over, handed_over && !reminded, exited);
+        }
 
         // Keep the card where the work is. The architect picking up again, which it does by
         // itself when a background worker reports back, means there is work in progress. And
@@ -4757,21 +4765,22 @@ impl State {
     /// usage limit. The feature is moved to what still has room, and its architect told to go
     /// on with the work: another model of the same provider while only the model is out,
     /// and otherwise another provider, an account of the same CLI before a different one.
-    fn limit_reached(&mut self, id: u64) {
+    /// Returns whether it was moved, and so goes on.
+    fn limit_reached(&mut self, id: u64) -> bool {
         /// How long something is left alone when its provider does not say when it resets.
         const UNKNOWN_MS: u64 = 60 * 60 * 1000;
         let Some(card) = self.board.card(id) else {
-            return;
+            return false;
         };
         let from = card.team.provider.clone();
         let model = card.team.architect_model.clone();
         let effort = card.team.architect_effort.clone();
         // Agents already on their way to something else are not moved a second time.
         let Some(tracked) = self.runs.get_mut(&id) else {
-            return;
+            return false;
         };
         if tracked.provider != from || tracked.switch != Switch::No {
-            return;
+            return false;
         }
         // What the provider said of its limit has been acted on, and is not news next turn.
         tracked.run.rate_limit = None;
@@ -4860,7 +4869,7 @@ impl State {
                     );
                 }
             }
-            return;
+            return true;
         }
 
         let room = |known: &&ProviderInfo| {
@@ -4873,18 +4882,22 @@ impl State {
                     .iter()
                     .any(|spent| spent.provider == known.id && spent.model.is_none())
         };
-        let other = self
-            .providers
-            .iter()
-            .filter(room)
-            .min_by_key(|known| !self.same_kind(&from, &known.id))
-            .map(|known| known.id.clone());
+        // A watch's run that was left to whatever starts over soonest goes on by that rule.
+        let other = match self.left_to_the_soonest(id) {
+            true => (self.by_soonest_reset(now).into_iter()).find(|to| *to != from),
+            false => self
+                .providers
+                .iter()
+                .filter(room)
+                .min_by_key(|known| !self.same_kind(&from, &known.id))
+                .map(|known| known.id.clone()),
+        };
         let Some(tracked) = self.runs.get_mut(&id) else {
-            return;
+            return false;
         };
         tracked.dirty = true;
         let Some(to) = other else {
-            return tracked.run.notice(
+            tracked.run.notice(
                 NoticeLevel::Warn,
                 &format!(
                     "{what} has reached its usage limit, and nothing else that is signed in to \
@@ -4892,6 +4905,7 @@ impl State {
                      it is to run on."
                 ),
             );
+            return false;
         };
         tracked.run.notice(
             NoticeLevel::Warn,
@@ -4903,6 +4917,15 @@ impl State {
         if let Some(tracked) = self.runs.get_mut(&id) {
             tracked.carry_on = tracked.switch == Switch::Pending;
         }
+        true
+    }
+
+    /// Whether `card` is the run of a watch whose architect is left to whatever starts over
+    /// soonest: see [`crate::watch::SOONEST`].
+    fn left_to_the_soonest(&self, card: u64) -> bool {
+        (self.board.card(card).and_then(|card| card.watch))
+            .and_then(|watch| self.board.watch(watch))
+            .is_some_and(|watch| watch.start.runs.soonest())
     }
 
     /// Until when, in milliseconds, `provider` has nothing left for any of its models, going
@@ -4913,12 +4936,8 @@ impl State {
             .rate_limit
             .windows
             .iter()
-            // A limit on one model, or on one group of them, leaves the rest with room.
             .filter(|window| {
-                window.group.is_none()
-                    && window.label.is_none()
-                    && window.name != "seven_day_overage_included"
-                    && window.utilization.is_some_and(|used| used >= 0.999)
+                general(window) && window.utilization.is_some_and(|used| used >= 0.999)
             })
             .map(|window| match window.resets_at {
                 Some(at) => (at.max(0) as u64).saturating_mul(1000),
@@ -4926,6 +4945,36 @@ impl State {
             })
             .filter(|until| *until > now)
             .max()
+    }
+
+    /// The providers that are signed in to and have room, the one whose usage limit starts
+    /// over soonest first: what is left of that one is the first to be lost if it is not
+    /// used. A plan's short limit starts over every few hours whatever is done, so a provider
+    /// is placed by the last of its general limits to start over. One that has not said when
+    /// its limits do comes after those that have, in the person's order.
+    fn by_soonest_reset(&self, now: u64) -> Vec<String> {
+        let starts_over = |provider: &str| {
+            let usage = self.usage.iter().find(|known| known.provider == provider)?;
+            (usage.rate_limit.windows.iter())
+                .filter(|window| general(window))
+                .filter_map(|window| window.resets_at)
+                .map(|at| (at.max(0) as u64).saturating_mul(1000))
+                .filter(|at| *at > now)
+                .max()
+        };
+        let room = |known: &&ProviderInfo| {
+            known.id != crate::local::PROVIDER
+                && known.status == crate::agent::ProviderStatus::Ready
+                && self.full_until(&known.id, now).is_none()
+                && !self.spent.iter().any(|spent| {
+                    spent.provider == known.id && spent.model.is_none() && spent.until_ms > now
+                })
+        };
+        let mut order: Vec<(u64, String)> = (self.providers.iter().filter(room))
+            .map(|known| (starts_over(&known.id).unwrap_or(u64::MAX), known.id.clone()))
+            .collect();
+        order.sort_by_key(|(at, _)| *at);
+        order.into_iter().map(|(_, id)| id).collect()
     }
 
     /// Until when, in milliseconds, the limit `provider` keeps on the model `choice` alone is

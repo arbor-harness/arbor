@@ -46,6 +46,33 @@ watch asks first, and a changed one keeps what you gave it. A command or a web a
 model proposes is shown in full and is run or read only once you say so. And when it cannot
 find something you named, it says what is missing and offers the nearest things there are.
 
+## Asking Arbor from Slack
+
+With Slack set up as a [tool server](mcp.md), *New watch* offers *Answer @arbor in Slack*. It
+writes out the words for a watch, for you to change and then set up like any other: Arbor
+reads Slack as you for messages of your own that say `@arbor`, such as "@arbor can you do
+this thread?", and starts an architect on each new one. The architect does what the message
+asks, reads the thread it is in when it speaks of one, and replies there with what was done.
+
+- `@arbor` is plain text. Nothing is installed in Slack and nobody is added to the
+  workspace: the message is found by searching, so within one interval of the watch and not
+  at once.
+- As it is written, only your own messages are requests. A watch that took anybody's would
+  have anybody who can write where you can read give work to your computer. Change the words
+  only if that is what you want.
+- Everything there when the watch is saved counts as seen. Only what is written afterwards
+  starts work.
+- A new watch asks first, and nobody is there to ask, so a run is refused whatever it would
+  have asked about. Under *Show details*, say what its runs may do without asking. Sending a
+  message is not a tool that only reads, so to reply in Slack they also need the Slack
+  server set to need no asking, under [MCP servers](mcp.md).
+- It starts on [whichever limit resets soonest](#what-a-watch-is-made-of), unless you say
+  otherwise.
+
+Whether it finds the right tool and reads its results well is worked out by the model that
+sets the watch up, from what your Slack server offers. Look at what the draft says is there
+right now before you create it.
+
 ## What a watch is made of
 
 **A source**, one of three:
@@ -105,6 +132,15 @@ since it costs none of your subscription.
 **What to start**: a [workflow](workflows.md)'s whole team, one agent from your
 [library](agents.md), or an architect with no team, which may lay out one of its own. And the
 folder it works in, and what it may do without asking.
+
+An architect can be left to *Whichever limit resets soonest* in place of one provider. Each
+time a run starts, Arbor then takes the subscription you are signed in to whose usage limit
+starts over soonest and still has room, on its usual model, so that what is left of it is
+used before it is lost. A plan's short limit starts over every few hours whatever is done,
+so a subscription is placed by the last of its limits to start over, and one that does not
+say when its limits do comes after those that say. Should it run out under a run, the run
+goes on with the next model or subscription by the same rule, where a run of any other watch
+ends there. An agent asks for it with `"architect": {"provider": "soonest"}`.
 
 The folder is yours to choose, in the form and when a watch is set up from what you say: it
 is shown before the watch is saved. An agent that makes a watch without naming a folder gets
