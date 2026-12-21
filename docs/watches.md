@@ -51,21 +51,24 @@ find something you named, it says what is missing and offers the nearest things 
 With Slack set up as a [tool server](mcp.md), *New watch* offers *Answer @arbor in Slack*. It
 writes out the words for a watch, for you to change and then set up like any other: Arbor
 reads Slack as you for messages of your own that say `@arbor`, such as "@arbor can you do
-this thread?", and starts an architect on each new one. The architect does what the message
-asks, reads the thread it is in when it speaks of one, and replies there with what was done.
+this thread?", and starts an architect on each new one. The architect first reacts to the
+message with a thumbs up, so that you can see in Slack that it was picked up, or replies "On
+it" where it cannot react. It then does what the message asks, reads the thread it is in
+when it speaks of one, and replies there with what was done.
 
 - `@arbor` is plain text. Nothing is installed in Slack and nobody is added to the
   workspace: the message is found by searching, so within one interval of the watch and not
-  at once.
+  at once. The thumbs up comes once a run has started on it, which is after that and after
+  triage.
 - As it is written, only your own messages are requests. A watch that took anybody's would
   have anybody who can write where you can read give work to your computer. Change the words
   only if that is what you want.
 - Everything there when the watch is saved counts as seen. Only what is written afterwards
   starts work.
 - A new watch asks first, and nobody is there to ask, so a run is refused whatever it would
-  have asked about. Under *Show details*, say what its runs may do without asking. Sending a
-  message is not a tool that only reads, so to reply in Slack they also need the Slack
-  server set to need no asking, under [MCP servers](mcp.md).
+  have asked about. Under *Show details*, say what its runs may do without asking. Reacting
+  and sending a message are not tools that only read, so for either they also need the
+  Slack server set to need no asking, under [MCP servers](mcp.md).
 - It starts on [whichever limit resets soonest](#what-a-watch-is-made-of), unless you say
   otherwise.
 

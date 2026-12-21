@@ -131,7 +131,7 @@ function startLine(start: WatchStart, names: { agent?: string; workflow?: string
  * `server` is what their Slack tool server is called.
  */
 function askedInSlack(server: string): string {
-  return `Watch ${server} for messages I write myself that say @arbor, such as "@arbor can you do this thread?". Only the newest results need reading, not further pages. Each such message is me asking Arbor for something: do what it asks, read the thread it is in when it speaks of one, and reply in that thread with what was done. Ignore messages that are not mine. Start an architect on whichever subscription's usage limit resets soonest.`;
+  return `Watch ${server} for messages I write myself that say @arbor, such as "@arbor can you do this thread?". Only the newest results need reading, not further pages. Each such message is me asking Arbor for something. Before anything else, react to the message with a thumbs up so that I can see it was picked up, or reply "On it" in its thread if a reaction cannot be added. Then do what it asks, read the thread it is in when it speaks of one, and reply in that thread with what was done. Ignore messages that are not mine. Start an architect on whichever subscription's usage limit resets soonest.`;
 }
 
 /** The person's Slack tool server, if one is set up and switched on. */
@@ -613,8 +613,8 @@ function WatchSetUpForm({ changing, onClose, onSaved, onDetails }: { changing?: 
             </Button>
           </span>
           <p className="field-hint">
-            Write “@arbor can you do this thread?” in Slack and Arbor starts on it, reading {slack.name} as you. A new watch asks first, and nobody is there to ask: under <em>Show details</em>, say what its runs may do without asking.
-            {slack.trusted ? '' : ` To reply in Slack they also need ${slack.name} set to need no asking, under MCP servers.`}
+            Write “@arbor can you do this thread?” in Slack and Arbor starts on it, reading {slack.name} as you, and reacts to your message with a thumbs up when it does. A new watch asks first, and nobody is there to ask: under <em>Show details</em>, say what its runs may do without asking.
+            {slack.trusted ? '' : ` To react and reply in Slack they also need ${slack.name} set to need no asking, under MCP servers.`}
           </p>
         </div>
       )}
