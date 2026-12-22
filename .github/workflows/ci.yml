@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 # Nothing here writes to the repository.
 permissions:
@@ -63,3 +64,32 @@ jobs:
         run: cargo clippy --workspace --exclude arbor-voice --no-default-features --all-targets -- -D warnings
       - name: Tests
         run: cargo test --workspace --exclude arbor-voice --no-default-features
+
+  macos:
+    name: macOS (check)
+    # macOS runners on GitHub Actions frequently queue and time out during acquisition,
+    # so run this on pushes to main and manual triggers rather than blocking every PR.
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: Swatinem/rust-cache@v2
+      # The desktop crate embeds the built interface; the interface job builds the real one.
+      - run: mkdir -p desktop/dist
+      - name: Check
+        run: cargo check --workspace --exclude arbor-voice --no-default-features --all-targets
+
+  bench:
+    name: Benchmarks (tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v6
+      - name: Tests
+        run: uv run --no-project --python 3.12 --with harbor==0.28.0 --with pytest pytest bench/tests
