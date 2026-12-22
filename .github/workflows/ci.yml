@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 # Nothing here writes to the repository.
 permissions:
@@ -66,6 +67,9 @@ jobs:
 
   macos:
     name: macOS (check)
+    # macOS runners on GitHub Actions frequently queue and time out during acquisition,
+    # so run this on pushes to main and manual triggers rather than blocking every PR.
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
