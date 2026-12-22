@@ -154,6 +154,12 @@ function accessToken(): string {
   }
 }
 
+/** The WebSocket address for `host`, matching the page's scheme so HTTPS pages use `wss:`. */
+export function socketUrl(host: string, protocol: string, token: string): string {
+  const scheme = protocol === 'https:' ? 'wss' : 'ws';
+  return `${scheme}://${host}/ws?token=${encodeURIComponent(token)}`;
+}
+
 function browser(): Promise<Backend> {
   // A code scanned while this page is already open only changes the end of its address, which
   // loads nothing by itself: start over with the token it brought.
@@ -162,7 +168,7 @@ function browser(): Promise<Backend> {
   });
 
   const host = (import.meta.env.VITE_ARBOR_SERVER as string | undefined) ?? location.host;
-  const url = `ws://${host}/ws?token=${encodeURIComponent(accessToken())}`;
+  const url = socketUrl(host, location.protocol, accessToken());
 
   type Pending = { resolve: (value: unknown) => void; reject: (reason: Error) => void };
   const pending = new Map<number, Pending>();
