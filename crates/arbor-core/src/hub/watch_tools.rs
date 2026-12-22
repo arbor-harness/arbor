@@ -60,7 +60,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         "reading": { "type": "object", "description": READING },
         "counts": { "type": "object", "description": "Which of these happening to an item counts: {\"appear\":true,\"change\":true,\"go\":true}. Left out, all three." },
         "every_secs": { "type": "integer", "minimum": LEAST_EVERY_SECS, "description": "How often it checks, in seconds. 60 unless given; 30 at the least. A check uses no model." },
-        "brief": { "type": "string", "description": "What matters here and what does not, for the model that sorts what is found, and for the agent started. In the person's words where they gave them." },
+        "brief": { "type": "string", "description": "What matters here, what does not, and what the started agent should do about it, for both the model that sorts what is found and the agent started. In the person's words where they gave them." },
         "triage": {
             "type": "object",
             "description": "The model that sorts what a check found, in one turn with no tools: {\"provider\":…,\"model\":…} from list_models. A local model is suggested, as {\"provider\":\"local\",\"model\":its name}: it costs none of the person's subscription.",

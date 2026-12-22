@@ -276,8 +276,8 @@ pub fn prompt(
          \x20 \"source\": {{\"kind\": \"tool\", \"server\": \"its name\", \"tool\": \"its name\", \
          \"arguments\": {{}}}},\n\
          \x20 \"every_secs\": 60,\n\
-         \x20 \"brief\": \"what matters here and what does not, from the person's words, for \
-         the model that sorts what is found\",\n\
+         \x20 \"brief\": \"what matters here, what does not, and what the started work should do \
+         about it, from the person's words\",\n\
          \x20 \"triage\": {{\"provider\": \"local\", \"model\": \"its name\"}},\n\
          \x20 \"start\": {{\"runs\": \"agent\", \"agent\": \"its name\"}},\n\
          \x20 \"reread\": true,\n\
@@ -293,6 +293,10 @@ pub fn prompt(
          computer that prints what it finds, {{\"kind\": \"command\", \"command\": \"…\"}}. \
          A command is run with no shell, so one that needs a pipe is written `sh -c '…'`. \
          Neither is run until the person has seen it in full and agreed.\n\
+         - \"brief\" is shown both to triage (to decide what matters and what to ignore) and \
+         to the agent or workflow that is started on it (to know what to do). Keep every \
+         instruction the person gave for what a run should do — such as reacting to a message, \
+         reading a thread, or replying there — in \"brief\", in their words.\n\
          - \"every_secs\" is how often to check: 60 unless the person said, or it plainly need \
          not be so often. At least 30.\n\
          - \"triage\" sorts every item for as long as the watch exists, so it is to be cheap: a \
@@ -516,6 +520,8 @@ mod tests {
             "\"Release fixer\": Fixes releases.",
             "Arbor: [{\"id\":\"C042\"}]",
             "7 more at most",
+            "what the started work should do",
+            "Keep every instruction the person gave for what a run should do",
         ] {
             assert!(asked.contains(part), "{part} is not in:\n{asked}");
         }
