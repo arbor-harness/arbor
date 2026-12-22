@@ -518,17 +518,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let spaced = dir.path().join("folder with spaces");
         std::fs::create_dir(&spaced).unwrap();
-        // Copy a real system binary so argv[0] is the executable itself, not an interpreter.
-        let sleep = ["/bin/sleep", "/usr/bin/sleep"]
-            .into_iter()
-            .find(|path| Path::new(path).exists())
-            .expect("sleep binary present");
+        // Use `/bin/sh` rather than `sleep`, which on newer Ubuntu releases is a multicall
+        // uutils binary that rejects an unknown argv[0].
         let binary_name = "arbor-leftover-agent";
         let executable = spaced.join(binary_name);
-        std::fs::copy(sleep, &executable).unwrap();
+        std::fs::copy("/bin/sh", &executable).unwrap();
 
         let mut child = std::process::Command::new(&executable)
-            .arg("30")
+            .args(["-c", "sleep 30"])
             .process_group(0)
             .spawn()
             .unwrap();
