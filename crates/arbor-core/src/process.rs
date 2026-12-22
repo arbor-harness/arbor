@@ -126,23 +126,7 @@ pub(crate) fn stop_leftover(pid: u32, binary: &str) -> bool {
     let Ok(raw) = i32::try_from(pid) else {
         return false;
     };
-    let looks_like_it = || {
-        let seen = std::process::Command::new("ps")
-            .args(["-o", "pgid=,command=", "-p", &pid.to_string()])
-            .output();
-        let Ok(seen) = seen else {
-            return false;
-        };
-        let line = String::from_utf8_lossy(&seen.stdout);
-        let mut words = line.split_whitespace();
-        // Still the head of its own group, and still running that executable.
-        words.next() == Some(pid.to_string().as_str())
-            && words.next().is_some_and(|command| {
-                std::path::Path::new(command)
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy() == binary)
-            })
-    };
+    let looks_like_it = || process_matches(pid, binary);
     if binary.is_empty() || !looks_like_it() {
         return false;
     }
@@ -161,6 +145,73 @@ pub(crate) fn stop_leftover(pid: u32, binary: &str) -> bool {
 #[cfg(not(unix))]
 pub(crate) fn stop_leftover(_pid: u32, _binary: &str) -> bool {
     false
+}
+
+/// Whether `pid` is still the head of its own process group and running `binary`.
+///
+/// Paths can contain spaces (common on macOS and in custom installs), so we never split a full
+/// command line on whitespace. On Linux `/proc/<pid>/cmdline` separates arguments with NUL
+/// bytes and keeps the full executable name without the 15-character truncation of `ps -o comm=`.
+/// Elsewhere `ps -o pgid=,comm=` gives the group id followed by the executable path or name
+/// without its arguments.
+#[cfg(unix)]
+fn process_matches(pid: u32, binary: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+            return pgid_is_self(pid) && argv0_matches(&cmdline, binary);
+        }
+    }
+    let seen = std::process::Command::new("ps")
+        .args(["-o", "pgid=,comm=", "-p", &pid.to_string()])
+        .output();
+    let Ok(seen) = seen else {
+        return false;
+    };
+    matches_pgid_and_comm(&String::from_utf8_lossy(&seen.stdout), pid, binary)
+}
+
+#[cfg(target_os = "linux")]
+fn pgid_is_self(pid: u32) -> bool {
+    let Ok(seen) = std::process::Command::new("ps")
+        .args(["-o", "pgid=", "-p", &pid.to_string()])
+        .output()
+    else {
+        return false;
+    };
+    String::from_utf8_lossy(&seen.stdout).trim() == pid.to_string()
+}
+
+/// Whether `argv[0]` of a NUL-delimited `/proc/<pid>/cmdline` names `binary`.
+#[cfg(any(target_os = "linux", test))]
+fn argv0_matches(cmdline: &[u8], binary: &str) -> bool {
+    let Some(argv0) = cmdline.split(|&byte| byte == 0).next() else {
+        return false;
+    };
+    if argv0.is_empty() {
+        return false;
+    }
+    let command = String::from_utf8_lossy(argv0);
+    std::path::Path::new(command.as_ref())
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy() == binary)
+}
+
+/// Parse one line of `ps -o pgid=,comm=` without splitting a path that contains spaces.
+#[cfg(unix)]
+fn matches_pgid_and_comm(line: &str, pid: u32, binary: &str) -> bool {
+    let trimmed = line.trim();
+    let Some((pgid, comm)) = trimmed.split_once(char::is_whitespace) else {
+        return false;
+    };
+    if pgid != pid.to_string() {
+        return false;
+    }
+    let comm = comm.trim();
+    !comm.is_empty()
+        && std::path::Path::new(comm)
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy() == binary)
 }
 
 /// Keep `line` among the last few things the CLI said on stderr, without its colour codes.
@@ -421,5 +472,72 @@ mod tests {
         let link = within.path().join("link");
         std::os::unix::fs::symlink(&open, &link).unwrap();
         assert!(claim(&link, me).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leftover_matching_handles_paths_with_spaces_and_rejects_wrong_processes() {
+        assert!(matches_pgid_and_comm(
+            "  4242 /Applications/My Tools/claude\n",
+            4242,
+            "claude"
+        ));
+        assert!(matches_pgid_and_comm("4242 claude", 4242, "claude"));
+        assert!(!matches_pgid_and_comm(
+            "  9999 /Applications/My Tools/claude\n",
+            4242,
+            "claude"
+        ));
+        assert!(!matches_pgid_and_comm(
+            "4242 /usr/bin/other",
+            4242,
+            "claude"
+        ));
+
+        assert!(argv0_matches(
+            b"/Users/alice/My Apps/claude\0--print\0",
+            "claude"
+        ));
+        assert!(argv0_matches(
+            b"/tmp/dir with spaces/a-very-long-binary-name\0",
+            "a-very-long-binary-name"
+        ));
+        // An argument that mentions the binary name must not match a different executable.
+        assert!(!argv0_matches(
+            b"/usr/bin/other\0/path/to/claude\0",
+            "claude"
+        ));
+        assert!(!argv0_matches(b"", "claude"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_leftover_stops_a_process_started_from_a_folder_with_spaces() {
+        use std::os::unix::process::CommandExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let spaced = dir.path().join("folder with spaces");
+        std::fs::create_dir(&spaced).unwrap();
+        // Use `/bin/sh` rather than `sleep`, which on newer Ubuntu releases is a multicall
+        // uutils binary that rejects an unknown argv[0].
+        let binary_name = "arbor-leftover-agent";
+        let executable = spaced.join(binary_name);
+        std::fs::copy("/bin/sh", &executable).unwrap();
+
+        let mut child = std::process::Command::new(&executable)
+            .args(["-c", "sleep 30"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+
+        // Wrong name is left alone.
+        assert!(!stop_leftover(pid, "other-binary"));
+        assert!(child.try_wait().unwrap().is_none());
+
+        // Matching name in a spaced path is recognized and stopped.
+        assert!(stop_leftover(pid, binary_name));
+        let status = child.wait().unwrap();
+        assert!(!status.success());
     }
 }
