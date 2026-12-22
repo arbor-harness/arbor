@@ -289,6 +289,11 @@ impl Run {
         self.stop_asked = false;
     }
 
+    /// Whether there are records the history has not been given yet.
+    pub fn has_unkept(&self) -> bool {
+        !self.unkept.is_empty()
+    }
+
     /// What the history has not been given yet, for giving to it.
     pub fn take_unkept(&mut self) -> Vec<Record> {
         std::mem::take(&mut self.unkept)
