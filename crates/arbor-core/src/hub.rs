@@ -2173,8 +2173,7 @@ impl State {
         mut inbox: mpsc::UnboundedReceiver<Message>,
         mut tool_calls: mpsc::UnboundedReceiver<ToolCall<Caller>>,
     ) {
-        let mut ticks = tokio::time::interval(FLUSH_EVERY);
-        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut flush_at: Option<tokio::time::Instant> = None;
         let mut schedule_checks = tokio::time::interval(SCHEDULE_CHECK);
         schedule_checks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut disk_checks = tokio::time::interval(DISK_CHECK);
@@ -2184,6 +2183,17 @@ impl State {
             tokio::time::interval_at(tokio::time::Instant::now() + LIMITS_CHECK, LIMITS_CHECK);
         limit_checks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
+            if self.needs_tick() {
+                flush_at.get_or_insert_with(|| tokio::time::Instant::now() + FLUSH_EVERY);
+            } else {
+                flush_at = None;
+            }
+            let flush_tick = async {
+                match flush_at {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 message = inbox.recv() => match message {
                     Some(Message::Command(command)) => self.command(command),
@@ -2282,7 +2292,8 @@ impl State {
                     None => return,
                 },
                 Some(call) = tool_calls.recv() => self.tool_call(call),
-                _ = ticks.tick() => {
+                _ = flush_tick => {
+                    flush_at = None;
                     self.switch_settled();
                     self.share_limits();
                     self.rebrief_typed();
@@ -7519,6 +7530,32 @@ impl State {
     }
 
     // ---------------------------------------------------------------- telling the interface
+
+    /// Whether the short flush-and-settle timer needs to be armed: something is waiting to be
+    /// flushed, persisted, or settled after a short pause. When nothing is, the event loop sleeps
+    /// without waking every 40ms.
+    fn needs_tick(&self) -> bool {
+        !self.outbox.is_empty()
+            || self.secrets_dirty
+            || self.board_dirty
+            || self.schedules_dirty
+            || self.watching.dirty
+            || self.servers_dirty
+            || self.own_server_dirty
+            || self.local.dirty
+            || self.agents_dirty
+            || self.workflows_dirty
+            || self.choosing_dirty
+            || !self.usage_dirty.is_empty()
+            || self.providers_dirty
+            || self.runs.values().any(|tracked| {
+                tracked.dirty
+                    || tracked.run.has_unkept()
+                    || tracked.switch == Switch::Pending
+                    || tracked.held_back.is_some()
+                    || tracked.rebrief.is_some()
+            })
+    }
 
     /// Send out everything that changed since the last flush, and save the board if it did.
     fn flush(&mut self) {
@@ -12990,5 +13027,18 @@ mod tests {
                 position: Some(0),
             }
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_hub_flushes_promptly_when_work_arrives_again() {
+        let mut f = fixture();
+        // Let startup settle and drain any initial updates.
+        let _ = f.hub.snapshot().await.unwrap();
+        // Sitting completely idle for a long stretch must not prevent the next command
+        // from arming the flush timer and delivering its board update promptly.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let id = f.create("After idle", false).await;
+        let snapshot = f.hub.snapshot().await.unwrap();
+        assert!(snapshot.cards.iter().any(|card| card.id == id));
     }
 }
