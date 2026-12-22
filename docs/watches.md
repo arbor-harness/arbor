@@ -53,13 +53,13 @@ With Slack set up as a [tool server](mcp.md), *New watch* offers *Answer @arbor 
 writes out the words for a watch, for you to change and then set up like any other: Arbor
 reads Slack as you for messages of your own that say `@arbor`, such as "@arbor can you do
 this thread?", and starts an architect on each new one. The architect first reacts to the
-message with a thumbs up, so that you can see in Slack that it was picked up, or replies "On
-it" where it cannot react. It then does what the message asks, reads the thread it is in
-when it speaks of one, and replies there with what was done.
+message with a robot emoji (`robot_face`), so that you can see in Slack that Arbor picked it
+up, or replies "On it" where it cannot react. It then does what the message asks, reads the
+thread it is in when it speaks of one, and replies there with what was done.
 
 - `@arbor` is plain text. Nothing is installed in Slack and nobody is added to the
   workspace: the message is found by searching, so within one interval of the watch and not
-  at once. The thumbs up comes once a run has started on it, which is after that and after
+  at once. The reaction comes once a run has started on it, which is after that and after
   triage.
 - As it is written, only your own messages are requests. A watch that took anybody's would
   have anybody who can write where you can read give work to your computer. Change the words

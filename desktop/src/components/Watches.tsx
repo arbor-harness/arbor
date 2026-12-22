@@ -131,7 +131,7 @@ function startLine(start: WatchStart, names: { agent?: string; workflow?: string
  * `server` is what their Slack tool server is called.
  */
 function askedInSlack(server: string): string {
-  return `Watch ${server} for messages I write myself that say @arbor, such as "@arbor can you do this thread?". Only the newest results need reading, not further pages. Each such message is me asking Arbor for something. Before anything else, react to the message with a thumbs up so that I can see it was picked up, or reply "On it" in its thread if a reaction cannot be added. Then do what it asks, read the thread it is in when it speaks of one, and reply in that thread with what was done. Ignore messages that are not mine. Start an architect on whichever subscription's usage limit resets soonest.`;
+  return `Watch ${server} for messages I write myself that say @arbor, such as "@arbor can you do this thread?". Only the newest results need reading, not further pages. Each such message is me asking Arbor for something. Before anything else, react to the message with a robot emoji (robot_face) so that I can see Arbor picked it up, or reply "On it" in its thread if a reaction cannot be added. Then do what it asks, read the thread it is in when it speaks of one, and reply in that thread with what was done. Ignore messages that are not mine. Start an architect on whichever subscription's usage limit resets soonest.`;
 }
 
 /** The person's Slack tool server, if one is set up and switched on. */
@@ -620,7 +620,7 @@ function WatchSetUpForm({ changing, onClose, onSaved, onDetails }: { changing?: 
             </Button>
           </span>
           <p className="field-hint">
-            Write “@arbor can you do this thread?” in Slack and Arbor starts on it, reading {slack.name} as you, and reacts to your message with a thumbs up when it does. Nobody is there to ask when it runs: once it is drafted, say under <em>Permissions</em> what its runs may do without asking.
+            Write “@arbor can you do this thread?” in Slack and Arbor starts on it, reading {slack.name} as you, and reacts to your message with a robot emoji when it does. Nobody is there to ask when it runs: once it is drafted, say under <em>Permissions</em> what its runs may do without asking.
             {slack.trusted ? '' : ` To react and reply in Slack they also need ${slack.name} set to need no asking, under MCP servers.`}
           </p>
         </div>
@@ -1019,8 +1019,8 @@ function WatchForm({ changing, filled, onClose, onSaved, onBack }: { changing?: 
       </Field>
       {everyProblem && <p className="field-problem">{everyProblem}</p>}
 
-      <Field label="Brief" hint="What matters here and what does not, in your words. Triage goes by it, and what is started is shown it.">
-        <SpeechArea rows={3} value={brief} onValue={setBrief} placeholder="What matters here and what does not" />
+      <Field label="Brief" hint="What matters here, what does not, and what to do about it, in your words. Triage goes by it, and what is started is shown it.">
+        <SpeechArea rows={3} value={brief} onValue={setBrief} placeholder="What matters here, what does not, and what to do about it" />
       </Field>
 
       <div className="field">
