@@ -1218,6 +1218,7 @@ impl Hub {
             local: local::Local::new(),
             jobs: HashMap::new(),
             watching,
+            copy_busy: HashSet::new(),
         };
         let ids: Vec<u64> = state.board.servers.iter().map(|s| s.id).collect();
         for id in ids {
@@ -1658,6 +1659,27 @@ const TYPED: Duration = if cfg!(test) {
     Duration::from_secs(20)
 };
 
+/// The peer copies in `peers` that change some of the same files as `copy`.
+fn overlapping_copies(
+    copy: &own_copy::OwnCopy,
+    peers: &[(u64, String, own_copy::OwnCopy)],
+) -> Vec<(u64, String, Vec<String>)> {
+    let mine = own_copy::changed(copy);
+    if mine.is_empty() {
+        return Vec::new();
+    }
+    peers
+        .iter()
+        .filter_map(|(id, title, theirs)| {
+            let shared: Vec<String> = own_copy::changed(theirs)
+                .into_iter()
+                .filter(|file| mine.contains(file))
+                .collect();
+            (!shared.is_empty()).then(|| (*id, title.clone(), shared))
+        })
+        .collect()
+}
+
 /// `files` as a sentence names them: the first ten, and how many more there are.
 fn some_files(files: &[String]) -> String {
     let named = files
@@ -1730,6 +1752,28 @@ enum Message {
         card: u64,
         generation: u64,
         commit: String,
+    },
+    /// Removing a feature's own copy finished off the event loop.
+    CopyRemoved {
+        card: u64,
+        title: String,
+        copy: own_copy::OwnCopy,
+        notify: bool,
+        outcome: Result<own_copy::Safe, own_copy::Kept>,
+    },
+    /// Merging a feature's own copy into its project finished off the event loop.
+    CopyMerged {
+        card: u64,
+        title: String,
+        done: bool,
+        overlapping: Vec<(u64, String, Vec<String>)>,
+        outcome: Result<String, String>,
+    },
+    /// Discarding a feature's own copy finished off the event loop.
+    CopyDiscarded {
+        card: u64,
+        copy: own_copy::OwnCopy,
+        outcome: Result<(), String>,
     },
     /// The check of a card's goal has run: the one started as `serial`.
     GoalChecked {
@@ -2136,6 +2180,8 @@ struct State {
     /// The models on the person's own computer: what is known of each, and the tasks they
     /// are at work on.
     local: local::Local,
+    /// Cards with a git worktree operation currently running off the event loop.
+    copy_busy: HashSet<u64>,
 }
 
 /// One try of a tool server by the CLIs.
@@ -2205,6 +2251,15 @@ impl State {
                     }
                     Some(Message::StartedFrom { card, generation, commit }) => {
                         self.started_from(card, generation, commit);
+                    }
+                    Some(Message::CopyRemoved { card, title, copy, notify, outcome }) => {
+                        self.copy_removed(card, &title, &copy, notify, outcome);
+                    }
+                    Some(Message::CopyMerged { card, title, done, overlapping, outcome }) => {
+                        self.copy_merged(card, &title, done, overlapping, outcome);
+                    }
+                    Some(Message::CopyDiscarded { card, copy, outcome }) => {
+                        self.copy_discarded(card, &copy, outcome);
                     }
                     Some(Message::AskFinished { ask, token, outcome }) => {
                         self.ask_finished(ask, token, outcome);
@@ -3808,50 +3863,91 @@ impl State {
     }
 
     /// Take away a finished feature's own copy of the project, if nothing in it would be lost,
-    /// and say so either way.
+    /// and say so either way. Runs off the event loop because checking whether a branch was
+    /// pushed may contact its remote.
     fn tidy_copy(&mut self, id: u64) {
+        self.tidy_copy_with(id, true);
+    }
+
+    fn tidy_copy_with(&mut self, id: u64, notify: bool) {
         let Some(card) = self.board.card(id) else {
             return;
         };
         let Some(copy) = card.copy.clone() else {
             return;
         };
+        if !self.copy_busy.insert(id) {
+            return;
+        }
         let title = card.title.clone();
-        match own_copy::remove(&copy) {
+        let messages = self.messages.clone();
+        tokio::task::spawn_blocking(move || {
+            let outcome = own_copy::remove(&copy);
+            if let Some(tx) = messages.upgrade() {
+                let _ = tx.send(Message::CopyRemoved {
+                    card: id,
+                    title,
+                    copy,
+                    notify,
+                    outcome,
+                });
+            }
+        });
+    }
+
+    fn copy_removed(
+        &mut self,
+        id: u64,
+        title: &str,
+        copy: &own_copy::OwnCopy,
+        notify: bool,
+        outcome: Result<own_copy::Safe, own_copy::Kept>,
+    ) {
+        self.copy_busy.remove(&id);
+        match outcome {
             Ok(safe) => {
-                if let Some(saved) = self.board.card_mut(id) {
+                if let Some(saved) = self.board.card_mut(id)
+                    && saved.copy.as_ref() == Some(copy)
+                {
                     saved.copy = None;
                     // A conversation had there cannot be picked up anywhere else.
                     saved.session = None;
                     self.board_dirty = true;
                 }
-                let said = match safe {
-                    own_copy::Safe::InProject => format!(
-                        "\"{title}\" no longer needs its own copy of the project, so it was \
-                         removed. Nothing was lost: all its work is in the project."
-                    ),
-                    own_copy::Safe::Pushed(to) => format!(
-                        "\"{title}\" no longer needs its own copy of the project, so it was \
-                         removed. Nothing was lost: all its work was pushed to {to}. The \
-                         project's folder here does not have it until that is pulled."
-                    ),
-                };
-                self.notify(NoticeLevel::Info, &said);
+                if notify {
+                    let said = match safe {
+                        own_copy::Safe::InProject => format!(
+                            "\"{title}\" no longer needs its own copy of the project, so it was \
+                             removed. Nothing was lost: all its work is in the project."
+                        ),
+                        own_copy::Safe::Pushed(to) => format!(
+                            "\"{title}\" no longer needs its own copy of the project, so it was \
+                             removed. Nothing was lost: all its work was pushed to {to}. The \
+                             project's folder here does not have it until that is pulled."
+                        ),
+                    };
+                    self.notify(NoticeLevel::Info, &said);
+                }
             }
-            Err(kept) => self.notify(
-                NoticeLevel::Warn,
-                &format!(
-                    "The copy of the project made for \"{title}\" was kept, at {} on the \
-                     branch {}: {}.",
-                    copy.root,
-                    copy.branch,
-                    kept.why()
-                ),
-            ),
+            Err(kept) => {
+                if notify {
+                    self.notify(
+                        NoticeLevel::Warn,
+                        &format!(
+                            "The copy of the project made for \"{title}\" was kept, at {} on the \
+                             branch {}: {}.",
+                            copy.root,
+                            copy.branch,
+                            kept.why()
+                        ),
+                    );
+                }
+            }
         }
     }
 
-    /// Bring what a feature committed in its own copy into the project.
+    /// Bring what a feature committed in its own copy into the project, off the event loop so
+    /// git never stalls other sessions or the interface.
     fn merge_copy(&mut self, id: u64) {
         let Some(card) = self.board.card(id) else {
             return;
@@ -3876,9 +3972,51 @@ impl State {
                 ),
             );
         }
-        // Once merged, the copy changes nothing the project does not have.
-        let overlapping = self.overlapping(id);
-        match own_copy::merge(&copy) {
+        if !self.copy_busy.insert(id) {
+            return;
+        }
+        // Snapshot peer copies in the same repository so overlap checks run off the event loop too.
+        let peers: Vec<(u64, String, own_copy::OwnCopy)> = self
+            .board
+            .cards
+            .iter()
+            .filter(|other| other.id != id && other.archived.is_none())
+            .filter(|other| matches!(other.column, Column::InProgress | Column::Review))
+            .filter_map(|other| {
+                let theirs = other
+                    .copy
+                    .as_ref()
+                    .filter(|theirs| theirs.repo == copy.repo)?;
+                Some((other.id, other.title.clone(), theirs.clone()))
+            })
+            .collect();
+        let messages = self.messages.clone();
+        tokio::task::spawn_blocking(move || {
+            // Once merged, the copy changes nothing the project does not have.
+            let overlapping = overlapping_copies(&copy, &peers);
+            let outcome = own_copy::merge(&copy);
+            if let Some(tx) = messages.upgrade() {
+                let _ = tx.send(Message::CopyMerged {
+                    card: id,
+                    title,
+                    done,
+                    overlapping,
+                    outcome,
+                });
+            }
+        });
+    }
+
+    fn copy_merged(
+        &mut self,
+        id: u64,
+        title: &str,
+        done: bool,
+        overlapping: Vec<(u64, String, Vec<String>)>,
+        outcome: Result<String, String>,
+    ) {
+        self.copy_busy.remove(&id);
+        match outcome {
             Ok(into) => {
                 let mut said = format!("The work of \"{title}\" was merged into {into}.");
                 for (_, other, files) in overlapping {
@@ -3912,9 +4050,29 @@ impl State {
                 "Stop this feature's agents before removing the copy they work in.",
             );
         }
-        match own_copy::discard(&copy) {
+        if !self.copy_busy.insert(id) {
+            return;
+        }
+        let messages = self.messages.clone();
+        tokio::task::spawn_blocking(move || {
+            let outcome = own_copy::discard(&copy);
+            if let Some(tx) = messages.upgrade() {
+                let _ = tx.send(Message::CopyDiscarded {
+                    card: id,
+                    copy,
+                    outcome,
+                });
+            }
+        });
+    }
+
+    fn copy_discarded(&mut self, id: u64, copy: &own_copy::OwnCopy, outcome: Result<(), String>) {
+        self.copy_busy.remove(&id);
+        match outcome {
             Ok(()) => {
-                if let Some(saved) = self.board.card_mut(id) {
+                if let Some(saved) = self.board.card_mut(id)
+                    && saved.copy.as_ref() == Some(copy)
+                {
                     saved.copy = None;
                     // A conversation had there cannot be picked up anywhere else.
                     saved.session = None;
@@ -3960,9 +4118,7 @@ impl State {
         self.keep_card(id);
         // Its own copy of the project goes too, if nothing would be lost by that. Said once
         // for everything put away together, not once for each.
-        let said = self.outbox.len();
-        self.tidy_copy(id);
-        self.outbox.truncate(said);
+        self.tidy_copy_with(id, false);
         let (mut report, mut changed) = (None, Vec::new());
         if let Some(history) = &mut self.history {
             (report, changed) = history::summed_up(&history.of(id));
@@ -6919,11 +7075,8 @@ impl State {
         let Some(copy) = self.board.card(id).and_then(|card| card.copy.as_ref()) else {
             return Vec::new();
         };
-        let mine = own_copy::changed(copy);
-        if mine.is_empty() {
-            return Vec::new();
-        }
-        self.board
+        let peers: Vec<(u64, String, own_copy::OwnCopy)> = self
+            .board
             .cards
             .iter()
             .filter(|other| other.id != id && other.archived.is_none())
@@ -6933,13 +7086,10 @@ impl State {
                     .copy
                     .as_ref()
                     .filter(|theirs| theirs.repo == copy.repo)?;
-                let shared: Vec<String> = own_copy::changed(theirs)
-                    .into_iter()
-                    .filter(|file| mine.contains(file))
-                    .collect();
-                (!shared.is_empty()).then(|| (other.id, other.title.clone(), shared))
+                Some((other.id, other.title.clone(), theirs.clone()))
             })
-            .collect()
+            .collect();
+        overlapping_copies(copy, &peers)
     }
 
     /// The other sessions an agent could ask, as the JSON it is shown.
@@ -8894,6 +9044,98 @@ mod tests {
         let removed = f.notice().await;
         assert!(removed.contains("Nothing was lost"), "{removed}");
         assert!(!Path::new(&copy.root).exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn removing_a_copy_with_a_slow_remote_does_not_stall_the_hub() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut f = fixture();
+        let remote = f.dir.path().join("origin.git");
+        let project = f.dir.path().join("shop");
+        std::fs::create_dir_all(&remote).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                done.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&done.stderr)
+            );
+        };
+        git(&remote, &["init", "--bare", "-q", "-b", "main"]);
+        std::fs::write(project.join("a.txt"), "one\n").unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@t"],
+            &["add", "."],
+            &["commit", "-q", "-m", "first"],
+            &["remote", "add", "origin", &remote.display().to_string()],
+            &["push", "-q", "-u", "origin", "main"],
+        ] {
+            git(&project, args);
+        }
+
+        // Slow down fetches from origin so `own_copy::remove` spends ~600ms talking to git.
+        let slow_pack = f.dir.path().join("slow-upload-pack.sh");
+        std::fs::write(
+            &slow_pack,
+            "#!/bin/sh\nsleep 0.6\nexec git-upload-pack \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&slow_pack, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(
+            &project,
+            &[
+                "config",
+                "remote.origin.uploadpack",
+                &slow_pack.display().to_string(),
+            ],
+        );
+
+        f.hub.command(Command::CreateCard {
+            draft: CardDraft {
+                cwd: project.display().to_string(),
+                ..draft("Add search")
+            },
+            start: true,
+        });
+        f.card_in(Column::Review).await;
+        let card = f.hub.snapshot().await.unwrap().cards[0].clone();
+        let copy = card.copy.clone().expect("a copy of its own");
+
+        // Commit unmerged work in the copy so `own_copy::remove` must fetch origin to check it.
+        std::fs::write(Path::new(&copy.root).join("extra.txt"), "work\n").unwrap();
+        git(Path::new(&copy.root), &["add", "extra.txt"]);
+        git(Path::new(&copy.root), &["commit", "-q", "-m", "unmerged"]);
+
+        // Moving to Done triggers `tidy_copy` -> `own_copy::remove` -> slow `git fetch`.
+        f.hub.command(Command::MoveCard {
+            id: card.id,
+            column: Column::Done,
+            position: None,
+        });
+        // Give the hub a moment to accept MoveCard and spawn the blocking git task, then check
+        // that snapshots stay responsive while git is still sleeping.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let started = std::time::Instant::now();
+        let snapshot = f.hub.snapshot().await.unwrap();
+        assert_eq!(snapshot.cards[0].column, Column::Done);
+        assert!(
+            started.elapsed() < Duration::from_millis(300),
+            "hub stalled for {:?} while git fetch was running",
+            started.elapsed()
+        );
+
+        let kept = f.notice().await;
+        assert!(kept.contains("was kept"), "{kept}");
     }
 
     #[tokio::test(start_paused = true)]
