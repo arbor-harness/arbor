@@ -90,6 +90,6 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
       - name: Tests
         run: uv run --no-project --python 3.12 --with harbor==0.28.0 --with pytest pytest bench/tests
