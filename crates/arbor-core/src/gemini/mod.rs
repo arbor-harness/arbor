@@ -564,6 +564,7 @@ fn models_from(listing: &str) -> Vec<ModelChoice> {
                     resolved: None,
                     efforts: Vec::new(),
                     default_effort: None,
+                    fast: false,
                 });
                 models.len() - 1
             }

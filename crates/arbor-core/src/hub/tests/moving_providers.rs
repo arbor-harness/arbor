@@ -15,6 +15,7 @@ fn to_codex(id: u64) -> Command {
         provider: "codex".into(),
         model: Some(" gpt-big ".into()),
         effort: Some("high".into()),
+        fast: false,
     }
 }
 
@@ -143,6 +144,7 @@ async fn a_feature_moved_back_before_anything_was_said_elsewhere_keeps_its_conve
         provider: "claude".into(),
         model: None,
         effort: None,
+        fast: false,
     });
     f.hub.command(Command::ContinueCard { id: card.id });
     f.run_where(|run| run.live).await;
@@ -174,6 +176,7 @@ async fn a_feature_never_started_is_moved_with_nothing_to_hand_over() {
         provider: "nowhere".into(),
         model: None,
         effort: None,
+        fast: false,
     });
     assert!(f.notice().await.contains("does not have \"nowhere\""));
 }

@@ -211,6 +211,7 @@ impl Provider for Lead {
                 resolved: None,
                 efforts: Vec::new(),
                 default_effort: model.effort.clone(),
+                fast: false,
             })
             .collect();
         if info.models.is_empty() {

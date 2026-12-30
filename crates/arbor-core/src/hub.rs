@@ -404,9 +404,10 @@ pub enum Command {
     },
     /// Change the model and effort one of a card's agents runs on: its architect, or the
     /// `worker` of that name. `None` for either leaves that choice to the CLI, or for a worker
-    /// to the architect. Agents at work use it from here on: at once where their CLI can
-    /// change it under them, and otherwise by being started again, with their conversation
-    /// kept, as soon as none of them is in the middle of anything.
+    /// to the architect. `fast` is for the architect alone: whether it runs in its CLI's fast
+    /// mode. Agents at work use it from here on: at once where their CLI can change it under
+    /// them, and otherwise by being started again, with their conversation kept, as soon as
+    /// none of them is in the middle of anything.
     SetAgentModel {
         id: u64,
         #[serde(default)]
@@ -415,11 +416,14 @@ pub enum Command {
         model: Option<String>,
         #[serde(default)]
         effort: Option<String>,
+        #[serde(default)]
+        fast: bool,
     },
-    /// Move a card to another provider, with the `model` and `effort` its architect runs on
-    /// there. What was said so far cannot go from one CLI to another, so the architect there is
-    /// told it. Agents at work are started again on the new provider as soon as none of them
-    /// is in the middle of anything; stopped ones are when the card is next continued.
+    /// Move a card to another provider, with the `model`, `effort` and `fast` mode its
+    /// architect runs on there. What was said so far cannot go from one CLI to another, so the
+    /// architect there is told it. Agents at work are started again on the new provider as
+    /// soon as none of them is in the middle of anything; stopped ones are when the card is
+    /// next continued.
     SetProvider {
         id: u64,
         provider: String,
@@ -427,6 +431,8 @@ pub enum Command {
         model: Option<String>,
         #[serde(default)]
         effort: Option<String>,
+        #[serde(default)]
+        fast: bool,
     },
     /// Change what every session's architect is told from its start, for the sessions started
     /// or continued from now on. `None` puts back what the application itself wrote.
@@ -2707,13 +2713,15 @@ impl State {
                 worker,
                 model,
                 effort,
-            } => self.set_agent_model(id, worker.as_deref(), model, effort),
+                fast,
+            } => self.set_agent_model(id, worker.as_deref(), model, effort, fast),
             Command::SetProvider {
                 id,
                 provider,
                 model,
                 effort,
-            } => self.set_provider(id, &provider, model, effort),
+                fast,
+            } => self.set_provider(id, &provider, model, effort, fast),
             Command::SetSessionPrompt { text } => {
                 // The application's own words, given back, are no change of the person's.
                 let text = text
@@ -3371,6 +3379,7 @@ impl State {
                 .effort
                 .take()
                 .filter(|effort| instead.efforts.contains(effort));
+            spec.fast &= instead.fast;
         }
         // What a worker could be moved to, should one say its task needs more than it has.
         spec.models = self
@@ -4518,13 +4527,15 @@ impl State {
     }
 
     /// Change what the architect of `id`, or its `worker` of that name, runs on. It is saved
-    /// with the feature whatever happens next; agents at work are moved over to it.
+    /// with the feature whatever happens next; agents at work are moved over to it. `fast` is
+    /// the architect's alone, and is let be for a worker.
     fn set_agent_model(
         &mut self,
         id: u64,
         worker: Option<&str>,
         model: Option<String>,
         effort: Option<String>,
+        fast: bool,
     ) {
         let chosen = |text: Option<String>| {
             text.map(|text| text.trim().to_owned())
@@ -4542,13 +4553,14 @@ impl State {
         let Some(card) = self.board.card_mut(id) else {
             return;
         };
-        let (was_model, was_effort) = match worker {
+        let (was_model, was_effort, was_fast) = match worker {
             None => (
                 &mut card.team.architect_model,
                 &mut card.team.architect_effort,
+                Some(&mut card.team.architect_fast),
             ),
             Some(name) => match card.team.workers.iter_mut().find(|role| role.name == name) {
-                Some(role) => (&mut role.model, &mut role.effort),
+                Some(role) => (&mut role.model, &mut role.effort, None),
                 None => {
                     let why = if from_library {
                         format!(
@@ -4562,11 +4574,17 @@ impl State {
                 }
             },
         };
-        if (&*was_model, &*was_effort) == (&model, &effort) {
+        let fast = fast && was_fast.is_some();
+        if (&*was_model, &*was_effort) == (&model, &effort)
+            && was_fast.as_deref().is_none_or(|was| *was == fast)
+        {
             return;
         }
         *was_model = model.clone();
         *was_effort = effort.clone();
+        if let Some(was_fast) = was_fast {
+            *was_fast = fast;
+        }
         let saved_on = card.team.provider.clone();
         self.board_dirty = true;
 
@@ -4603,12 +4621,13 @@ impl State {
             "the provider's usual model"
         };
         let on = format!(
-            "{}{}",
+            "{}{}{}",
             model.as_deref().unwrap_or(fallback),
             effort
                 .as_deref()
                 .map(|effort| format!(", {effort} effort"))
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            if fast { ", in fast mode" } else { "" }
         );
         let how = match worker {
             None if provider.switches_live() => How::Live,
@@ -4621,7 +4640,7 @@ impl State {
         };
         match how {
             How::Live => {
-                tracked.run.set_model(model, effort);
+                tracked.run.set_model(model, effort, fast);
                 tracked.run.notice(
                     NoticeLevel::Info,
                     &format!("{who} runs on {on} from here on."),
@@ -4806,7 +4825,8 @@ impl State {
             .map_or_else(|| name.to_owned(), |provider| provider.label().to_owned())
     }
 
-    /// Move the feature `id` to `provider`, with its architect on `model` at `effort` there. It
+    /// Move the feature `id` to `provider`, with its architect on `model` at `effort` there, in
+    /// fast mode if `fast`. It
     /// is saved with the feature whatever happens next. Agents at work are started again on
     /// the new provider once none of them is in the middle of anything, and its architect is
     /// told what was said so far, since the conversation itself cannot follow.
@@ -4816,12 +4836,13 @@ impl State {
         provider: &str,
         model: Option<String>,
         effort: Option<String>,
+        fast: bool,
     ) {
         let Some(from) = self.board.card(id).map(|card| card.team.provider.clone()) else {
             return;
         };
         if from == provider {
-            return self.set_agent_model(id, None, model, effort);
+            return self.set_agent_model(id, None, model, effort, fast);
         }
         let Some(to) = self.provider(provider) else {
             return self.notify(
@@ -4856,6 +4877,7 @@ impl State {
         }
         card.team.architect_model = model.clone();
         card.team.architect_effort = effort.clone();
+        card.team.architect_fast = fast;
         if !same_kind {
             // The names of one CLI's models mean nothing to another: its workers run on the
             // architect's until they are given models of the new one. A worker on a local model
@@ -4875,13 +4897,14 @@ impl State {
         self.board_dirty = true;
 
         let on = format!(
-            "{}, on {}{}",
+            "{}, on {}{}{}",
             to.label(),
             model.as_deref().unwrap_or("its usual model"),
             effort
                 .as_deref()
                 .map(|effort| format!(" at {effort} effort"))
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            if fast { " in fast mode" } else { "" }
         );
         let Some(tracked) = self.runs.get_mut(&id) else {
             return;
@@ -4942,6 +4965,7 @@ impl State {
         let from = card.team.provider.clone();
         let model = card.team.architect_model.clone();
         let effort = card.team.architect_effort.clone();
+        let fast = card.team.architect_fast;
         // Agents already on their way to something else are not moved a second time.
         let Some(tracked) = self.runs.get_mut(&id) else {
             return false;
@@ -5025,7 +5049,7 @@ impl State {
                     ),
                 );
             }
-            self.set_agent_model(id, None, Some(next.id), effort);
+            self.set_agent_model(id, None, Some(next.id), effort, fast && next.fast);
             if let Some(tracked) = self.runs.get_mut(&id) {
                 if tracked.switch == Switch::Pending {
                     tracked.carry_on = true;
@@ -5080,7 +5104,13 @@ impl State {
         );
         // Another account of the same CLI has the same models. A different CLI has its own.
         let same = self.same_kind(&from, &to);
-        self.set_provider(id, &to, model.filter(|_| same), effort.filter(|_| same));
+        self.set_provider(
+            id,
+            &to,
+            model.filter(|_| same),
+            effort.filter(|_| same),
+            fast && same,
+        );
         if let Some(tracked) = self.runs.get_mut(&id) {
             tracked.carry_on = tracked.switch == Switch::Pending;
         }
@@ -8270,6 +8300,7 @@ mod tests {
                         resolved: None,
                         efforts: Vec::new(),
                         default_effort: None,
+                        fast: false,
                     };
                     info.models = vec![model("big", false), model("usual", true)];
                 }
@@ -10133,6 +10164,7 @@ mod tests {
             worker: None,
             model: Some(" big ".into()),
             effort: Some("high".into()),
+            fast: true,
         });
         // The agent itself says what it now runs on, and the feature keeps the choice.
         let run = f
@@ -10143,11 +10175,12 @@ mod tests {
         let saved = f.hub.snapshot().await.unwrap().cards[0].team.clone();
         assert_eq!(saved.architect_model.as_deref(), Some("big"));
         assert_eq!(saved.architect_effort.as_deref(), Some("high"));
+        assert!(saved.architect_fast);
         // Nothing was started again for it.
         assert_eq!(f.spawned.lock().unwrap().len(), 1);
         assert!(noticed(
             &f.root_entries(card.id).await,
-            "The architect runs on big, high effort from here on."
+            "The architect runs on big, high effort, in fast mode from here on."
         ));
     }
 
@@ -10253,6 +10286,8 @@ mod tests {
             worker: Some("builder".into()),
             model: Some("big".into()),
             effort: Some("high".into()),
+            // Fast mode is the architect's alone.
+            fast: true,
         });
         let run = f.run_where(|run| run.switching).await;
         assert_eq!(run.status, RunStatus::Working);
@@ -10275,6 +10310,7 @@ mod tests {
         assert_eq!(spawned[1].resume.as_deref(), Some("conversation-1"));
         assert_eq!(spawned[1].team[0].model.as_deref(), Some("big"));
         assert_eq!(spawned[1].team[0].effort.as_deref(), Some("high"));
+        assert!(!spawned[1].fast);
 
         // One terminal throughout: what was said before is still there, and what was said
         // in between was answered.
@@ -10311,6 +10347,7 @@ mod tests {
             worker: None,
             model: Some("gpt-big".into()),
             effort: None,
+            fast: false,
         });
         f.run_where(|run| run.switching).await;
         // Nobody sees them gone: the terminal they had goes straight on.
@@ -10335,6 +10372,7 @@ mod tests {
             worker: None,
             model: Some("gpt-big".into()),
             effort: None,
+            fast: false,
         });
         f.hub.command(Command::StopCard { id: card.id });
         let run = f.run_where(|run| !run.live).await;
@@ -10364,6 +10402,7 @@ mod tests {
             worker: Some("builder".into()),
             model: Some("gpt-big".into()),
             effort: None,
+            fast: false,
         });
         f.run_where(|run| run.status == RunStatus::Working).await;
         f.run_where(|run| run.status == RunStatus::Idle).await;
@@ -10386,12 +10425,14 @@ mod tests {
             worker: None,
             model: Some("big".into()),
             effort: None,
+            fast: false,
         });
         f.hub.command(Command::SetAgentModel {
             id,
             worker: Some("nobody".into()),
             model: Some("big".into()),
             effort: None,
+            fast: false,
         });
         assert_eq!(
             f.notice().await,
@@ -12992,6 +13033,7 @@ mod tests {
                         resolved: None,
                         efforts: vec!["low".into(), "high".into()],
                         default_effort: Some("low".into()),
+                        fast: false,
                     }],
                     needs_sign_in: true,
                     sign_in: Some(SignIn {
@@ -13009,7 +13051,8 @@ mod tests {
                 "status": "unavailable",
                 "problem": "Not logged in.", "account": null, "version": "0.172.0",
                 "models": [{ "id": "gpt-big", "label": "GPT Big", "note": null, "default": true, "delegates": false,
-                             "resolved": null, "efforts": ["low", "high"], "default_effort": "low" }],
+                             "resolved": null, "efforts": ["low", "high"], "default_effort": "low",
+                             "fast": false }],
                 "needs_sign_in": true,
                 "sign_in": { "url": "https://example.test/sign-in", "accepts_code": true },
                 "tool_servers": true,

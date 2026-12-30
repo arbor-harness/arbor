@@ -69,6 +69,8 @@ export interface TeamDesign {
   architect_model: string | null;
   /** How hard the architect should think; null leaves it to the provider. */
   architect_effort: string | null;
+  /** Whether the architect runs in its CLI's fast mode. Off unless chosen: it costs more. */
+  architect_fast: boolean;
   architect_instructions: string | null;
   workers: Role[];
   /** The order the workers are used in. Empty leaves the order to the architect. */
@@ -682,6 +684,8 @@ export interface ModelChoice {
   efforts: string[];
   /** The effort it uses when none is asked for, when the CLI says. */
   default_effort: string | null;
+  /** Whether it can run in the CLI's fast mode. */
+  fast: boolean;
 }
 
 /** A sign-in the person is in the middle of, in their browser. */
@@ -1034,11 +1038,12 @@ export type Command =
   | { type: 'set_session_prompt'; text: string | null }
   /**
    * What one of a feature's agents runs on from here on: its architect, or the worker of that
-   * name. Null leaves the choice to the CLI, or for a worker to the architect.
+   * name. Null leaves the choice to the CLI, or for a worker to the architect. Fast mode is
+   * the architect's alone.
    */
-  | { type: 'set_agent_model'; id: number; worker: string | null; model: string | null; effort: string | null }
-  /** Move a feature to another provider, its architect on this model and effort there. */
-  | { type: 'set_provider'; id: number; provider: string; model: string | null; effort: string | null }
+  | { type: 'set_agent_model'; id: number; worker: string | null; model: string | null; effort: string | null; fast: boolean }
+  /** Move a feature to another provider, its architect on this model, effort and fast mode there. */
+  | { type: 'set_provider'; id: number; provider: string; model: string | null; effort: string | null; fast: boolean }
   /**
    * Set up a tool server for every agent to use, or with an id change the one there is. With a
    * `request` number of the asker's own, whether it was saved is answered under that number.

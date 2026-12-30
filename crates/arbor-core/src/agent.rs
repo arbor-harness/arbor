@@ -21,6 +21,10 @@ pub struct AgentSpec {
     /// uses the CLI's default.
     #[serde(default)]
     pub effort: Option<String>,
+    /// Run in the CLI's fast mode, where it has one and the model takes it. It costs more, so
+    /// it is only ever asked for.
+    #[serde(default)]
+    pub fast: bool,
     pub permission_mode: PermissionMode,
     /// The person's own standing instructions for this agent, on top of the CLI's. What the
     /// agent needs to be told about leading its `team` is added by the adapter, since how to
@@ -328,6 +332,7 @@ impl AgentSpec {
             cwd: cwd.into(),
             model: None,
             effort: None,
+            fast: false,
             permission_mode: PermissionMode::Default,
             instructions: None,
             resume: None,
@@ -414,11 +419,13 @@ pub enum AgentCommand {
     Interrupt,
     /// Answer an `AgentEvent::PermissionRequest`.
     Permission { id: String, allow: bool },
-    /// Run on another model, at another effort, from here on. `None` is the CLI's own choice.
-    /// Only for agents of a provider that says it [`Provider::switches_live`].
+    /// Run on another model, at another effort, in fast mode or not, from here on. `None` is
+    /// the CLI's own choice. Only for agents of a provider that says it
+    /// [`Provider::switches_live`].
     SetModel {
         model: Option<String>,
         effort: Option<String>,
+        fast: bool,
     },
     /// Let it do without asking what this mode allows, from here on. An agent whose provider
     /// needs it started again for that ([`Provider::permission_switch`]) is not sent this.
@@ -488,8 +495,12 @@ impl AgentController {
         });
     }
 
-    pub fn set_model(&self, model: Option<String>, effort: Option<String>) {
-        self.send(AgentCommand::SetModel { model, effort });
+    pub fn set_model(&self, model: Option<String>, effort: Option<String>, fast: bool) {
+        self.send(AgentCommand::SetModel {
+            model,
+            effort,
+            fast,
+        });
     }
 
     pub fn set_permission_mode(&self, mode: PermissionMode) {
@@ -570,8 +581,9 @@ pub trait Provider: Send + Sync {
     /// Start an agent. Must be called from within a Tokio runtime.
     fn spawn(&self, spec: &AgentSpec) -> Result<AgentHandle, SpawnError>;
 
-    /// Whether a running agent takes [`AgentCommand::SetModel`]: its model and effort can be
-    /// changed in the middle of its work. Otherwise a change needs the agent started again.
+    /// Whether a running agent takes [`AgentCommand::SetModel`]: its model, effort and fast
+    /// mode can be changed in the middle of its work. Otherwise a change needs the agent
+    /// started again.
     fn switches_live(&self) -> bool {
         false
     }
@@ -793,6 +805,9 @@ pub struct ModelChoice {
     /// The effort it uses when none is asked for, when the CLI says.
     #[serde(default)]
     pub default_effort: Option<String>,
+    /// Whether it can run in the CLI's fast mode.
+    #[serde(default)]
+    pub fast: bool,
 }
 
 #[cfg(test)]

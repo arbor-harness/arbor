@@ -768,13 +768,14 @@ impl Run {
         true
     }
 
-    /// Have the root agent run on another model, at another effort, from here on. Only for an
-    /// agent whose provider can change them while it runs. Returns whether there was an agent.
-    pub fn set_model(&mut self, model: Option<String>, effort: Option<String>) -> bool {
+    /// Have the root agent run on another model, at another effort, in fast mode or not, from
+    /// here on. Only for an agent whose provider can change them while it runs. Returns
+    /// whether there was an agent.
+    pub fn set_model(&mut self, model: Option<String>, effort: Option<String>, fast: bool) -> bool {
         let Some(control) = &self.control else {
             return false;
         };
-        control.set_model(model, effort);
+        control.set_model(model, effort, fast);
         true
     }
 

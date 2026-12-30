@@ -54,6 +54,9 @@ pub struct TeamDesign {
     /// How hard the architect should think. `None` leaves it to the provider's CLI.
     #[serde(default)]
     pub architect_effort: Option<String>,
+    /// Whether the architect runs in its CLI's fast mode. Off unless chosen: it costs more.
+    #[serde(default)]
+    pub architect_fast: bool,
     /// Standing instructions for the architect, beyond the feature itself.
     #[serde(default)]
     pub architect_instructions: Option<String>,
@@ -94,6 +97,7 @@ impl Default for TeamDesign {
             provider: first_provider(),
             architect_model: None,
             architect_effort: None,
+            architect_fast: false,
             architect_instructions: None,
             workers: Vec::new(),
             stages: Vec::new(),
@@ -420,6 +424,7 @@ impl Card {
                 .architect_effort
                 .clone()
                 .filter(|e| !e.trim().is_empty()),
+            fast: self.team.architect_fast,
             permission_mode: self.permission_mode,
             instructions: self
                 .team
@@ -1292,6 +1297,9 @@ mod tests {
             "cwd": "/work", "team": { "architect_model": "opus", "workers": [] }, "session": "abc" }] }"#;
         let mut board: Board = serde_json::from_str(saved).unwrap();
         assert_eq!(board.card(1).unwrap().team.provider, "claude");
+        // Nor was there fast mode, which it is not in.
+        assert!(!board.card(1).unwrap().team.architect_fast);
+        assert!(!board.card(1).unwrap().spec().fast);
 
         // Handing the card to another CLI leaves the old conversation behind.
         let mut draft = draft("Old");
