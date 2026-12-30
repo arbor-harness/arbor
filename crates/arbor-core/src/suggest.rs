@@ -318,6 +318,7 @@ mod tests {
             resolved: None,
             efforts: efforts.iter().map(|effort| (*effort).to_owned()).collect(),
             default_effort: None,
+            fast: false,
         }
     }
 

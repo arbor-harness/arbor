@@ -446,6 +446,7 @@ mod tests {
             resolved: None,
             efforts: Vec::new(),
             default_effort: None,
+            fast: false,
         };
         // Nothing cheaper and nothing else: nothing to say.
         assert_eq!(on_your_own(Some("big"), &[], &[], true, true), None);

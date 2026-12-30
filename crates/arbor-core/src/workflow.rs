@@ -150,6 +150,7 @@ impl Workflow {
             provider: onto.provider.clone(),
             architect_model,
             architect_effort,
+            architect_fast: onto.architect_fast,
             architect_instructions: Some(told.join("\n\n")).filter(|told| !told.is_empty()),
             workers,
             stages: own.stages.clone(),

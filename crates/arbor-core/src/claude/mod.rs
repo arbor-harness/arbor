@@ -102,6 +102,11 @@ impl ClaudeCode {
         if let Some(effort) = &spec.effort {
             command.args(["--effort", effort]);
         }
+        if spec.fast {
+            // As a setting for this session alone, so that the person's own settings files are
+            // left as they are.
+            command.args(["--settings", r#"{"fastMode":true}"#]);
+        }
         match spec.permission_mode {
             PermissionMode::Default => {}
             PermissionMode::AcceptEdits => {
@@ -477,16 +482,18 @@ fn models_from(answer: &Value, applied: Option<&str>) -> Vec<ModelChoice> {
                     .map(|version| version.split('[').next().unwrap_or(version).to_owned()),
                 efforts,
                 default_effort: None,
+                fast: model["supportsFastMode"].as_bool().unwrap_or(false),
             })
         })
         .collect();
-    // And it takes the effort levels of that model, not of the one recommended.
+    // And it takes the effort levels and fast mode of that model, not of the one recommended.
     if let Some(at) = models.iter().position(|model| model.default) {
         let same = (models.iter())
             .find(|model| !model.default && model.resolved == models[at].resolved)
-            .map(|model| model.efforts.clone());
-        if let Some(efforts) = same {
+            .map(|model| (model.efforts.clone(), model.fast));
+        if let Some((efforts, fast)) = same {
             models[at].efforts = efforts;
+            models[at].fast = fast;
         }
     }
     models
@@ -514,6 +521,7 @@ fn usual_models() -> Vec<ModelChoice> {
         resolved: None,
         efforts: ["low", "medium", "high"].map(str::to_owned).to_vec(),
         default_effort: None,
+        fast: false,
     })
     .collect()
 }
@@ -1191,6 +1199,24 @@ mod tests {
     }
 
     #[test]
+    fn fast_mode_reaches_the_cli_only_when_asked_for() {
+        let spec = AgentSpec {
+            fast: true,
+            ..AgentSpec::new("/work")
+        };
+        let args = args(&spec);
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--settings", r#"{"fastMode":true}"#]),
+            "{args:?}"
+        );
+        assert_eq!(args.iter().filter(|arg| *arg == "--settings").count(), 1);
+
+        let args = self::args(&AgentSpec::new("/work"));
+        assert!(!args.contains(&"--settings".to_owned()), "{args:?}");
+    }
+
+    #[test]
     fn the_stages_to_work_in_are_part_of_what_the_architect_is_told() {
         let worker = |name: &str| Role {
             name: name.into(),
@@ -1326,7 +1352,8 @@ mod tests {
         let answer = serde_json::json!({ "models": [
             { "value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
               "description": "Use the default model", "supportsEffort": true,
-              "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"] },
+              "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"],
+              "supportsFastMode": true },
             { "value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku",
               "description": "Fastest", "supportsEffort": false, "supportedEffortLevels": ["low"] },
             { "displayName": "Nameless" },
@@ -1341,7 +1368,9 @@ mod tests {
         assert!(models[0].default);
         assert_eq!(models[0].resolved.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(models[0].efforts, ["low", "medium", "high", "xhigh", "max"]);
+        assert!(models[0].fast);
         assert_eq!(models[1].label, "Haiku");
+        assert!(!models[1].fast, "it does not say it takes fast mode");
         assert!(!models[1].default);
         assert!(
             models[1].efforts.is_empty(),
@@ -1355,6 +1384,7 @@ mod tests {
         assert_eq!(models[1].resolved.as_deref(), Some("claude-haiku-5-5"));
         let models = models_from(&answer, Some("claude-haiku-5-5"));
         assert!(models[0].efforts.is_empty(), "the model it runs takes none");
+        assert!(!models[0].fast, "nor fast mode");
     }
 
     #[test]

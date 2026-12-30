@@ -1,5 +1,5 @@
 // Changing what one agent of a team at work runs on: its model, how hard it thinks, and for the
-// architect, and so the whole team, which provider.
+// architect, whether in fast mode and, for the whole team, which provider.
 
 import { Check, ChevronDown } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -7,7 +7,7 @@ import { shortModel } from '../format';
 import { defaultLine, effortName, effortOn, effortsFor, findModel, usualModel } from '../models';
 import { useStore } from '../store';
 import { LOCAL, inOrder, kindOf, moveTeam, usableLocal } from '../team';
-import type { Card, NodeView, RunView, TeamDesign } from '../types';
+import type { Card, ModelChoice, NodeView, RunView, TeamDesign } from '../types';
 import { ProviderProblem } from './Accounts';
 import { Modal } from './Dialogs';
 import { EffortPicker, LocalEffortPicker, LocalPicker, ModelPicker } from './Models';
@@ -60,6 +60,17 @@ function moves(run: RunView, label: string, back: boolean): string {
   }${told} Workers lose the models chosen for them unless ${label} has the same ones.`;
 }
 
+/** Whether `id`, or with none chosen the model it falls back to, can run in fast mode. */
+function takesFast(models: ModelChoice[], id: string | null, inherited?: ModelChoice): boolean {
+  return (id ? findModel(models, id) : inherited)?.fast ?? false;
+}
+
+/** What fast mode costs, in the words of the CLI that has it. */
+const FAST_COST: Record<string, string> = {
+  claude: 'Faster answers. Billed to usage credits, not your plan.',
+  codex: 'Faster answers. Uses your limits up sooner.',
+};
+
 /**
  * What the agent at `node` runs on, as two buttons that change it: one for the model, and one
  * for how hard it thinks, which is changed on its own far more often. Only the architect and
@@ -80,7 +91,9 @@ export function ModelSwitch({ card, run, node, onSwitch }: ModelSwitchProps) {
   // workers of a team led by a local model run unless they are set to a provider.
   const mine = architect || (worker !== undefined && kind !== 'gemini' && worker.runs_on !== LOCAL && team.provider !== LOCAL);
 
-  const chosen = architect ? { model: team.architect_model, effort: team.architect_effort } : { model: worker?.model ?? null, effort: worker?.effort ?? null };
+  const chosen = architect
+    ? { model: team.architect_model, effort: team.architect_effort, fast: team.architect_fast }
+    : { model: worker?.model ?? null, effort: worker?.effort ?? null, fast: false };
   const model = shortModel(modelOf(team, node));
 
   if (!mine) return model ? <Chip>{model}</Chip> : null;
@@ -98,6 +111,9 @@ export function ModelSwitch({ card, run, node, onSwitch }: ModelSwitchProps) {
   const change = (next: Chosen) => {
     setOpen(null);
     const to = next.provider;
+    // Fast mode is the architect's, and only on a model that has it.
+    const onto = providers.find((p) => p.id === (to ?? team.provider))?.models ?? [];
+    const fast = architect && next.fast && takesFast(onto, next.model, usualModel(onto));
     // One local model to another is a move too: which model it is, is the whole of what is chosen.
     if (architect && to !== undefined && (to !== team.provider || to === LOCAL)) {
       // The whole team goes with its architect, as it would if the team were edited.
@@ -105,17 +121,18 @@ export function ModelSwitch({ card, run, node, onSwitch }: ModelSwitchProps) {
         ...moveTeam(team, to, kindOf(providers, to) === kindOf(providers, team.provider)),
         architect_model: next.model,
         architect_effort: next.effort,
+        architect_fast: fast,
       }));
-      send({ type: 'set_provider', id: card.id, provider: to, model: next.model, effort: next.effort });
+      send({ type: 'set_provider', id: card.id, provider: to, model: next.model, effort: next.effort, fast });
       return;
     }
-    if (next.model === chosen.model && next.effort === chosen.effort) return;
+    if (next.model === chosen.model && next.effort === chosen.effort && fast === chosen.fast) return;
     onSwitch((team) =>
       architect
-        ? { ...team, architect_model: next.model, architect_effort: next.effort }
+        ? { ...team, architect_model: next.model, architect_effort: next.effort, architect_fast: fast }
         : { ...team, workers: team.workers.map((role) => (role.name === worker!.name ? { ...role, model: next.model, effort: next.effort } : role)) },
     );
-    send({ type: 'set_agent_model', id: card.id, worker: architect ? null : worker!.name, model: next.model, effort: next.effort });
+    send({ type: 'set_agent_model', id: card.id, worker: architect ? null : worker!.name, model: next.model, effort: next.effort, fast });
   };
 
   return (
@@ -156,7 +173,7 @@ export function ModelSwitch({ card, run, node, onSwitch }: ModelSwitchProps) {
               usual={usualEffort}
               value={chosen.effort}
               note={takes(run, kind, architect ? null : worker!.name)}
-              onPick={(effort) => change({ model: chosen.model, effort })}
+              onPick={(effort) => change({ ...chosen, effort })}
               onClose={() => setOpen(null)}
             />
           )}
@@ -245,6 +262,8 @@ function EffortMenu({ levels, usual, value, note, onPick, onClose }: EffortMenuP
 interface Chosen {
   model: string | null;
   effort: string | null;
+  /** Fast mode, for the architect. */
+  fast: boolean;
   /** The provider to move the whole team to, when it is the architect's that is changed. */
   provider?: string;
 }
@@ -277,16 +296,19 @@ function SwitchDialog({ card, run, kind, worker, chosen, onClose, onChange }: Sw
   const moving = on !== here;
   // A local model is chosen by its name in Arbor.
   const onLocal = on === LOCAL;
-  const same = !moving && next.model === chosen.model && next.effort === chosen.effort;
+  // Fast mode is offered only where the model chosen has it, and is off on any other.
+  const canFast = worker === null && !onLocal && takesFast(models, next.model, inherited);
+  const fast = canFast && next.fast;
+  const same = !moving && next.model === chosen.model && next.effort === chosen.effort && fast === chosen.fast;
   const unfit = onLocal ? !usableLocal(local).some((model) => model.name === next.model) : moving && provider?.status !== 'ready';
 
   const when = moving ? moves(run, onLocal ? 'a local model' : (provider?.label ?? on), card.moved_from?.provider === on) : takes(run, kind, worker);
   const move = (to: string) => {
     if (to === here) return setNext({ ...chosen, provider: here });
-    if (to === LOCAL) return setNext({ model: usableLocal(local)[0]?.name ?? null, effort: null, provider: to });
+    if (to === LOCAL) return setNext({ model: usableLocal(local)[0]?.name ?? null, effort: null, fast: false, provider: to });
     // One CLI's model names mean nothing to another; another account of the same CLI has them.
     const alike = kindOf(providers, to) === kind;
-    setNext(alike ? { ...next, provider: to } : { model: null, effort: null, provider: to });
+    setNext(alike ? { ...next, provider: to } : { model: null, effort: null, fast: false, provider: to });
   };
 
   return (
@@ -296,7 +318,7 @@ function SwitchDialog({ card, run, kind, worker, chosen, onClose, onChange }: Sw
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={same || unfit} onClick={() => onChange(next)}>
+          <Button variant="primary" disabled={same || unfit} onClick={() => onChange({ ...next, fast })}>
             {moving ? 'Move' : 'Change'}
           </Button>
         </>
@@ -340,6 +362,17 @@ function SwitchDialog({ card, run, kind, worker, chosen, onClose, onChange }: Sw
         <Field label="Effort" hint="How hard it thinks. More is slower and uses more of your limits.">
           <EffortPicker models={models} model={next.model} inherited={inherited} value={next.effort} onChange={(effort) => setNext({ ...next, effort })} />
         </Field>
+        {canFast && (
+          <Field label="Fast mode" hint={FAST_COST[provider?.kind || kind]}>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={fast}
+              className={`switch ${fast ? 'is-on' : ''}`}
+              onClick={() => setNext({ ...next, fast: !fast })}
+            />
+          </Field>
+        )}
         </>
         )}
       </div>

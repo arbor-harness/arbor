@@ -3,7 +3,7 @@ import type { LibraryAgent, LocalModel, PermissionMode, ProviderInfo, Role, Stag
 
 /** A team of one: the architect decides for itself what help to bring in. */
 export function emptyTeam(provider: string): TeamDesign {
-  return { provider, architect_model: null, architect_effort: null, architect_instructions: null, workers: [], stages: [], library: [] };
+  return { provider, architect_model: null, architect_effort: null, architect_fast: false, architect_instructions: null, workers: [], stages: [], library: [] };
 }
 
 /** What the stage of the library agents that wrap a feature up is called. */
@@ -280,6 +280,7 @@ export function moveTeam(team: TeamDesign, provider: string, sameKind = false): 
     provider,
     architect_model: null,
     architect_effort: null,
+    architect_fast: false,
     // A worker that runs on another provider keeps its own model: it is not the team's.
     workers: team.workers.map((worker) => (worker.runs_on && worker.runs_on !== provider ? worker : { ...worker, model: null, effort: null, runs_on: null })),
     // The order of work has nothing to do with whose models do it.

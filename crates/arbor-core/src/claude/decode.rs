@@ -202,7 +202,11 @@ impl Decoder {
                 };
                 out.replies.push(control_success(&id, decision));
             }
-            AgentCommand::SetModel { model, effort } => {
+            AgentCommand::SetModel {
+                model,
+                effort,
+                fast,
+            } => {
                 // "default" is how the CLI's own list names leaving the choice to it.
                 let model = model.filter(|model| model != "default");
                 for (what, request) in [
@@ -210,6 +214,12 @@ impl Decoder {
                     (
                         "effort",
                         json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": effort } }),
+                    ),
+                    // The same setting the agent is started with, which the running CLI
+                    // takes too.
+                    (
+                        "fast mode",
+                        json!({ "subtype": "apply_flag_settings", "settings": { "fastMode": fast } }),
                     ),
                 ] {
                     self.next_id += 1;
@@ -2121,7 +2131,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_model_and_effort_is_asked_of_the_running_cli() {
+    fn a_change_of_model_effort_and_fast_mode_is_asked_of_the_running_cli() {
         let (mut decoder, mut out) = decode(&[json!({
             "type": "system", "subtype": "init", "session_id": "s1", "model": "claude-small-1",
         })]);
@@ -2130,6 +2140,7 @@ mod tests {
             AgentCommand::SetModel {
                 model: Some("big".into()),
                 effort: None,
+                fast: true,
             },
             &mut out,
         );
@@ -2139,6 +2150,7 @@ mod tests {
             [
                 &json!({ "subtype": "set_model", "model": "big" }),
                 &json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": null } }),
+                &json!({ "subtype": "apply_flag_settings", "settings": { "fastMode": true } }),
             ]
         );
         // Nothing is under way because of it.
@@ -2207,6 +2219,7 @@ mod tests {
                 // The CLI's own name for leaving the choice to it.
                 model: Some("default".into()),
                 effort: Some("high".into()),
+                fast: false,
             },
             &mut out,
         );

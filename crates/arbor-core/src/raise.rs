@@ -178,6 +178,7 @@ mod tests {
             resolved: None,
             efforts: vec!["low".into(), "high".into()],
             default_effort: None,
+            fast: false,
         }];
         assert_eq!(
             offered(&models),

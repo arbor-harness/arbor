@@ -502,6 +502,7 @@ async fn a_local_model_can_be_asked_for_a_team_and_moved_to_and_between() {
         provider: "local".into(),
         model: Some("boss".into()),
         effort: None,
+        fast: false,
     });
     f.answered(card.id, &boss, 0).await;
     let shown = last_shown(&boss);
@@ -518,6 +519,7 @@ async fn a_local_model_can_be_asked_for_a_team_and_moved_to_and_between() {
         provider: "local".into(),
         model: Some("other".into()),
         effort: None,
+        fast: false,
     });
     let waiting = async {
         while f.hub.snapshot().await.unwrap().cards[0]

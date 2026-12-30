@@ -114,6 +114,9 @@ impl Codex {
                 &format!("model_reasoning_effort={}", toml_string(effort.trim())),
             ]);
         }
+        if spec.fast {
+            command.args(["-c", "service_tier=\"fast\""]);
+        }
         command.current_dir(&spec.cwd);
         command
     }
@@ -889,6 +892,18 @@ fn models_from(
                 .filter_map(|effort| effort["reasoningEffort"].as_str().map(str::to_owned))
                 .collect(),
             default_effort: model["defaultReasoningEffort"].as_str().map(str::to_owned),
+            // Codex lists fast mode as the tier "priority", which its setting calls "fast".
+            // The field it listed speeds in before has it by that name.
+            fast: model["serviceTiers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|tier| matches!(tier["id"].as_str(), Some("priority" | "fast")))
+                || model["additionalSpeedTiers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|tier| tier == "fast"),
         };
         // The level the settings name is the one used when none is asked for, on any model
         // that takes it.
@@ -1232,6 +1247,7 @@ mod tests {
             resolved: None,
             efforts: vec!["low".into(), "high".into()],
             default_effort: None,
+            fast: false,
         }];
         let brief = super::brief(&workers, &[], None, &models).unwrap();
         assert!(
@@ -1287,7 +1303,17 @@ mod tests {
         assert!(
             args(&AgentSpec::new("/work"))
                 .iter()
-                .all(|arg| !arg.contains("reasoning_effort"))
+                .all(|arg| !arg.contains("reasoning_effort") && !arg.contains("service_tier"))
+        );
+        // So is fast mode, asked for only when chosen.
+        let spec = AgentSpec {
+            fast: true,
+            ..AgentSpec::new("/work")
+        };
+        assert!(
+            args(&spec)
+                .windows(2)
+                .any(|pair| pair == ["-c", "service_tier=\"fast\""])
         );
 
         // A plan names workers the way their tasks are named, so the two can be matched up.
@@ -1351,7 +1377,11 @@ mod tests {
                 "multiAgentVersion": "v2", "defaultReasoningEffort": "medium",
                 "supportedReasoningEfforts": [effort("low"), effort("medium")],
             }),
-            json!({ "id": "gpt-5.6-terra", "hidden": true, "multiAgentVersion": "v2" }),
+            json!({
+                "id": "gpt-5.6-terra", "hidden": true, "multiAgentVersion": "v2",
+                "serviceTiers": [{ "id": "priority", "name": "Fast", "description": "1.5x speed" }],
+                "additionalSpeedTiers": ["fast"], "defaultServiceTier": null,
+            }),
             json!({ "id": "codex-auto-review", "displayName": "Codex Auto Review", "hidden": true }),
         ];
         let models = models_from(&listed, None, None);
@@ -1376,6 +1406,11 @@ mod tests {
         );
         assert_eq!(models[0].efforts, ["low", "medium"]);
         assert_eq!(models[0].default_effort.as_deref(), Some("medium"));
+        let fast: Vec<bool> = models.iter().map(|model| model.fast).collect();
+        assert_eq!(fast, [false, false, true]);
+        // A Codex that lists fast mode only among its extra speeds is believed too.
+        let older = json!({ "id": "gpt-old", "additionalSpeedTiers": ["fast"] });
+        assert!(models_from(&[older], None, None)[0].fast);
 
         // The model and level the person's Codex settings name are what an agent asked for
         // neither runs on, so they are the defaults, whatever the list calls its own.
